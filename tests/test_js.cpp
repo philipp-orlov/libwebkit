@@ -304,6 +304,12 @@ int main()
                        " pq.startTime, pq.duration, pq.detail, pr.startTime, pr.duration, pr.detail, bad,"
                        " performance.getEntriesByType('measure').length, JSON.stringify(pm)].join())"),
                  "true,true,1,true,5,10,,5,2,d,SyntaxError,2,{\"name\":\"a\",\"entryType\":\"mark\",\"startTime\":5,\"duration\":0,\"detail\":{\"k\":1}}");
+        // A dataset has what Object.prototype has, under its data attributes.
+        CHECK_EQ(h.run("const ds = document.createElement('i'); ds.dataset.token = 't'; ds.setAttribute('data-has-own-property', 'x');"
+                       " console.log([ds.dataset.hasOwnProperty, ds.dataset.token, Object.prototype.hasOwnProperty.call(ds.dataset, 'token'),"
+                       " 'toString' in ds.dataset, ds.dataset.nope, Object.prototype.toString.call(ds.dataset), ds.dataset instanceof DOMStringMap,"
+                       " Object.keys(ds.dataset).join('+')].join())"),
+                 "x,t,true,true,,[object DOMStringMap],true,token+hasOwnProperty");
         // window has its own getter of document.
         CHECK_EQ(h.run("const dd = Object.getOwnPropertyDescriptor(window, 'document'); console.log(dd.get.call(window) === document, dd.configurable, 'value' in dd)"),
                  "true false false");

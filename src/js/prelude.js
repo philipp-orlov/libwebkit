@@ -85,14 +85,24 @@ NodeList.prototype.entries = Array.prototype.entries;
 // ------------------------------------------------------------------------------------------------- dataset ---
 const toDataAttribute = (key) => 'data-' + String(key).replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
 const fromDataAttribute = (name) => name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-hidden(global, '__makeDataset', (element) => new Proxy({}, {
-    get(_, key) {
-        if (typeof key === 'symbol') return undefined;
+// A dataset: the data attributes as properties, over what DOMStringMap.prototype and Object.prototype have.
+class DOMStringMap {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    get [Symbol.toStringTag]() { return 'DOMStringMap'; }
+}
+define('DOMStringMap', DOMStringMap);
+hidden(global, '__makeDataset', (element) => new Proxy(Object.create(DOMStringMap.prototype), {
+    get(target, key, receiver) {
+        if (typeof key === 'symbol') return Reflect.get(target, key, receiver);
         const v = element.getAttribute(toDataAttribute(key));
-        return v === null ? undefined : v;
+        return v === null ? Reflect.get(target, key, receiver) : v;
     },
-    set(_, key, value) { element.setAttribute(toDataAttribute(key), String(value)); return true; },
-    has(_, key) { return element.hasAttribute(toDataAttribute(key)); },
+    set(target, key, value) {
+        if (typeof key === 'symbol') return Reflect.set(target, key, value);
+        element.setAttribute(toDataAttribute(key), String(value));
+        return true;
+    },
+    has(target, key) { return (typeof key === 'string' && element.hasAttribute(toDataAttribute(key))) || key in target; },
     deleteProperty(_, key) { element.removeAttribute(toDataAttribute(key)); return true; },
     ownKeys() {
         return element.getAttributeNames().filter((n) => n.startsWith('data-')).map(fromDataAttribute);
