@@ -523,11 +523,11 @@ int main()
         runUntil([&] { return eval(view, "ur !== null") == "true"; }, 2000);
         CHECK_EQ(eval(view, "ur"), std::string("\"boom,true,true\""));
         // cookieStore reads and writes the cookies of document.cookie.
-        eval(view, "window.cs2 = null; (async () => { await cookieStore.set('k', 'v1'); await cookieStore.set({ name: 'm', value: '2' });"
+        eval(view, "window.ck2 = null; (async () => { await cookieStore.set('k', 'v1'); await cookieStore.set({ name: 'm', value: '2' });"
                    " const a = (await cookieStore.get('k')).value, b = (await cookieStore.getAll()).length >= 2;"
-                   " await cookieStore.delete('k'); cs2 = [a, b, await cookieStore.get('k'), document.cookie.includes('m=2')].join(); })(); 0");
-        runUntil([&] { return eval(view, "cs2 !== null") == "true"; }, 2000);
-        CHECK_EQ(eval(view, "cs2"), std::string("\"v1,true,,true\""));
+                   " await cookieStore.delete('k'); ck2 = [a, b, await cookieStore.get('k'), document.cookie.includes('m=2')].join(); })(); 0");
+        runUntil([&] { return eval(view, "ck2 !== null") == "true"; }, 2000);
+        CHECK_EQ(eval(view, "ck2"), std::string("\"v1,true,,true\""));
         // Its changes fire change events with the cookies that changed or went.
         eval(view, "window.cs3 = null; const seen = []; cookieStore.addEventListener('change', e => seen.push(e instanceof CookieChangeEvent,"
                    " e.changed.map(c => c.name + '=' + c.value).join(), e.deleted.map(c => c.name).join()));"
