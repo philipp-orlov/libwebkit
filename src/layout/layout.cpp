@@ -689,17 +689,15 @@ void extents(LayoutBox* b, float& right, float& bottom)
         if (c->style && c->style->position == Position::Fixed && !c->anonymous)
             continue;
         if (c->style && c->style->transform && !c->anonymous) {
-            // The box as it is painted: transformed about its center.
-            const Transform& t = *c->style->transform;
-            const float rad = t.rotate * float(M_PI) / 180, cs = std::cos(rad), sn = std::sin(rad);
-            const float cx = c->w / 2, cy = c->h / 2;
-            const float tx = t.translateX.resolve(c->w, 0), ty = t.translateY.resolve(c->h, 0);
+            // The box as it is painted: transformed about its transform-origin.
+            const ComputedStyle& s = *c->style;
+            float m[6];
+            s.transform->matrix(c->w, c->h, s.transformOriginX.resolve(c->w, 0), s.transformOriginY.resolve(c->h, 0), m);
             float mr = -1e30f, mb = -1e30f;
             for (const float px : {0.f, cr})
                 for (const float py : {0.f, cb}) {
-                    const float dx = (px - cx) * t.scaleX, dy = (py - cy) * t.scaleY;
-                    mr = std::max(mr, cx + tx + cs * dx - sn * dy);
-                    mb = std::max(mb, cy + ty + sn * dx + cs * dy);
+                    mr = std::max(mr, m[0] * px + m[2] * py + m[4]);
+                    mb = std::max(mb, m[1] * px + m[3] * py + m[5]);
                 }
             cr = mr;
             cb = mb;

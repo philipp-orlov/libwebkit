@@ -134,12 +134,21 @@ struct Shadow
     bool inset = false;
 };
 
+/// The functions of a transform as one 2D matrix [a c e; b d f], in their order. A translation by a percentage moves by a
+/// part of the box's size: `ew` is the part of the width in e, `eh` that of the height, `fw` and `fh` the same for f.
 struct Transform
 {
-    Length translateX = Length::fixed(0);
-    Length translateY = Length::fixed(0);
-    float scaleX = 1, scaleY = 1;
-    float rotate = 0;  ///< degrees
+    float a = 1, b = 0, c = 0, d = 1, e = 0, f = 0;
+    float ew = 0, eh = 0, fw = 0, fh = 0;
+
+    /// The matrix for a box of this size, about the point (ox, oy) of the box: a, b, c, d, e, f.
+    void matrix(float width, float height, float ox, float oy, float out[6]) const
+    {
+        const float tx = e + ew * width + eh * height, ty = f + fw * width + fh * height;
+        out[0] = a, out[1] = b, out[2] = c, out[3] = d;
+        out[4] = ox + tx - (a * ox + c * oy);
+        out[5] = oy + ty - (b * ox + d * oy);
+    }
 };
 
 struct GridTrack

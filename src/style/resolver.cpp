@@ -761,27 +761,42 @@ bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
             }
             return false;
         };
+        // Each function multiplies the matrix from the right.
+        auto multiply = [&](float a, float b, float c, float d, float e, float f) {
+            tr = Transform{tr.a * a + tr.c * b, tr.b * a + tr.d * b, tr.a * c + tr.c * d, tr.b * c + tr.d * d,
+                           tr.a * e + tr.c * f + tr.e, tr.b * e + tr.d * f + tr.f, tr.ew, tr.eh, tr.fw, tr.fh};
+        };
+        auto translate = [&](const Length& x, const Length& y) {
+            multiply(1, 0, 0, 1, x.px, y.px);
+            tr.ew += tr.a * x.percent / 100, tr.eh += tr.c * y.percent / 100;
+            tr.fw += tr.b * x.percent / 100, tr.fh += tr.d * y.percent / 100;
+        };
+        auto angle = [&](std::size_t i, double& rad) {
+            double deg;
+            if (i >= args.size() || !css::parseAngle(args[i].t, args[i].n, deg))
+                return false;
+            rad = deg * M_PI / 180;
+            return true;
+        };
         if (fn == "translate" || fn == "translate3d") {
             Length x, y = Length::fixed(0);
             if (!len(0, x))
                 return false;
             if (args.size() > 1 && !len(1, y))
                 return false;
-            tr.translateX.px += x.px, tr.translateX.percent += x.percent;
-            tr.translateY.px += y.px, tr.translateY.percent += y.percent;
+            translate(x, y);
         } else if (fn == "translatex") {
             Length x;
             if (!len(0, x))
                 return false;
-            tr.translateX.px += x.px, tr.translateX.percent += x.percent;
+            translate(x, Length::fixed(0));
         } else if (fn == "translatey") {
             Length y;
             if (!len(0, y))
                 return false;
-            tr.translateY.px += y.px, tr.translateY.percent += y.percent;
-        } else if (fn == "translatez" || fn == "perspective" || fn == "skew" || fn == "skewx" || fn == "skewy" ||
-                   fn == "rotatex" || fn == "rotatey") {
-            // No 3D and no skew: ignored.
+            translate(Length::fixed(0), y);
+        } else if (fn == "translatez" || fn == "perspective" || fn == "rotatex" || fn == "rotatey") {
+            // No 3D: ignored.
         } else if (fn == "scale" || fn == "scale3d") {
             float sx, sy;
             if (!num(0, sx))
@@ -789,48 +804,45 @@ bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
             sy = sx;
             if (args.size() > 1 && !num(1, sy))
                 return false;
-            tr.scaleX *= sx;
-            tr.scaleY *= sy;
+            multiply(sx, 0, 0, sy, 0, 0);
         } else if (fn == "scalex") {
             float v;
             if (!num(0, v))
                 return false;
-            tr.scaleX *= v;
+            multiply(v, 0, 0, 1, 0, 0);
         } else if (fn == "scaley") {
             float v;
             if (!num(0, v))
                 return false;
-            tr.scaleY *= v;
+            multiply(1, 0, 0, v, 0, 0);
         } else if (fn == "rotate" || fn == "rotatez") {
-            double deg;
-            if (args.empty() || !css::parseAngle(args[0].t, args[0].n, deg))
+            double r;
+            if (!angle(0, r))
                 return false;
-            tr.rotate += float(deg);
+            multiply(float(std::cos(r)), float(std::sin(r)), float(-std::sin(r)), float(std::cos(r)), 0, 0);
+        } else if (fn == "skew" || fn == "skewx" || fn == "skewy") {
+            double x = 0, y = 0;
+            if (!angle(0, fn == "skewy" ? y : x) || (fn == "skew" && args.size() > 1 && !angle(1, y)))
+                return false;
+            multiply(1, float(std::tan(y)), float(std::tan(x)), 1, 0, 0);
         } else if (fn == "matrix") {
             float m[6];
             for (int i = 0; i < 6; ++i)
                 if (!num(std::size_t(i), m[i]))
                     return false;
-            tr.scaleX *= std::sqrt(m[0] * m[0] + m[1] * m[1]);
-            tr.scaleY *= std::sqrt(m[2] * m[2] + m[3] * m[3]);
-            tr.rotate += float(std::atan2(m[1], m[0]) * 180 / M_PI);
-            tr.translateX.px += m[4];
-            tr.translateY.px += m[5];
+            multiply(m[0], m[1], m[2], m[3], m[4], m[5]);
         } else if (fn == "matrix3d") {
-            // The translation only.
+            // The 2D part.
             float m[16];
             for (int i = 0; i < 16; ++i)
                 if (!num(std::size_t(i), m[i]))
                     return false;
-            tr.translateX.px += m[12];
-            tr.translateY.px += m[13];
+            multiply(m[0], m[1], m[4], m[5], m[12], m[13]);
         } else {
             return false;
         }
         k = e;
     }
-    tr.translateX.kind = tr.translateX.percent != 0 ? Length::Calc : Length::Fixed;
-    tr.translateY.kind = tr.translateY.percent != 0 ? Length::Calc : Length::Fixed;
     out = c.arena.create<Transform>(tr);
     return true;
 }
@@ -3852,9 +3864,8 @@ const char* alignText(Align a)
 
 std::string transformText(const Transform& t, float width, float height)
 {
-    const double rad = double(t.rotate) * M_PI / 180, cs = std::cos(rad), sn = std::sin(rad);
-    const double m[6] = {cs * t.scaleX, sn * t.scaleX, -sn * t.scaleY, cs * t.scaleY, t.translateX.resolve(width, 0),
-                         t.translateY.resolve(height, 0)};
+    float m[6];
+    t.matrix(width, height, 0, 0, m);
     std::string out = "matrix(";
     for (int i = 0; i < 6; ++i) {
         if (i)

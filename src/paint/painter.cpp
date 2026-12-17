@@ -231,21 +231,11 @@ private:
             ++restores;
         }
         if (s.transform) {
-            const Transform& t = *s.transform;
-            const float cx = bx + s.transformOriginX.resolve(b->w, 0), cy = by + s.transformOriginY.resolve(b->h, 0);
-            const float rad = t.rotate * float(M_PI) / 180;
-            const float cs = std::cos(rad), sn = std::sin(rad);
-            // M = T(c + translate) * R * S * T(-c)
-            const float a = cs * t.scaleX, bb = sn * t.scaleX, c = -sn * t.scaleY, d = cs * t.scaleY;
-            const float tx = t.translateX.resolve(b->w, 0), ty = t.translateY.resolve(b->h, 0);
             DisplayItem item;
             item.kind = DisplayItem::Kind::Transform;
-            item.m[0] = a;
-            item.m[1] = bb;
-            item.m[2] = c;
-            item.m[3] = d;
-            item.m[4] = cx + tx - (a * cx + c * cy);
-            item.m[5] = cy + ty - (bb * cx + d * cy);
+            s.transform->matrix(b->w, b->h, s.transformOriginX.resolve(b->w, 0), s.transformOriginY.resolve(b->h, 0), item.m);
+            item.m[4] += bx - (item.m[0] * bx + item.m[2] * by);
+            item.m[5] += by - (item.m[1] * bx + item.m[3] * by);
             out_.items.push_back(item);
             ++restores;
         }
