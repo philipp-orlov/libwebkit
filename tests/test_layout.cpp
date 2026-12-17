@@ -178,7 +178,7 @@ int main()
         CHECK_EQ(p.rect("#b"), "0,200 500x200");
         CHECK_EQ(p.rect("#c"), "0,400 500x600");
         // Under a min-content constraint (the minimum width of a flex item) fr columns take no free space.
-        Page q("<style>body{margin:0} #f{display:flex;width:100px} #g{display:grid;width:100%;grid-template-columns:1fr 3fr}"
+        Page q("<style>body{margin:0} #f{display:flex;width:100px} #g{display:grid;grid-template-columns:1fr 3fr}"
                " #g i{display:block;width:100px;height:10px}</style><div id=f><div id=g><i></i><i></i></div></div>");
         CHECK_EQ(q.rect("#g"), "0,0 200x10");
     }
@@ -266,6 +266,13 @@ int main()
         CHECK_EQ(p.rect("#b"), "0,10 300x10");
         CHECK_EQ(p.rect("#c"), "0,20 250x10");
         CHECK_EQ(p.rect("#d"), "0,30 350x10");
+    }
+    {
+        // A percentage width of a flex item in a container of a definite width is its specified size: the item does not
+        // grow to the min-content width of its content.
+        Page p("<style>body{margin:0} .f{display:flex;width:300px} i{display:block;width:500px;height:10px}</style>"
+               "<div class=f><div id=a style='width:100%;display:flex'><i></i></div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 300x10");
     }
     {
         // An <svg> with a viewBox and no width or height takes the width of its container and the ratio of the viewBox;
