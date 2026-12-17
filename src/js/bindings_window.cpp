@@ -1213,6 +1213,64 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             });
             return Value(double(id));
         }, 6);
+        // WebSockets (the prelude's WebSocket): __wsOpen(url, [protocol, ...], events) → id, __wsSend(id, data),
+        // __wsClose(id, code, reason). events(type, ...): ('open', protocol, extensions), ('message', a string or an
+        // ArrayBuffer), ('close', code, reason, clean).
+        method(g, "__wsOpen", [this](CallInfo& c) {
+            const Url url = Url::parse(c.arg(0).toString());
+            std::vector<std::string> protocols;
+            const Value list = c.arg(1);
+            for (std::uint32_t i = 0, n = list.isObject() ? list.length() : 0; i < n; ++i)
+                protocols.push_back(list.get(i).toString());
+            const Value events = c.arg(2);
+            const auto aliveFlag = alive;
+            // An event: a task of the page's, with its microtasks after it.
+            auto run = [this, aliveFlag, events](const std::vector<Value>& args) {
+                enter();
+                guarded([&] { events.call(args); });
+                leave();
+                microtaskCheckpoint();
+            };
+            Loader::WebSocketEvents e;
+            e.open = [this, aliveFlag, run](const std::string& protocol, const std::string& extensions) {
+                if (*aliveFlag)
+                    run({str("open"), str(protocol), str(extensions)});
+            };
+            e.message = [this, aliveFlag, run](std::string data, bool binary) {
+                if (!*aliveFlag)
+                    return;
+                if (!binary) {
+                    run({str("message"), str(data)});
+                    return;
+                }
+                Value buffer = ctx.newArrayBuffer(data.size());
+                if (!data.empty())
+                    std::memcpy(buffer.bytes().data, data.data(), data.size());
+                run({str("message"), buffer});
+            };
+            e.close = [this, aliveFlag, run](int code, const std::string& reason, bool clean) {
+                if (*aliveFlag)
+                    run({str("close"), Value(code), str(reason), Value(clean)});
+            };
+            return Value(double(host.loader().openWebSocket(url, protocols, host.document().url.origin(), std::move(e))));
+        }, 3);
+        method(g, "__wsSend", [this](CallInfo& c) {
+            const Value data = c.arg(1);
+            const bool binary = data.isTypedArray() || data.isArrayBuffer() || data.isDataView();
+            std::string bytes;
+            if (binary) {
+                const Value::Bytes b = data.bytes();
+                bytes.assign(reinterpret_cast<const char*>(b.data), b.size);
+            } else {
+                bytes = data.toString();
+            }
+            host.loader().sendWebSocket(std::uint64_t(c.arg(0).toDouble()), std::move(bytes), binary);
+            return Value::undefined();
+        }, 2);
+        method(g, "__wsClose", [this](CallInfo& c) {
+            host.loader().closeWebSocket(std::uint64_t(c.arg(0).toDouble()), c.arg(1).toInt(), c.arg(2).toString());
+            return Value::undefined();
+        }, 3);
         // The bytes of a Blob under its URL (URL.createObjectURL): __blobAdd(url, type, bytes), __blobRemove(url).
         method(g, "__blobAdd", [this](CallInfo& c) {
             const Value::Bytes b = c.arg(2).bytes();

@@ -72,6 +72,22 @@ public:
     /// Load and wait for the response (importScripts of workers). The caller's thread waits for the network.
     ResourceResponse loadNow(ResourceRequest request);
 
+    /// The events of a WebSocket, on the main thread. `close` ends it: its code and reason, and whether the closing
+    /// handshake took place (false: the connection failed, before or after it opened).
+    struct WebSocketEvents
+    {
+        std::function<void(const std::string& protocol, const std::string& extensions)> open;
+        std::function<void(std::string data, bool binary)> message;
+        std::function<void(int code, const std::string& reason, bool clean)> close;
+    };
+    /// Open a WebSocket to `url` (ws: or wss:) for a document of `origin`, offering `protocols`: an id for the calls
+    /// below. cancelAll closes it too.
+    std::uint64_t openWebSocket(const Url& url, const std::vector<std::string>& protocols, const std::string& origin,
+                                WebSocketEvents events);
+    void sendWebSocket(std::uint64_t id, std::string data, bool binary);
+    /// Start the closing handshake: `close` follows.
+    void closeWebSocket(std::uint64_t id, int code, std::string reason);
+
     /// The bytes of a Blob under its blob: URL (URL.createObjectURL), until removeBlob or clearBlobs (a new document).
     void addBlob(const std::string& url, std::string type, std::string bytes);
     void removeBlob(const std::string& url);
@@ -96,6 +112,8 @@ private:
     /// The `done` of each load that has not run. Only the main thread touches them (they hold its objects); the network
     /// thread only knows the id.
     std::shared_ptr<std::unordered_map<std::uint64_t, std::function<void(ResourceResponse&&)>>> pending_;
+    /// The events of each open WebSocket, as `pending_`.
+    std::shared_ptr<std::unordered_map<std::uint64_t, WebSocketEvents>> sockets_;
     std::unordered_map<std::string, std::pair<std::string, std::string>> blobs_;  ///< URL → type, bytes
 };
 

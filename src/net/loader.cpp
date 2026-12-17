@@ -274,6 +274,7 @@ struct Loader::Network
     std::unique_ptr<http::Client> client;
     std::thread thread;
     std::unordered_map<std::uint64_t, std::uint64_t> active;  ///< load id → http id; on the network thread only
+    std::unordered_map<std::uint64_t, std::uint64_t> sockets;  ///< WebSocket id → http id; on the network thread only
 
     Network() : loop(4096, 4096)
     {
@@ -296,7 +297,8 @@ struct Loader::Network
 
 Loader::Loader(platform::RunLoop& mainLoop, CookieJar& cookies, Loader* share)
     : main_(mainLoop), cookies_(cookies), share_(share), alive_(std::make_shared<bool>(true)),
-      pending_(std::make_shared<std::unordered_map<std::uint64_t, std::function<void(ResourceResponse&&)>>>())
+      pending_(std::make_shared<std::unordered_map<std::uint64_t, std::function<void(ResourceResponse&&)>>>()),
+      sockets_(std::make_shared<std::unordered_map<std::uint64_t, WebSocketEvents>>())
 {
     userAgent_ = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
 }
@@ -305,6 +307,9 @@ Loader::~Loader()
 {
     *alive_ = false;
     pending_->clear();
+    for (const auto& s : *sockets_)
+        closeWebSocket(s.first, 1001, {});
+    sockets_->clear();
     net_.reset();
 }
 
@@ -542,6 +547,113 @@ void Loader::cancelAll(std::uint64_t except)
             ids.push_back(p.first);
     for (std::uint64_t id : ids)
         cancel(id);
+    // The WebSockets of the document that goes: closed as it goes away, with no more events.
+    for (const auto& s : *sockets_)
+        closeWebSocket(s.first, 1001, {});
+    sockets_->clear();
+}
+
+std::uint64_t Loader::openWebSocket(const Url& url, const std::vector<std::string>& protocols, const std::string& origin,
+                                    WebSocketEvents events)
+{
+    const std::uint64_t id = newLoadId();
+    sockets_->emplace(id, std::move(events));
+    // Each event runs on the main loop, while the loader lives and the socket is still its own; the last one takes it.
+    struct Post
+    {
+        platform::RunLoop& loop;
+        std::shared_ptr<bool> alive;
+        std::shared_ptr<std::unordered_map<std::uint64_t, WebSocketEvents>> sockets;
+        std::uint64_t id;
+        void operator()(std::function<void(WebSocketEvents&)> fn, bool last) const
+        {
+            loop.post([alive = alive, sockets = sockets, id = id, fn = std::move(fn), last] {
+                if (!*alive)
+                    return;
+                auto it = sockets->find(id);
+                if (it == sockets->end())
+                    return;
+                WebSocketEvents events = last ? std::move(it->second) : it->second;  // (a copy: what it runs may close it)
+                if (last)
+                    sockets->erase(it);
+                fn(events);
+            });
+        }
+    };
+    const Post post{main_, alive_, sockets_, id};
+    http::ClientRequest req;
+    req.host = url.host.size() > 2 && url.host.front() == '[' ? url.host.substr(1, url.host.size() - 2) : url.host;
+    req.tls = url.scheme == "wss";
+    req.port = std::uint16_t(url.effectivePort());
+    req.target = url.pathAndQuery();
+    req.headers.emplace_back("Origin", origin);
+    req.headers.emplace_back("User-Agent", userAgent_);
+    if (!protocols.empty()) {
+        std::string list;
+        for (const std::string& p : protocols)
+            list += (list.empty() ? "" : ", ") + p;
+        req.headers.emplace_back("Sec-WebSocket-Protocol", list);
+    }
+    // The cookies of the URL as http: or https: has them.
+    const Url cookieUrl = Url::parse((req.tls ? "https" : "http") + url.href().substr(url.scheme.size()));
+    const std::string cookie = cookies_.get(cookieUrl);
+    if (!cookie.empty())
+        req.headers.emplace_back("Cookie", cookie);
+    network();
+    Network* network = net_.get();
+    CookieJar* cookies = &cookies_;
+    network->loop.post([network, id, post, cookies, cookieUrl, req = std::move(req)]() mutable {
+        http::ClientWebSocketHandlers h;
+        h.onOpen = [post, cookies, cookieUrl](http::ClientResponseHead&& head) {
+            std::string protocol, extensions;
+            for (const auto& x : head.headers) {
+                if (equalsIgnoringCase(x.first, "sec-websocket-protocol"))
+                    protocol = x.second;
+                else if (equalsIgnoringCase(x.first, "sec-websocket-extensions"))
+                    extensions = x.second;
+                else if (equalsIgnoringCase(x.first, "set-cookie"))
+                    cookies->set(cookieUrl, x.second);
+            }
+            post([protocol, extensions](WebSocketEvents& e) { e.open(protocol, extensions); }, false);
+        };
+        h.onMessage = [post](std::string_view data, bool binary) {
+            post([data = std::string(data), binary](WebSocketEvents& e) mutable { e.message(std::move(data), binary); }, false);
+        };
+        h.onClose = [network, id, post](int code, std::string reason) {
+            network->sockets.erase(id);
+            post([code, reason](WebSocketEvents& e) { e.close(code, reason, code != 1006); }, true);
+        };
+        h.onError = [network, id, post](int, std::string) {
+            network->sockets.erase(id);
+            post([](WebSocketEvents& e) { e.close(1006, {}, false); }, true);
+        };
+        network->sockets[id] = network->client->webSocket(std::move(req), std::move(h));
+    });
+    return id;
+}
+
+void Loader::sendWebSocket(std::uint64_t id, std::string data, bool binary)
+{
+    if (!net_)
+        return;
+    Network* network = net_.get();
+    network->loop.post([network, id, data = std::move(data), binary] {
+        auto it = network->sockets.find(id);
+        if (it != network->sockets.end())
+            network->client->webSocketSend(it->second, data, binary);
+    });
+}
+
+void Loader::closeWebSocket(std::uint64_t id, int code, std::string reason)
+{
+    if (!net_)
+        return;
+    Network* network = net_.get();
+    network->loop.post([network, id, code, reason = std::move(reason)] {
+        auto it = network->sockets.find(id);
+        if (it != network->sockets.end())
+            network->client->webSocketClose(it->second, code, reason);
+    });
 }
 
 void Loader::cancel(std::uint64_t id)

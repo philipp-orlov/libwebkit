@@ -205,6 +205,20 @@ int main()
                "inner text</p>",
                "text/html");
     });
+    // A WebSocket that echoes what it gets, on the subprotocol "chat"; "close-me" closes it with 4001.
+    std::vector<std::shared_ptr<http::WebSocketConnection>> sockets;  // (on the server's thread)
+    http::WebSocketRouteOptions chat;
+    chat.subprotocols = {"chat"};
+    server.onWebSocket("/ws", [&sockets](std::shared_ptr<http::WebSocketConnection> c) {
+        http::WebSocketConnection* raw = c.get();
+        c->onMessage([raw](std::string_view data, bool binary) {
+            if (data == "close-me")
+                raw->close(4001, "bye");
+            else
+                raw->send(data, binary);
+        });
+        sockets.push_back(std::move(c));
+    }, chat);
     std::thread serverThread([&] { server.run(); });
     for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -701,6 +715,24 @@ int main()
         CHECK_EQ(eval(view, "lz.contentWindow === null"), std::string("true"));
         eval(view, "scrollTo(0, 4000); 0");
         CHECK(runUntil([&] { return eval(view, "lz.contentWindow !== null") == "true"; }, 2000));
+        // A WebSocket (an http: URL becomes a ws: one): the subprotocol the server chose, text and binary messages both
+        // ways, a close from the server; one that cannot connect fails with error and close 1006; bad uses throw.
+        eval(view, "window.wl = []; window.ws = new WebSocket('/ws', ['x', 'chat']); ws.binaryType = 'arraybuffer';"
+                   " ws.onopen = () => { wl.push('open ' + ws.protocol + ' ' + ws.readyState); ws.send('hi');"
+                   " ws.send(new Uint8Array([1, 2, 3])); ws.send(new Blob(['bl'])); ws.send('close-me'); };"
+                   " ws.onmessage = (e) => wl.push(typeof e.data === 'string' ? 't:' + e.data : 'b:' + new Uint8Array(e.data).join('.'));"
+                   " ws.onerror = () => wl.push('error');"
+                   " ws.onclose = (e) => wl.push(['close', e.code, e.reason, e.wasClean, ws.readyState, e instanceof CloseEvent].join(' '));"
+                   " window.wf = []; const bad = new WebSocket('ws://127.0.0.1:1/'); bad.onerror = () => wf.push('error');"
+                   " bad.onclose = (e) => wf.push(e.code + ' ' + e.wasClean); 0");
+        CHECK(runUntil([&] { return eval(view, "wl.length > 4 && wf.length > 1") == "true"; }, 3000));
+        CHECK_EQ(eval(view, "wl.join()"), std::string("\"open chat 1,t:hi,b:1.2.3,b:98.108,close 4001 bye true 3 true\""));
+        CHECK_EQ(eval(view, "wf.join()"), std::string("\"error,1006 false\""));
+        CHECK_EQ(eval(view, "const we = []; for (const f of [() => new WebSocket('ftp://x/'), () => new WebSocket('/ws#a'),"
+                            " () => new WebSocket('/ws', ['a', 'a']), () => new WebSocket('/ws').send('x'),"
+                            " () => new WebSocket('/ws').close(1001)]) { try { f(); we.push('none'); } catch (e) { we.push(e.name); } }"
+                            " [ws.url.startsWith('ws://127.0.0.1:'), WebSocket.OPEN, ws.CLOSED, we.join(' ')].join()"),
+                 std::string("\"true,1,3,SyntaxError SyntaxError SyntaxError InvalidStateError InvalidAccessError\""));
     }
     std::filesystem::remove_all(dataDir);
 

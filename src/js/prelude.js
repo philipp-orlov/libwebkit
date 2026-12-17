@@ -2564,22 +2564,100 @@ hidden(global, '__workerReceive', (json, buffers) => {
     if (json[0] === 'P') toPort(json, buffers, workerNatives.toOwner);
     else global.dispatchEvent(messageFrom(json, buffers, workerNatives.toOwner));
 });
-define('WebSocket', class WebSocket extends EventTarget {
-    constructor(url) {
-        super();
-        this.url = String(url); this.readyState = 3; this.bufferedAmount = 0; this.protocol = ''; this.extensions = '';
-        this.binaryType = 'blob';
-        setTimeout(() => {
-            fireAt(this, new Event('error'));
-            const c = new Event('close');
-            Object.defineProperty(c, 'code', { value: 1006 });
-            fireAt(this, c);
-        }, 0);
+// WebSocket, on the page's network thread (bindings_window.cpp, __wsOpen).
+{
+    const wsOpen = global.__wsOpen, wsSend = global.__wsSend, wsClose = global.__wsClose;
+    delete global.__wsOpen;
+    delete global.__wsSend;
+    delete global.__wsClose;
+    const fail = (what, message, name = 'SyntaxError') => new DOMException(`Failed to ${what}: ${message}`, name);
+    class CloseEvent extends Event {
+        #code; #reason; #wasClean;
+        constructor(type, init = {}) {
+            super(type, init);
+            this.#code = Number(init.code ?? 0) & 0xffff;
+            this.#reason = String(init.reason ?? '');
+            this.#wasClean = !!init.wasClean;
+        }
+        get code() { return this.#code; }
+        get reason() { return this.#reason; }
+        get wasClean() { return this.#wasClean; }
     }
-    send() { throw new DOMException('The connection is closed.', 'InvalidStateError'); }
-    close() {}
-});
-for (const [k, v] of [['CONNECTING', 0], ['OPEN', 1], ['CLOSING', 2], ['CLOSED', 3]]) WebSocket[k] = v;
+    class WebSocket extends EventTarget {
+        #id = 0; #url; #state = 0; #protocol = ''; #extensions = ''; #binaryType = 'blob';
+        constructor(url, protocols = []) {
+            super();
+            const what = "construct 'WebSocket'";
+            let u;
+            try {
+                u = new URL(String(url), location.href);
+            } catch {
+                throw fail(what, `The URL '${url}' is invalid.`);
+            }
+            if (u.protocol === 'http:' || u.protocol === 'https:') u = new URL('ws' + u.href.slice(4));
+            if (u.protocol !== 'ws:' && u.protocol !== 'wss:')
+                throw fail(what, `The URL's scheme must be either 'http', 'https', 'ws', or 'wss'. '${u.protocol.slice(0, -1)}' is not allowed.`);
+            if (u.hash) throw fail(what, `The URL contains a fragment identifier ('${u.hash}'). Fragment identifiers are not allowed in WebSocket URLs.`);
+            const list = typeof protocols === 'string' ? [protocols] : [...protocols].map(String);
+            for (let i = 0; i < list.length; i++) {
+                if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(list[i])) throw fail(what, `The subprotocol '${list[i]}' is invalid.`);
+                if (list.indexOf(list[i]) !== i) throw fail(what, `The subprotocol '${list[i]}' is duplicated.`);
+            }
+            this.#url = u.href;
+            this.onopen = this.onmessage = this.onerror = this.onclose = null;
+            this.#id = wsOpen(this.#url, list, (type, a, b, c) => this.#event(type, a, b, c));
+        }
+        #event(type, a, b, c) {
+            if (type === 'open') {
+                this.#state = 1;
+                this.#protocol = a;
+                this.#extensions = b;
+                fireAt(this, new Event('open'));
+            } else if (type === 'message') {
+                if (this.#state !== 1) return;
+                const data = typeof a === 'string' || this.#binaryType === 'arraybuffer' ? a : new Blob([a]);
+                const e = new MessageEvent('message', { data });
+                Object.defineProperty(e, 'origin', { value: new URL(this.#url).origin, enumerable: true });
+                fireAt(this, e);
+            } else if (type === 'close') {
+                this.#state = 3;
+                if (!c) fireAt(this, new Event('error'));
+                fireAt(this, new CloseEvent('close', { code: a, reason: b, wasClean: c }));
+            }
+        }
+        get url() { return this.#url; }
+        get readyState() { return this.#state; }
+        get protocol() { return this.#protocol; }
+        get extensions() { return this.#extensions; }
+        get bufferedAmount() { return 0; }
+        get binaryType() { return this.#binaryType; }
+        set binaryType(value) { if (value === 'blob' || value === 'arraybuffer') this.#binaryType = value; }
+        send(data) {
+            if (this.#state === 0) throw fail("execute 'send' on 'WebSocket'", 'Still in CONNECTING state.', 'InvalidStateError');
+            if (this.#state !== 1) return;
+            if (data instanceof Blob) data = data.__bytes;
+            else if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) data = String(data);
+            wsSend(this.#id, data);
+        }
+        close(code, reason) {
+            const what = "execute 'close' on 'WebSocket'";
+            if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999))
+                throw fail(what, `The close code must be either 1000, or between 3000 and 4999. ${code} is neither.`, 'InvalidAccessError');
+            reason = reason === undefined ? '' : String(reason);
+            if (new TextEncoder().encode(reason).length > 123) throw fail(what, 'The message must not be greater than 123 bytes.');
+            if (this.#state >= 2) return;
+            // (While it connects: the handshake stops, and the close that follows is not clean.)
+            this.#state = 2;
+            wsClose(this.#id, code ?? 1000, reason);
+        }
+    }
+    for (const [k, v] of [['CONNECTING', 0], ['OPEN', 1], ['CLOSING', 2], ['CLOSED', 3]]) {
+        Object.defineProperty(WebSocket, k, { value: v, enumerable: true });
+        Object.defineProperty(WebSocket.prototype, k, { value: v, enumerable: true });
+    }
+    define('WebSocket', WebSocket);
+    define('CloseEvent', CloseEvent);
+}
 define('EventSource', class EventSource extends EventTarget {
     constructor(url) { super(); this.url = String(url); this.readyState = 2; this.withCredentials = false; }
     close() {}
