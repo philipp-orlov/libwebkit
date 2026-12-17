@@ -1651,16 +1651,73 @@ define('ReportingObserver', class ReportingObserver { observe() {} disconnect() 
 
 // --------------------------------------------------------------------------------- performance, viewport ---
 const marks = [];
+const entryKey = {};
+class PerformanceEntry {
+    #name;
+    #entryType;
+    #startTime;
+    #duration;
+    constructor(key, name, entryType, startTime, duration) {
+        if (key !== entryKey) throw new TypeError('Illegal constructor');
+        this.#name = String(name);
+        this.#entryType = entryType;
+        this.#startTime = startTime;
+        this.#duration = duration;
+    }
+    get name() { return this.#name; }
+    get entryType() { return this.#entryType; }
+    get startTime() { return this.#startTime; }
+    get duration() { return this.#duration; }
+    toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration }; }
+}
+class PerformanceMark extends PerformanceEntry {
+    #detail;
+    constructor(name, options = {}) {
+        const startTime = options?.startTime ?? performance.now();
+        if (startTime < 0) throw new TypeError('The start time of a mark cannot be negative.');
+        super(entryKey, name, 'mark', +startTime, 0);
+        this.#detail = options?.detail === undefined ? null : structuredClone(options.detail);
+    }
+    get detail() { return this.#detail; }
+    toJSON() { return { ...super.toJSON(), detail: this.detail }; }
+}
+class PerformanceMeasure extends PerformanceEntry {
+    #detail;
+    constructor(key, name, start, end, detail) {
+        super(key, name, 'measure', start, end - start);
+        this.#detail = detail === undefined ? null : structuredClone(detail);
+    }
+    get detail() { return this.#detail; }
+    toJSON() { return { ...super.toJSON(), detail: this.detail }; }
+}
+define('PerformanceEntry', PerformanceEntry);
+define('PerformanceMark', PerformanceMark);
+define('PerformanceMeasure', PerformanceMeasure);
 performance.mark = (name, options) => {
-    const entry = { name, entryType: 'mark', startTime: options?.startTime ?? performance.now(), duration: 0, detail: options?.detail ?? null };
+    const entry = new PerformanceMark(name, options);
     marks.push(entry);
     return entry;
 };
-performance.measure = (name, start, end) => {
-    const find = (m) => (typeof m === 'string' ? marks.findLast((x) => x.name === m)?.startTime ?? 0 : m);
-    const s = typeof start === 'object' && start ? find(start.start ?? 0) : find(start ?? 0);
-    const e = typeof start === 'object' && start ? find(start.end ?? performance.now()) : end !== undefined ? find(end) : performance.now();
-    const entry = { name, entryType: 'measure', startTime: s, duration: e - s };
+// measure(name, [start mark or time | options], [end mark or time]): a mark that does not exist is a SyntaxError.
+performance.measure = (name, startOrOptions, endMark) => {
+    const time = m => {
+        if (typeof m === 'number') return m;
+        if (m === 'navigationStart') return 0;
+        const mark = marks.findLast(x => x.entryType === 'mark' && x.name === String(m));
+        if (!mark) throw new DOMException(`The mark '${m}' does not exist.`, 'SyntaxError');
+        return mark.startTime;
+    };
+    const o = typeof startOrOptions === 'object' && startOrOptions !== null ? startOrOptions : null;
+    let start, end;
+    if (o) {
+        const has = k => o[k] !== undefined;
+        end = has('end') ? time(o.end) : has('start') && has('duration') ? time(o.start) + o.duration : performance.now();
+        start = has('start') ? time(o.start) : has('duration') && has('end') ? end - o.duration : 0;
+    } else {
+        start = startOrOptions === undefined ? 0 : time(startOrOptions);
+        end = endMark === undefined ? performance.now() : time(endMark);
+    }
+    const entry = new PerformanceMeasure(entryKey, name, start, end, o?.detail);
     marks.push(entry);
     return entry;
 };

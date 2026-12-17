@@ -296,6 +296,14 @@ int main()
         for (int i = 0; i < 4; ++i)
             parse();
         CHECK(parse() < first + 200);
+        // performance.mark and measure give PerformanceMark and PerformanceMeasure entries, with their detail.
+        CHECK_EQ(h.run("const pm = performance.mark('a', { startTime: 5, detail: { k: 1 } }); performance.mark('b', { startTime: 15 });"
+                       " const pq = performance.measure('ab', 'a', 'b'), pr = performance.measure('o', { start: 'a', duration: 2, detail: 'd' });"
+                       " let bad = ''; try { performance.measure('x', 'nope'); } catch (e) { bad = e.name; }"
+                       " console.log([pm instanceof PerformanceMark, pm instanceof PerformanceEntry, pm.detail.k, pq instanceof PerformanceMeasure,"
+                       " pq.startTime, pq.duration, pq.detail, pr.startTime, pr.duration, pr.detail, bad,"
+                       " performance.getEntriesByType('measure').length, JSON.stringify(pm)].join())"),
+                 "true,true,1,true,5,10,,5,2,d,SyntaxError,2,{\"name\":\"a\",\"entryType\":\"mark\",\"startTime\":5,\"duration\":0,\"detail\":{\"k\":1}}");
         // window has its own getter of document.
         CHECK_EQ(h.run("const dd = Object.getOwnPropertyDescriptor(window, 'document'); console.log(dd.get.call(window) === document, dd.configurable, 'value' in dd)"),
                  "true false false");
