@@ -784,6 +784,9 @@ bool track(Ctx& c, const Token* t, std::size_t n, GridTrack& out)
     } else if (l.kind == Length::Fixed) {
         out.kind = GridTrack::Fixed;
         out.value = l.px;
+    } else if (l.kind == Length::Calc || l.kind == Length::Expression) {
+        out.kind = GridTrack::Calc;
+        out.length = c.arena.create<Length>(l);
     } else {
         out.kind = GridTrack::Auto;
     }

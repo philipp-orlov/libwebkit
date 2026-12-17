@@ -143,12 +143,13 @@ struct Transform
 
 struct GridTrack
 {
-    enum Kind : std::uint8_t { Fixed, Percent, Fr, Auto, MinContent, MaxContent };
+    enum Kind : std::uint8_t { Fixed, Percent, Fr, Auto, MinContent, MaxContent, Calc };
     Kind kind = Auto;
     float value = 0;
     Kind minKind = Auto;  ///< minmax(min, value)
     float minValue = 0;
     bool hasMin = false;
+    const Length* length = nullptr;  ///< for Calc: a calc(), min(), max() or clamp() of a length and a percent
 };
 
 /// A [name] of a grid line. `line`: the index of the line, 0 before the first track.

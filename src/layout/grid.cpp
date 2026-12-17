@@ -89,6 +89,8 @@ float trackFixed(const GridTrack& t, float basis)
         return t.value;
     if (t.kind == GridTrack::Percent)
         return basis >= 0 ? basis * t.value / 100 : 0;
+    if (t.kind == GridTrack::Calc)
+        return t.length->resolve(std::max(basis, 0.f));
     return -1;
 }
 

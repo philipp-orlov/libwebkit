@@ -159,6 +159,17 @@ int main()
         CHECK_EQ(p.rect("#e"), "260,60 140x50");
     }
     {
+        // Tracks of calc(), min() and max() of a length and a percent.
+        Page p("<style>body{margin:0;--s:20px} .g{display:grid;width:1000px;column-gap:20px} .g>*{height:10px}"
+               "#a{grid-template-columns:minmax(0,1fr)max(340px,calc(33.33% - (var(--s)/2)))}"
+               "#b{grid-template-columns:min(340px,50%) calc(50% - 30px)}</style>"
+               "<div class=g id=a><i id=a1></i><i id=a2></i></div><div class=g id=b><i id=b1></i><i id=b2></i></div>");
+        CHECK_EQ(p.rect("#a1"), "0,0 640x10");
+        CHECK_EQ(p.rect("#a2"), "660,0 340x10");
+        CHECK_EQ(p.rect("#b1"), "0,10 340x10");
+        CHECK_EQ(p.rect("#b2"), "360,10 470x10");
+    }
+    {
         Page p("<style>body{margin:0} #g{display:grid;grid-template-areas:'h h' 's m';grid-template-columns:100px 200px;"
                "grid-template-rows:20px 40px} #h{grid-area:h} #m{grid-area:m}</style>"
                "<div id=g><div id=h></div><div id=m></div></div>");
