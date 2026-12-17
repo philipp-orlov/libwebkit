@@ -187,6 +187,10 @@ int main()
         CHECK(!view.isLoading());
         CHECK_EQ(eval(view, "order.join()"), std::string("\"app,defer,ready,load\""));
         CHECK_EQ(eval(view, "const p = document.getElementById('p'); getComputedStyle(p).color + ' ' + p.getBoundingClientRect().width"), std::string("\"rgb(1, 2, 3) 120\""));
+        // The linked sheet, and its rules.
+        CHECK_EQ(eval(view, "const sh = document.styleSheets[0]; [document.styleSheets.length, sh.href.endsWith('/style.css'),"
+                            "sh.ownerNode.localName, sh.cssRules.length, sh.cssRules[0].selectorText].join()"),
+                 std::string("\"1,true,link,1,#p\""));
         CHECK_EQ(eval(view, "userEarly"), std::string("\"loading\""));
         CHECK(runUntil([&] { return !messages.bodies.empty(); }));
         CHECK_EQ(messages.bodies[0], std::string("{\"loaded\":true}"));

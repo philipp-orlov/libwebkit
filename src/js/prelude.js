@@ -112,7 +112,7 @@ class CSSStyleSheet {
         hidden(this, '__owner', owner || null);
         hidden(this, '__rules', []);
         this.disabled = false;
-        this.href = null;
+        this.href = owner && owner.localName === 'link' ? owner.href : null;
         this.title = null;
         this.type = 'text/css';
     }
@@ -120,17 +120,20 @@ class CSSStyleSheet {
     get media() { return { mediaText: this.__owner ? this.__owner.media || '' : '', length: 0 }; }
     get cssRules() {
         const list = new CSSRuleList();
-        if (this.__owner && this.__owner.firstChild && !this.__rules.length) {
-            // The rules of the element's text, split at the top level.
-            const text = this.__owner.textContent;
-            let depth = 0, start = 0;
-            for (let i = 0; i < text.length; ++i) {
-                const c = text[i];
-                if (c === '{') depth++;
-                else if (c === '}' && --depth === 0) {
-                    list.push({ cssText: text.slice(start, i + 1).trim(), type: 1 });
-                    start = i + 1;
-                }
+        // A <link>'s sheet as loaded (rules inserted into it do not change it), a <style>'s text.
+        const owner = this.__owner;
+        const text = !owner ? '' : owner.localName === 'link' ? owner.__sheetText() || ''
+            : owner.firstChild && !this.__rules.length ? owner.textContent : '';
+        // The rules of the text, split at the top level.
+        let depth = 0, start = 0;
+        for (let i = 0; i < text.length; ++i) {
+            const c = text[i];
+            if (c === '{') depth++;
+            else if (c === '}' && --depth === 0) {
+                const cssText = text.slice(start, i + 1).trim();
+                list.push(cssText[0] === '@' ? { cssText, type: 1 }
+                    : { cssText, type: 1, selectorText: cssText.slice(0, cssText.indexOf('{')).trim() });
+                start = i + 1;
             }
         }
         for (const r of this.__rules) list.push({ cssText: r, type: 1, selectorText: r.slice(0, r.indexOf('{')).trim() });
@@ -157,7 +160,7 @@ class CSSStyleSheet {
     replace(text) { this.replaceSync(text); return Promise.resolve(this); }
     __sync() {
         // The rules go into a text node of the element of their own: the page's style pass reads them from there.
-        if (!this.__owner) return;
+        if (!this.__owner || this.__owner.localName === 'link') return;
         let node = this.__owner.__rulesNode;
         if (!node || node.parentNode !== this.__owner) {
             node = document.createTextNode('');

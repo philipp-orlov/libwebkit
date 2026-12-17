@@ -2490,7 +2490,24 @@ void Bindings::Impl::installNodes()
             reflectString(link, "integrity", "integrity");
             reflectString(link, "hreflang", "hreflang");
             reflectBool(link, "disabled", "disabled");
-            accessor(link, "sheet", [](CallInfo&) { return Value::null(); });
+            // The sheet once it has loaded; its rules come from its text (`__sheetText`).
+            accessor(link, "sheet", [this, elementThis](CallInfo& c) {
+                const ElementRare* r = elementThis(c).rareIfExists();
+                if (!r || !r->sheet)
+                    return Value::null();
+                Value self = c.thisValue();
+                Value cached = self.get("__sheet");
+                if (cached.isObject())
+                    return cached;
+                Value make = global.get("__makeStyleSheet");
+                Value v = make.isFunction() ? make.call({self}) : Value::null();
+                self.defineProperty("__sheet", v, script::PropertyFlags::None);
+                return v;
+            });
+            method(link, "__sheetText", [this, elementThis](CallInfo& c) {
+                const ElementRare* r = elementThis(c).rareIfExists();
+                return r && r->sheet ? str(r->sheet->source) : Value::null();
+            });
         }
         {
             Value& style = iface("HTMLStyleElement", {"style"});
