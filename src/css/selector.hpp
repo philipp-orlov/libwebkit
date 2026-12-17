@@ -82,6 +82,7 @@ enum class Pseudo : std::uint8_t
     Valid,
     Invalid,
     Open,
+    PopoverOpen,
     Host,         ///< :host and :host(S): the shadow host, from the rules of its shadow tree
     HostContext,  ///< :host-context(S)
     Never,  ///< a pseudo-class this engine does not know: the selector matches nothing

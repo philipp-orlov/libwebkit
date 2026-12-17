@@ -263,6 +263,7 @@ enum ElementState : std::uint16_t
     StateChecked = 16,
     StateVisited = 32,
     StateFocusWithin = 64,
+    StatePopoverOpen = 128,  ///< the element shows as a popover
 };
 
 class Element final : public Node

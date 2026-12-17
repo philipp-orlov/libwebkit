@@ -1673,6 +1673,15 @@ void Bindings::Impl::installNodes()
             host.focusElement(&elementThis(c));
             return Value::undefined();
         }, 0);
+        // The prelude's popover state of an element: (element) reads it, (element, on) sets it.
+        method(global, "__popoverOpen", [this](CallInfo& c) {
+            Element* e = elementOf(c.arg(0));
+            if (!e)
+                return Value(false);
+            if (c.size() > 1)
+                e->setState(StatePopoverOpen, c.arg(1).toBool());
+            return Value((e->state() & StatePopoverOpen) != 0);
+        }, 2);
         method(p, "blur", [this, elementThis](CallInfo& c) {
             if (host.focusedElement() == &elementThis(c))
                 host.focusElement(nullptr);

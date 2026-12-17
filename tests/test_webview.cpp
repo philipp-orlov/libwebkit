@@ -316,6 +316,23 @@ int main()
                             " [pe, performance instanceof EventTarget, performance instanceof Performance, typeof performance.now()].join()"),
                  std::string("\"1,true,true,number\""));
         CHECK_EQ(eval(view, "mc"), std::string("\"hi\""));
+        // Popovers: hidden until shown; an auto popover closes the others; a button toggles its target; a click outside
+        // closes auto popovers; toggle events come after.
+        eval(view, "window.pv = null; document.body.insertAdjacentHTML('beforeend', '<div popover id=pa>a</div><div popover=bogus id=pm>m</div>"
+                   "<div popover id=pb>b</div><button id=pt popovertarget=pb>t</button>');"
+                   " const pa = document.getElementById('pa'), pb = document.getElementById('pb'), pm = document.getElementById('pm'), log = [];"
+                   " pa.addEventListener('beforetoggle', e => log.push('before:' + e.newState)); pa.addEventListener('toggle', e => log.push('toggle:' + e.newState));"
+                   " const h = el => el.getBoundingClientRect().height > 0;"
+                   " const r = [pa.popover, pm.popover, h(pa), pa.matches(':popover-open')];"
+                   " pa.showPopover(); pm.showPopover(); r.push(h(pa), pa.matches(':popover-open'), getComputedStyle(pa).position);"
+                   " document.getElementById('pt').click(); r.push(pa.matches(':popover-open'), pb.matches(':popover-open'), pm.matches(':popover-open'));"
+                   " document.getElementById('pt').click(); r.push(pb.matches(':popover-open'), pb.togglePopover(), pb.togglePopover(true));"
+                   " document.body.click(); r.push(pb.matches(':popover-open'), pm.matches(':popover-open'));"
+                   " try { document.body.showPopover(); } catch (e) { r.push(e.name); }"
+                   " setTimeout(() => { pv = r.join() + '|' + log.join(); }, 20); 0");
+        runUntil([&] { return eval(view, "pv !== null") == "true"; }, 2000);
+        CHECK_EQ(eval(view, "pv"), std::string("\"auto,manual,false,false,true,true,fixed,false,true,true,false,true,true,false,true,"
+                                               "NotSupportedError|before:open,before:closed,toggle:closed\""));
         // cookieStore reads and writes the cookies of document.cookie.
         eval(view, "window.cs2 = null; (async () => { await cookieStore.set('k', 'v1'); await cookieStore.set({ name: 'm', value: '2' });"
                    " const a = (await cookieStore.get('k')).value, b = (await cookieStore.getAll()).length >= 2;"

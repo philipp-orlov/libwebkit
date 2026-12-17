@@ -1811,6 +1811,162 @@ function enNumberToLocale(n, options) {
     } }.normalize);
 }
 
+// ----------------------------------------------------------------------------------------------- popovers ---
+// The Popover API: showPopover, hidePopover, togglePopover, the toggle events, buttons with popovertarget, and light
+// dismiss of auto popovers (a click outside them, Escape).
+{
+    const state = global.__popoverOpen;
+    delete global.__popoverOpen;
+    const autoStack = [];  // the open auto popovers, the last on top
+    const pending = new Map();  // element -> the toggle event to fire
+    class ToggleEvent extends Event {
+        #oldState;
+        #newState;
+        constructor(type, init = {}) {
+            super(type, init);
+            this.#oldState = String(init.oldState ?? '');
+            this.#newState = String(init.newState ?? '');
+        }
+        get oldState() { return this.#oldState; }
+        get newState() { return this.#newState; }
+    }
+    define('ToggleEvent', ToggleEvent);
+    // The popover attribute: missing → null; '' or auto → auto; anything else but hint → manual.
+    const kind = el => {
+        const v = el.getAttribute('popover');
+        if (v === null) return null;
+        const l = v.toLowerCase();
+        return l === '' || l === 'auto' ? 'auto' : l === 'hint' ? 'hint' : 'manual';
+    };
+    const queueToggle = (el, oldState, newState) => {
+        const was = pending.get(el);
+        if (was) { was.newState = newState; return; }
+        const entry = { oldState, newState };
+        pending.set(el, entry);
+        setTimeout(() => {
+            pending.delete(el);
+            el.dispatchEvent(new ToggleEvent('toggle', entry));
+        }, 0);
+    };
+    const check = (el, open) => {
+        if (kind(el) === null) throw new DOMException('The element is not a popover.', 'NotSupportedError');
+        if (!el.isConnected) throw new DOMException('The popover is not in a document.', 'InvalidStateError');
+        return state(el) !== open;
+    };
+    const hide = (el, events = true) => {
+        if (!state(el)) return;
+        // Auto popovers above it close first.
+        const at = autoStack.indexOf(el);
+        if (at >= 0) {
+            while (autoStack.length > at + 1) hide(autoStack[autoStack.length - 1], events);
+            autoStack.splice(at, 1);
+        }
+        if (events) el.dispatchEvent(new ToggleEvent('beforetoggle', { oldState: 'open', newState: 'closed' }));
+        if (!state(el)) return;
+        state(el, false);
+        if (events) queueToggle(el, 'open', 'closed');
+    };
+    const show = (el, invoker) => {
+        if (!el.dispatchEvent(new ToggleEvent('beforetoggle', { cancelable: true, oldState: 'closed', newState: 'open' })))
+            return;
+        if (state(el) || !el.isConnected || kind(el) === null) return;
+        if (kind(el) === 'auto') {
+            // Auto popovers that hold neither this one nor its invoker close.
+            for (let i = autoStack.length - 1; i >= 0; --i) {
+                const p = autoStack[i];
+                if (!p.contains(el) && !(invoker && p.contains(invoker))) hide(p);
+            }
+            autoStack.push(el);
+        }
+        state(el, true);
+        queueToggle(el, 'closed', 'open');
+    };
+    const proto = HTMLElement.prototype;
+    Object.defineProperties(proto, {
+        popover: {
+            get() { return kind(this); },
+            set(v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', v); },
+            configurable: true,
+            enumerable: true,
+        },
+        showPopover: {
+            value: function showPopover(options) {
+                if (check(this, true)) show(this, options?.source);
+            },
+            writable: true,
+            configurable: true,
+        },
+        hidePopover: {
+            value: function hidePopover() {
+                if (check(this, false)) hide(this);
+            },
+            writable: true,
+            configurable: true,
+        },
+        togglePopover: {
+            value: function togglePopover(force) {
+                const open = typeof force === 'object' && force !== null ? force.force : force;
+                const want = open === undefined ? !state(this) : !!open;
+                if (check(this, want)) want ? show(this, force?.source) : hide(this);
+                return state(this);
+            },
+            writable: true,
+            configurable: true,
+        },
+    });
+    // Buttons that open, close or toggle a popover.
+    for (const C of [HTMLButtonElement, HTMLInputElement]) {
+        Object.defineProperties(C.prototype, {
+            popoverTargetElement: {
+                get() {
+                    const id = this.getAttribute('popovertarget');
+                    return id ? this.getRootNode().getElementById?.(id) ?? document.getElementById(id) : null;
+                },
+                set(el) {
+                    if (el === null) this.removeAttribute('popovertarget');
+                    else {
+                        if (!el.id) throw new TypeError('The popover target has no id.');
+                        this.setAttribute('popovertarget', el.id);
+                    }
+                },
+                configurable: true,
+                enumerable: true,
+            },
+            popoverTargetAction: {
+                get() {
+                    const v = (this.getAttribute('popovertargetaction') ?? '').toLowerCase();
+                    return v === 'show' || v === 'hide' ? v : 'toggle';
+                },
+                set(v) { this.setAttribute('popovertargetaction', v); },
+                configurable: true,
+                enumerable: true,
+            },
+        });
+    }
+    addEventListener('click', e => {
+        if (e.defaultPrevented) return;
+        const button = e.target?.closest?.('button[popovertarget], input[popovertarget]');
+        if (button && !button.disabled && !(button.form && (button.type === 'submit' || button.type === 'image' || button.type === 'reset'))) {
+            const el = button.popoverTargetElement;
+            if (el && kind(el) !== null && el.isConnected) {
+                const action = button.popoverTargetAction;
+                if (state(el) && action !== 'show') hide(el);
+                else if (!state(el) && action !== 'hide') show(el, button);
+                return;
+            }
+        }
+        // A click outside the open auto popovers closes them (not the ones that hold the target).
+        for (let i = autoStack.length - 1; i >= 0; --i) {
+            const p = autoStack[i];
+            if (p && !p.contains(e.target)) hide(p);
+            else break;
+        }
+    });
+    addEventListener('keydown', e => {
+        if (e.key === 'Escape' && autoStack.length) hide(autoStack[autoStack.length - 1]);
+    });
+}
+
 // ------------------------------------------------------------------------------------------- media tracks ---
 // Media do not play: each media element has empty lists of tracks (one of each kind, for its listeners).
 {

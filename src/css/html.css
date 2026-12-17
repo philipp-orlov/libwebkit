@@ -35,6 +35,10 @@ address { font-style: italic; }
 listing, plaintext, pre, xmp { font-family: monospace; white-space: pre; }
 dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto;
   border: solid; padding: 1em; background-color: Canvas; color: CanvasText; }
+[popover] { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid;
+  padding: 0.25em; overflow: auto; color: CanvasText; background-color: Canvas; }
+[popover]:not(:popover-open):not(dialog[open]) { display: none; }
+dialog:popover-open { display: block; }
 center { text-align: -internal-center; }
 
 h1 { margin-top: 0.67em; margin-bottom: 0.67em; font-size: 2em; font-weight: bold; }
