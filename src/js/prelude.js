@@ -1983,6 +1983,21 @@ function enNumberToLocale(n, options) {
     } }.normalize);
 }
 
+// ------------------------------------------------------------------------------------------ checkVisibility ---
+// False when the element has no box (display: none on it or above it in the flat tree, display: contents); with the
+// options, also when it or an element above it has opacity 0, or when it is not visible.
+hidden(Element.prototype, 'checkVisibility', function checkVisibility(options) {
+    if (!this.isConnected) return false;
+    const opacity = !!(options?.checkOpacity || options?.opacityProperty);
+    const style = getComputedStyle(this);
+    if (style.display === 'contents') return false;
+    for (let e = this; e; e = e.assignedSlot ?? e.parentElement ?? e.getRootNode().host) {
+        const s = e === this ? style : getComputedStyle(e);
+        if (s.display === 'none' || (opacity && s.opacity === '0')) return false;
+    }
+    return !(options?.checkVisibilityCSS || options?.visibilityProperty) || style.visibility === 'visible';
+});
+
 // ----------------------------------------------------------------------------------------------- popovers ---
 // The Popover API: showPopover, hidePopover, togglePopover, the toggle events, buttons with popovertarget, and light
 // dismiss of auto popovers (a click outside them, Escape).

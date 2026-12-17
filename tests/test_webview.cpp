@@ -349,6 +349,15 @@ int main()
                    " wt.terminate(); wt.postMessage('x'); 0");
         runUntil([&] { return false; }, 300);
         CHECK_EQ(eval(view, "wk.slice(3).join()"), std::string("\"close\""));
+        // checkVisibility: no box, opacity 0 above, visibility.
+        CHECK_EQ(eval(view, "document.body.insertAdjacentHTML('beforeend', '<div id=cv1 style=display:none><b>x</b></div><div id=cv2 style=opacity:0><b>x</b></div>"
+                            "<i id=cv3 style=visibility:hidden>x</i><span id=cv4 style=display:contents></span><u id=cv5>x</u>');"
+                            " const cv = (s) => document.querySelector(s);"
+                            " const r = [cv('#cv1 b').checkVisibility(), cv('#cv2 b').checkVisibility(), cv('#cv2 b').checkVisibility({ checkOpacity: true }),"
+                            " cv('#cv3').checkVisibility(), cv('#cv3').checkVisibility({ visibilityProperty: true }), cv('#cv4').checkVisibility(),"
+                            " cv('#cv5').checkVisibility(), document.createElement('p').checkVisibility()].join();"
+                            " for (const n of ['cv1', 'cv2', 'cv3', 'cv4', 'cv5']) cv('#' + n).remove(); r"),
+                 std::string("\"false,true,false,true,false,false,true,false\""));
         // The navigation has an entry with the times of the document's events.
         CHECK_EQ(eval(view, "const nv = performance.getEntriesByType('navigation')[0];"
                             " [nv.type, nv.entryType, nv.name === location.href, nv instanceof PerformanceNavigationTiming, nv instanceof PerformanceResourceTiming,"
