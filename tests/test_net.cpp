@@ -3,6 +3,7 @@
 
 // The loader against a local server: redirects, cookies, content encoding; data: and file: URLs; text decoding.
 
+#include <atomic>
 #include <cstdio>
 #include <fstream>
 #include <thread>
@@ -106,6 +107,34 @@ int main()
         CHECK_EQ(std::to_string(r.status) + " " + r.url.path + " " + r.body, "200 /page <p>hello</p>");
         CHECK_EQ(loadNow(base + "/echo").body, "a=1; h=2");
         CHECK_EQ(loadNow("data:,x").body, "x");
+        // The callback of a load stays on the main thread: the network thread makes and drops no copy of it (it holds
+        // objects of the main thread). cancelAll drops the callbacks at once.
+        struct Tracker
+        {
+            std::thread::id main = std::this_thread::get_id();
+            std::atomic<bool>* offMain;
+            std::atomic<int>* live;
+            Tracker(std::atomic<bool>* o, std::atomic<int>* l) : offMain(o), live(l) { ++*live; }
+            Tracker(const Tracker& t) : main(t.main), offMain(t.offMain), live(t.live) { see(); ++*live; }
+            ~Tracker() { see(); --*live; }
+            void see() const { if (std::this_thread::get_id() != main) *offMain = true; }
+        };
+        std::atomic<bool> offMain{false};
+        std::atomic<int> live{0};
+        ResourceRequest tracked;
+        tracked.url = Url::parse(base + "/page");
+        loader.load(std::move(tracked), [t = Tracker(&offMain, &live), &loop](ResourceResponse&&) { loop.stop(); });
+        loop.run();
+        CHECK(!offMain);
+        CHECK(live == 0);
+        for (int i = 0; i < 2; ++i) {
+            ResourceRequest late;
+            late.url = Url::parse(base + "/page");
+            loader.load(std::move(late), [t = Tracker(&offMain, &live)](ResourceResponse&&) { CHECK(false); });
+        }
+        CHECK(live == 2);
+        loader.cancelAll(0);
+        CHECK(live == 0);
     }
     server.stop();
     serverThread.join();

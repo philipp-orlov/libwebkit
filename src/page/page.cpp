@@ -443,6 +443,8 @@ void Page::tearDown()
     focused_.reset();
     hover_.reset();
     pressed_.reset();
+    // The loads the scripts started (a fetch of the unload handlers too): their callbacks hold values of the context.
+    loader_.cancelAll(provisional_);
     // The bindings go before the document: their wrappers hold its nodes.
     bindings_.reset();
     if (doc_) {

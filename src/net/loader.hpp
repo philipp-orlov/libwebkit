@@ -10,7 +10,6 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -67,6 +66,8 @@ public:
     std::uint64_t load(ResourceRequest request, std::function<void(ResourceResponse&&)> done);
     /// `done` of the load does not run.
     void cancel(std::uint64_t id);
+    /// Cancel every load but `except`.
+    void cancelAll(std::uint64_t except);
     /// Load and wait for the response (importScripts of workers). The caller's thread waits for the network.
     ResourceResponse loadNow(ResourceRequest request);
 
@@ -88,7 +89,9 @@ private:
     std::string userAgent_;
     std::shared_ptr<Network> net_;
     std::shared_ptr<bool> alive_;
-    std::shared_ptr<std::unordered_set<std::uint64_t>> pending_;  ///< loads whose `done` has not run
+    /// The `done` of each load that has not run. Only the main thread touches them (they hold its objects); the network
+    /// thread only knows the id.
+    std::shared_ptr<std::unordered_map<std::uint64_t, std::function<void(ResourceResponse&&)>>> pending_;
     std::uint64_t nextId_ = 0;
     std::unordered_map<std::string, std::pair<std::string, std::string>> blobs_;  ///< URL → type, bytes
 };

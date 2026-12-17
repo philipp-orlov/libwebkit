@@ -9,7 +9,6 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 
 #include <http/client.hpp>
 #include <net/io_loop.hpp>
@@ -293,7 +292,7 @@ struct Loader::Network
 
 Loader::Loader(platform::RunLoop& mainLoop, CookieJar& cookies)
     : main_(mainLoop), cookies_(cookies), alive_(std::make_shared<bool>(true)),
-      pending_(std::make_shared<std::unordered_set<std::uint64_t>>())
+      pending_(std::make_shared<std::unordered_map<std::uint64_t, std::function<void(ResourceResponse&&)>>>())
 {
     userAgent_ = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
 }
@@ -301,6 +300,7 @@ Loader::Loader(platform::RunLoop& mainLoop, CookieJar& cookies)
 Loader::~Loader()
 {
     *alive_ = false;
+    pending_->clear();
     net_.reset();
 }
 
@@ -325,12 +325,17 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
     const std::uint64_t id = ++nextId_;
     auto alive = alive_;
     auto pending = pending_;
-    pending->insert(id);
+    pending->emplace(id, std::move(done));
     platform::RunLoop& mainLoop = main_;
     // `finish` runs on the main loop: it drops canceled loads.
-    auto finish = [alive, pending, id, done = std::move(done)](ResourceResponse&& r) {
-        if (!*alive || pending->erase(id) == 0)
+    auto finish = [alive, pending, id](ResourceResponse&& r) {
+        if (!*alive)
             return;
+        auto it = pending->find(id);
+        if (it == pending->end())
+            return;
+        std::function<void(ResourceResponse&&)> done = std::move(it->second);
+        pending->erase(it);
         done(std::move(r));
     };
     if (!request.url.isHttp()) {
@@ -510,6 +515,16 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
         network->active[ex->id] = network->client->request(std::move(req), std::move(handlers));
     };
     network->loop.post([send] { (*send)(); });
+}
+
+void Loader::cancelAll(std::uint64_t except)
+{
+    std::vector<std::uint64_t> ids;
+    for (const auto& p : *pending_)
+        if (p.first != except)
+            ids.push_back(p.first);
+    for (std::uint64_t id : ids)
+        cancel(id);
 }
 
 void Loader::cancel(std::uint64_t id)
