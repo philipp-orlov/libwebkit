@@ -80,6 +80,8 @@ public:
     /// releases it.
     virtual void setPointerCapture(Element*) {}
     virtual Element* pointerCapture() { return nullptr; }
+    /// The @font-face rules of the page, each as "family|weight|first source", with an i after the weight of an italic face.
+    virtual std::vector<std::string> fontFaceKeys() { return {}; }
 
     /// A frame is wanted (requestAnimationFrame): call `Bindings::animationFrame` before the next paint.
     virtual void scheduleAnimationFrame() = 0;

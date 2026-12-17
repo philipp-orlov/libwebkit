@@ -372,13 +372,18 @@ private:
         const ComputedStyle& s = *b->style;
         if (b->anonymous || s.visibility != Visibility::Visible)
             return;
-        if (b->kind == BoxKind::TableRow || b->kind == BoxKind::TableRowGroup) {
-            // Their backgrounds show under their cells.
-        }
         const float x = ox + b->x, y = oy + b->y;
         float r[4];
         radii(b, r);
-        boxDecorations(s, x, y, b->w, b->h, r, b->border, true, true, b == canvasOwner_ || b->parent == nullptr);
+        // A row and a row group have borders only in a table with collapsed borders; the borders take no room.
+        float rowBorder[4] = {0, 0, 0, 0};
+        const float* border = b->border;
+        if ((b->kind == BoxKind::TableRow || b->kind == BoxKind::TableRowGroup) && s.borderCollapse) {
+            for (int i = 0; i < 4; ++i)
+                rowBorder[i] = s.usedBorder(i);
+            border = rowBorder;
+        }
+        boxDecorations(s, x, y, b->w, b->h, r, border, true, true, b == canvasOwner_ || b->parent == nullptr);
         if (b->listMarkerOutside && b->marker)
             marker(b, x, y);
     }

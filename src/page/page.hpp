@@ -110,6 +110,7 @@ public:
     void focusElement(Element* element) override;
     void setPointerCapture(Element* element) override { capture_ = element; }
     Element* pointerCapture() override { return capture_.get(); }
+    std::vector<std::string> fontFaceKeys() override { return {fontsRequested_.begin(), fontsRequested_.end()}; }
     Element* focusedElement() override { return focused_.get(); }
     void scheduleAnimationFrame() override { scheduleFrame(); }
     void canvasChanged() override { invalidate(); }

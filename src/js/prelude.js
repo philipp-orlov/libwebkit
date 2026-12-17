@@ -517,9 +517,19 @@ hidden(global, '__makeFontFaceSet', () => {
     set.delete = () => false;
     set.has = () => false;
     set.clear = () => {};
-    set.forEach = () => {};
-    set.size = 0;
-    set[Symbol.iterator] = function* () {};
+    // The faces of the page's @font-face rules, with those that a script added.
+    const added = [];
+    const faces = () => document.__fontFaces().map((f) => {
+        const face = new FontFace(f.family, '');
+        face.weight = f.weight;
+        face.style = f.style;
+        return face;
+    }).concat(added);
+    set.add = (face) => { if (!added.includes(face)) added.push(face); return set; };
+    set.has = (face) => added.includes(face);
+    set.forEach = (fn, self) => faces().forEach((face) => fn.call(self, face, face, set));
+    Object.defineProperty(set, 'size', { get: () => faces().length });
+    set.values = set.keys = set[Symbol.iterator] = function* () { yield* faces(); };
     return set;
 });
 define('FontFace', class FontFace {

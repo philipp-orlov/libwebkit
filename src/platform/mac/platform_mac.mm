@@ -202,6 +202,53 @@ public:
         return out;
     }
 
+    /// A web font for use: a variable font at the weight of its @font-face rule (one file serves several weights), and
+    /// slanted when the family has no italic face. Takes the font over.
+    static CTFontRef adjustedWebFont(CTFontRef font, CGFloat size, int weight, bool slant)
+    {
+        CF<CTFontDescriptorRef> descriptor;
+        if (CF<CFArrayRef> axes{CTFontCopyVariationAxes(font)}; axes.ref) {
+            for (CFIndex i = 0; i < CFArrayGetCount(axes); ++i) {
+                auto axis = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(axes, i));
+                auto id = static_cast<CFNumberRef>(CFDictionaryGetValue(axis, kCTFontVariationAxisIdentifierKey));
+                std::int64_t tag = 0;
+                if (!id || !CFNumberGetValue(id, kCFNumberSInt64Type, &tag) || tag != 0x77676874)  // 'wght'
+                    continue;
+                double low = 1, high = 1000;
+                if (auto v = static_cast<CFNumberRef>(CFDictionaryGetValue(axis, kCTFontVariationAxisMinimumValueKey)))
+                    CFNumberGetValue(v, kCFNumberDoubleType, &low);
+                if (auto v = static_cast<CFNumberRef>(CFDictionaryGetValue(axis, kCTFontVariationAxisMaximumValueKey)))
+                    CFNumberGetValue(v, kCFNumberDoubleType, &high);
+                CF<CTFontDescriptorRef> own(CTFontCopyFontDescriptor(font));
+                if (!descriptor.ref)
+                    descriptor.ref = CTFontDescriptorCreateCopyWithVariation(own, id, std::clamp(double(weight), low, high));
+            }
+        }
+        if (!descriptor.ref && !slant)
+            return font;
+        const CGAffineTransform skew = CGAffineTransformMake(1, 0, 0.21, 1, 0, 0);
+        CTFontRef out = CTFontCreateCopyWithAttributes(font, size, slant ? &skew : nullptr, descriptor);
+        if (!out)
+            return font;
+        CFRelease(font);
+        return out;
+    }
+
+    /// The italic of a font: the family's own italic face, or else the font slanted (a web font that has only the
+    /// upright face is so). Takes the font over.
+    static CTFontRef slantedFont(CTFontRef font, CGFloat size)
+    {
+        CTFontRef slanted = CTFontCreateCopyWithSymbolicTraits(font, size, nullptr, kCTFontItalicTrait, kCTFontItalicTrait);
+        if (!slanted) {
+            const CGAffineTransform skew = CGAffineTransformMake(1, 0, 0.21, 1, 0, 0);
+            slanted = CTFontCreateCopyWithAttributes(font, size, &skew, nullptr);
+        }
+        if (!slanted)
+            return font;
+        CFRelease(font);
+        return slanted;
+    }
+
     bool registerFont(const std::string& family, int weight, bool italic, const std::string& data,
                       const std::vector<std::pair<char32_t, char32_t>>& ranges) override
     {
@@ -259,13 +306,7 @@ private:
             } else {
                 font = CTFontCreateWithFontDescriptor(best->descriptor, d.size, nullptr);
             }
-            if (font && d.italic && !best->italic) {
-                if (CTFontRef slanted = CTFontCreateCopyWithSymbolicTraits(font, d.size, nullptr, kCTFontItalicTrait, kCTFontItalicTrait)) {
-                    CFRelease(font);
-                    font = slanted;
-                }
-            }
-            return font;
+            return font ? adjustedWebFont(font, d.size, best->weight, d.italic && !best->italic) : font;
         }
         if (family == "system-ui" || family == "-apple-system" || family == "blinkmacsystemfont" || family == "ui-sans-serif") {
             CTFontRef base = CTFontCreateUIFontForLanguage(d.weight >= 600 ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem, d.size, nullptr);
@@ -308,10 +349,7 @@ private:
             return nullptr;
         CTFontRef font = CTFontCreateWithFontDescriptor(match, d.size, nullptr);
         if (font && d.italic && !(CTFontGetSymbolicTraits(font) & kCTFontItalicTrait)) {
-            if (CTFontRef slanted = CTFontCreateCopyWithSymbolicTraits(font, d.size, nullptr, kCTFontItalicTrait, kCTFontItalicTrait)) {
-                CFRelease(font);
-                font = slanted;
-            }
+            font = slantedFont(font, d.size);
         }
         return font;
     }

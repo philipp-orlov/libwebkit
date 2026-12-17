@@ -1586,6 +1586,9 @@ void Bindings::Impl::installNodes()
                     const Element* parent = n->parentElement();
                     const ComputedStyle* s = parent ? parent->style : nullptr;
                     std::string_view d = static_cast<CharacterData*>(n)->data();
+                    // (Text that is not visible is not part of the text as shown.)
+                    if (s && s->visibility != Visibility::Visible)
+                        d = std::string_view();
                     if (needBreak) {
                         while (!out.empty() && out.back() == ' ')
                             out.pop_back();
@@ -3056,6 +3059,22 @@ void Bindings::Impl::installNodes()
                     a.push(s);
             }
             a.setPrototype(styleSheetListProto);
+            return a;
+        });
+        // (For document.fonts: the faces that the style sheets of the page declare.)
+        method(p, "__fontFaces", [this](CallInfo&) {
+            Value a = ctx.array();
+            for (const std::string& key : host.fontFaceKeys()) {
+                const std::size_t p1 = key.find('|'), p2 = key.find('|', p1 + 1);
+                if (p2 == std::string::npos)
+                    continue;
+                const bool italic = key[p2 - 1] == 'i';
+                Value face = ctx.object();
+                face.set("family", str(key.substr(0, p1)));
+                face.set("weight", str(key.substr(p1 + 1, p2 - p1 - 1 - (italic ? 1 : 0))));
+                face.set("style", str(italic ? "italic" : "normal"));
+                a.push(face);
+            }
             return a;
         });
         accessor(p, "fonts", [this](CallInfo& c) {
