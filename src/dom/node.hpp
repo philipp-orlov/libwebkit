@@ -153,9 +153,11 @@ public:
     void adoptInto(Document& to);
     std::string nodeName() const;
 
-    // For the bindings: the root whose wrapper holds this node's wrapper, and the place of that hold.
+    // For the bindings: the root whose wrapper holds this node's wrapper, and the place of that hold; this node's
+    // wrapper holds the root's wrapper in turn, at `rootPlace` (a node that a script keeps keeps its tree).
     Node* heldBy = nullptr;
     std::uint32_t heldPlace = 0;
+    std::uint32_t rootPlace = 0;
 
     // Used by the parser and by tree changes.
     bool canHaveChild(const Node* child) const noexcept;

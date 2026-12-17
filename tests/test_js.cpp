@@ -276,6 +276,26 @@ int main()
                        " inp.validity instanceof ValidityState, inp.validity.valid, inp.validity.valueMissing,"
                        " d(ValidityState, 'valid').get.call(document.createElement('input').validity)].join())"),
                  "json,true,1,function,function,true,false,true,true");
+        // A node that a script keeps keeps its tree: the body of a parsed document, a node of a detached subtree.
+        h.run("window.keptBody = new DOMParser().parseFromString('<p>x</p>', 'text/html').body;"
+              " const kd = document.createElement('div'); kd.innerHTML = '<i><b></b></i>'; window.keptB = kd.querySelector('b');");
+        h.bindings->context().collectGarbage();
+        h.run("for (let i = 0; i < 20000; ++i) ({ a: [i] });");
+        h.bindings->context().collectGarbage();
+        CHECK_EQ(h.run("console.log(keptBody.parentNode?.nodeName, keptBody.ownerDocument.documentElement === keptBody.parentNode,"
+                       " keptB.parentNode?.parentNode?.nodeName)"),
+                 "HTML true DIV");
+        // Parsed documents that no one keeps still go, with the wrappers of their nodes.
+        const auto parse = [&] {
+            h.run("for (let i = 0; i < 300; ++i) { const d = new DOMParser().parseFromString('<p>a<b>b</b></p>', 'text/html');"
+                  " d.body.firstChild.firstChild.expando = d; }");
+            h.bindings->context().collectGarbage();
+            return h.bindings->context().stats().liveObjects;
+        };
+        const auto first = parse();
+        for (int i = 0; i < 4; ++i)
+            parse();
+        CHECK(parse() < first + 200);
         // window has its own getter of document.
         CHECK_EQ(h.run("const dd = Object.getOwnPropertyDescriptor(window, 'document'); console.log(dd.get.call(window) === document, dd.configurable, 'value' in dd)"),
                  "true false false");

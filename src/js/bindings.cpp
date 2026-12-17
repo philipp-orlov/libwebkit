@@ -137,7 +137,9 @@ void Bindings::Impl::holdInTree(Node* node)
     if (root == node)
         return;
     Value rootWrapper = wrap(root);
-    node->heldPlace = ctx.holdAt(rootWrapper, Value::fromIdentity(script::Type::Object, node->wrapper));
+    const Value own = Value::fromIdentity(script::Type::Object, node->wrapper);
+    node->heldPlace = ctx.holdAt(rootWrapper, own);
+    node->rootPlace = ctx.holdAt(own, rootWrapper);
     node->heldBy = root;
 }
 
@@ -149,16 +151,19 @@ void Bindings::Impl::rehome(Node& subtree)
     for (Node* n = &subtree; n; n = n->traverseNext(&subtree)) {
         if (!n->wrapper || n->heldBy == root)
             continue;
+        const Value own = Value::fromIdentity(script::Type::Object, n->wrapper);
         if (n->heldBy) {
             if (n->heldBy->wrapper)
                 ctx.unholdAt(Value::fromIdentity(script::Type::Object, n->heldBy->wrapper), n->heldPlace);
+            ctx.unholdAt(own, n->rootPlace);
             n->heldBy = nullptr;
         }
         if (n == root)
             continue;
         if (rootWrapper.isNull())
             rootWrapper = wrap(root);
-        n->heldPlace = ctx.holdAt(rootWrapper, Value::fromIdentity(script::Type::Object, n->wrapper));
+        n->heldPlace = ctx.holdAt(rootWrapper, own);
+        n->rootPlace = ctx.holdAt(own, rootWrapper);
         n->heldBy = root;
     }
 }
