@@ -38,10 +38,10 @@ public:
     css::MediaEnvironment mediaEnv;
     Element* focused = nullptr;
 
-    explicit Host(const std::string& html)
+    explicit Host(const std::string& html, const char* url = "http://example.test/page/index.html")
     {
         // As the page does it: the bindings hear of each node the parser inserts.
-        doc->url = Url::parse("http://example.test/page/index.html");
+        doc->url = Url::parse(url);
         bindings = std::make_unique<Bindings>(*this, std::vector<std::string>{"native"});
         doc->client = this;
         HtmlParser parser(*doc, false);
@@ -350,6 +350,16 @@ int main()
                        " console.log([lists.map(Array.isArray).join(' '), Array.isArray([]), Array.isArray(new Proxy([], {})), Array.isArray.name, Array.isArray.length,"
                        " lists[0][1].localName, [...lists[1]].length, Object.prototype.toString.call(lists[5]), Object.prototype.toString.call(lists[4])].join())"),
                  "false false false false false false false false false,true,true,isArray,1,p,2,[object CSSRuleList],[object StyleSheetList]");
+        // A service worker container in a secure context only, with no controller and no registration; register() is
+        // refused.
+        CHECK_EQ(h.run("console.log(isSecureContext, 'serviceWorker' in navigator)"), "false false");
+        Host hs("<p></p>", "https://example.test/");
+        hs.run("window.swOut = [isSecureContext, navigator.serviceWorker instanceof ServiceWorkerContainer, navigator.serviceWorker.controller];"
+               " navigator.serviceWorker.addEventListener('message', () => {});"
+               " navigator.serviceWorker.register('/sw.js').catch((e) => swOut.push(e.name));"
+               " navigator.serviceWorker.getRegistrations().then((r) => swOut.push(r.length));");
+        hs.spin(10);
+        CHECK_EQ(hs.run("console.log(swOut.join())"), "true,true,,SecurityError,0");
         // The init methods of the old event interfaces.
         CHECK_EQ(h.run("const ue = document.createEvent('UIEvent'); ue.initUIEvent('resize', true, false, window, 3);"
                        " const me = new MouseEvent('x'); me.initMouseEvent('click', true, true, window, 2, 1, 2, 30, 40, true, false, true, false, 1, document.body);"

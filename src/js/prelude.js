@@ -1913,6 +1913,24 @@ navigator.share = () => Promise.reject(new DOMException('Sharing is not supporte
 navigator.canShare = () => false;
 navigator.getGamepads = () => [];
 navigator.registerProtocolHandler = () => {};
+// Service workers do not run: no page has a controller or a registration, and register() is refused. Pages take the
+// container as given in a secure context.
+class ServiceWorkerContainer extends EventTarget {
+    constructor(key) {
+        if (key !== entryKey) throw new TypeError('Illegal constructor');
+        super();
+        this.oncontrollerchange = this.onmessage = this.onmessageerror = null;
+        hidden(this, '__ready', new Promise(() => {}));
+    }
+    get controller() { return null; }
+    get ready() { return this.__ready; }
+    register() { return Promise.reject(new DOMException('Service workers are not available.', 'SecurityError')); }
+    getRegistration() { return Promise.resolve(undefined); }
+    getRegistrations() { return Promise.resolve([]); }
+    startMessages() {}
+}
+define('ServiceWorkerContainer', ServiceWorkerContainer);
+if (isSecureContext) navigator.serviceWorker = new ServiceWorkerContainer(entryKey);
 
 // ---------------------------------------------------------------------------------------------- Intl ---
 // Intl and the locale methods of the built-ins: pechka's (src/js/intl.js), loaded at the first use, when the system has
