@@ -103,6 +103,7 @@ set(WEBKIT_SOURCES
     src/net/cookies.cpp
     src/js/bindings.cpp
     src/js/bindings_canvas.cpp
+    src/js/bindings_crypto.cpp
     src/js/bindings_node.cpp
     src/js/bindings_window.cpp
     src/js/bindings_worker.cpp
@@ -127,7 +128,7 @@ endif()
 add_library(webkit STATIC ${WEBKIT_SOURCES})
 add_library(webkit::webkit ALIAS webkit)
 target_include_directories(webkit PUBLIC include PRIVATE src)
-target_link_libraries(webkit PUBLIC http script::script core::mem core::base PRIVATE core::net core::sched core::hash)
+target_link_libraries(webkit PUBLIC http script::script core::mem core::base PRIVATE core::net core::sched core::hash core::crypt)
 if(TARGET core::zip)
     target_link_libraries(webkit PRIVATE core::zip)
     target_compile_definitions(webkit PRIVATE WEBKIT_WITH_ZIP=1)

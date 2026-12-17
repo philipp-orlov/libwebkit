@@ -287,6 +287,7 @@ struct Bindings::Impl
     void installTimers();
     void installCanvas();
     void installWorkers();
+    void installCrypto();
     /// The prelude's function for the messages from other frames (json, buffers, origin, source frame).
     Value frameListener;
 

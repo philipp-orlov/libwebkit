@@ -2739,18 +2739,463 @@ define('structuredClone', function structuredClone(value) {
 });
 
 // --------------------------------------------------------------------------------------------- SubtleCrypto ---
-// digest only: the other operations reject.
-const notSupported = () => Promise.reject(new DOMException('The operation is not supported.', 'NotSupportedError'));
-class SubtleCrypto {
-    digest(algorithm, data) {
-        return new Promise((resolve) => resolve(global.__digest(typeof algorithm === 'object' ? algorithm?.name : algorithm, data)));
+// On libcrypt (bindings_crypto.cpp): digest (SHA-1, SHA-256, SHA-384, SHA-512); HMAC; AES-GCM (an iv of 12 bytes, a
+// tag of 128 bits) and AES-CTR, with keys of 128 or 256 bits; Ed25519; X25519; the verification of ECDSA (P-256 with
+// SHA-256, P-384 with SHA-384, P-521 with SHA-512) and of RSASSA-PKCS1-v1_5 (SHA-256, SHA-512); PBKDF2 and HKDF. Each
+// key takes the formats raw, jwk, spki and pkcs8 as the standard gives them. Other algorithms (AES-CBC, AES-KW, ECDH,
+// RSA-PSS, RSA-OAEP), the signing of ECDSA and RSA, and their key generation reject with NotSupportedError.
+{
+    const native = global.__crypto;
+    delete global.__crypto;
+    const fail = (name, message) => new DOMException(message, name);
+    const notSupported = (what) => fail('NotSupportedError', `${what} is not supported.`);
+    const dataError = () => fail('DataError', 'The key data is not valid.');
+    const access = (what) => fail('InvalidAccessError', what);
+    const copy = (data) => {
+        if (data instanceof ArrayBuffer) return new Uint8Array(data.slice(0));
+        if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+        throw new TypeError('The data is not an ArrayBuffer or a view of one.');
+    };
+    const blockBits = { 'SHA-1': 512, 'SHA-256': 512, 'SHA-384': 1024, 'SHA-512': 1024 };
+    const hashBits = { 'SHA-1': 160, 'SHA-256': 256, 'SHA-384': 384, 'SHA-512': 512 };
+    const supported = ['AES-GCM', 'AES-CTR', 'HMAC', 'Ed25519', 'X25519', 'ECDSA', 'RSASSA-PKCS1-v1_5', 'PBKDF2', 'HKDF'];
+    const names = {};
+    for (const n of [...supported, ...Object.keys(blockBits)]) names[n.toUpperCase()] = n;
+    const hashOf = (h) => {
+        if (h === undefined) throw new TypeError('The algorithm has no hash.');
+        const n = names[String(typeof h === 'object' && h !== null ? h.name : h).toUpperCase()];
+        if (!(n in blockBits)) throw notSupported(`The hash '${h?.name ?? h}'`);
+        return n;
+    };
+    // An algorithm as a dictionary with its canonical name (and its hash, by name), of one of `supported`.
+    const normalize = (algorithm) => {
+        const a = typeof algorithm === 'string' ? { name: algorithm } : algorithm;
+        if (a === null || typeof a !== 'object') throw new TypeError('The algorithm is not an object or a name.');
+        const name = names[String(a.name).toUpperCase()];
+        if (!supported.includes(name)) throw notSupported(`The algorithm '${a.name}'`);
+        const r = { ...a, name };
+        if (a.hash !== undefined) r.hash = hashOf(a.hash);
+        return r;
+    };
+
+    // Keys. The bytes of each are in `material`, out of the reach of scripts.
+    const token = Symbol();
+    const material = new WeakMap();
+    class CryptoKey {
+        #type; #extractable; #algorithm; #usages;
+        constructor(t, type, extractable, algorithm, usages, data) {
+            if (t !== token) throw new TypeError('Illegal constructor');
+            this.#type = type;
+            this.#extractable = !!extractable;
+            this.#algorithm = algorithm;
+            this.#usages = usages;
+            material.set(this, data);
+        }
+        get type() { return this.#type; }
+        get extractable() { return this.#extractable; }
+        get algorithm() { return this.#algorithm; }
+        get usages() { return this.#usages; }
     }
+    const usagesOf = {
+        'AES-GCM': { secret: ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'] },
+        'AES-CTR': { secret: ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'] },
+        HMAC: { secret: ['sign', 'verify'] },
+        Ed25519: { private: ['sign'], public: ['verify'] },
+        X25519: { private: ['deriveKey', 'deriveBits'], public: [] },
+        ECDSA: { public: ['verify'] },
+        'RSASSA-PKCS1-v1_5': { public: ['verify'] },
+        PBKDF2: { secret: ['deriveKey', 'deriveBits'] },
+        HKDF: { secret: ['deriveKey', 'deriveBits'] },
+    };
+    const makeKey = (type, extractable, algorithm, usages, data) => {
+        usages = [...new Set([...usages].map(String))];
+        const ok = usagesOf[algorithm.name][type] ?? [];
+        for (const u of usages) if (!ok.includes(u)) throw fail('SyntaxError', `Cannot create a key with the usage '${u}'.`);
+        if (type !== 'public' && usages.length === 0) throw fail('SyntaxError', 'Usages cannot be empty when creating a key.');
+        return new CryptoKey(token, type, extractable, algorithm, usages, data);
+    };
+    // The key for an operation: of the algorithm `name` and with `usage`.
+    const keyFor = (key, name, usage) => {
+        if (!(key instanceof CryptoKey)) throw new TypeError('The key is not a CryptoKey.');
+        if (key.algorithm.name !== name) throw access(`The key is not a key of ${name}.`);
+        if (!key.usages.includes(usage)) throw access(`The key does not permit the operation '${usage}'.`);
+        return material.get(key);
+    };
+
+    // Base64url (JWK) and DER (spki and pkcs8).
+    const b64u = (b) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const unb64u = (s) => {
+        if (typeof s !== 'string' || /[^A-Za-z0-9_-]/.test(s)) throw dataError();
+        return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    };
+    const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    const unhex = (s) => Uint8Array.from(s.match(/../g), (h) => parseInt(h, 16));
+    const der = (b) => {  // the elements in `b`: [tag, content]
+        const r = [];
+        for (let at = 0; at < b.length;) {
+            if (at + 2 > b.length) throw dataError();
+            const tag = b[at];
+            let size = b[at + 1], start = at + 2;
+            if (size & 0x80) {
+                const n = size & 0x7f;
+                if (n < 1 || n > 3) throw dataError();
+                size = 0;
+                for (let i = 0; i < n; i++) size = size * 256 + (b[start++] ?? 0);
+            }
+            if (start + size > b.length) throw dataError();
+            r.push([tag, b.subarray(start, start + size)]);
+            at = start + size;
+        }
+        return r;
+    };
+    const tlv = (tag, ...parts) => {
+        const size = parts.reduce((n, p) => n + p.length, 0);
+        const head = size < 128 ? [tag, size] : size < 256 ? [tag, 0x81, size] : [tag, 0x82, size >> 8, size & 255];
+        const r = new Uint8Array(head.length + size);
+        r.set(head);
+        let at = head.length;
+        for (const p of parts) r.set(p, (at += p.length) - p.length);
+        return r;
+    };
+    const one = (b, tag) => {
+        const items = der(b);
+        if (items.length !== 1 || items[0][0] !== tag) throw dataError();
+        return items[0][1];
+    };
+    const stripZeros = (b) => { let i = 0; while (i < b.length - 1 && b[i] === 0) i++; return b.slice(i); };
+    const integer = (b) => { b = stripZeros(b); return tlv(2, ...(b[0] & 0x80 ? [Uint8Array.of(0)] : []), b); };
+    const oids = { '2b6570': 'Ed25519', '2b656e': 'X25519', '2a8648ce3d0201': 'ECDSA', '2a864886f70d010101': 'RSASSA-PKCS1-v1_5' };
+    const curves = { 'P-256': '2a8648ce3d030107', 'P-384': '2b81040022', 'P-521': '2b81040023' };
+    const pointBytes = { 'P-256': 65, 'P-384': 97, 'P-521': 133 };
+    const spkiOf = (b) => {
+        const [[algTag, alg], [bitsTag, bits], ...rest] = der(one(b, 0x30));
+        const [[oidTag, oid], param] = der(alg);
+        if (algTag !== 0x30 || bitsTag !== 3 || oidTag !== 6 || rest.length || bits[0] !== 0) throw dataError();
+        return { name: oids[hex(oid)], curve: param?.[0] === 6 ? hex(param[1]) : '', key: bits.subarray(1) };
+    };
+    const spki = (name, key, curve) => {
+        const oid = Object.keys(oids).find((k) => oids[k] === name);
+        const param = name === 'ECDSA' ? [tlv(6, unhex(curves[curve]))] : name === 'RSASSA-PKCS1-v1_5' ? [Uint8Array.of(5, 0)] : [];
+        return tlv(0x30, tlv(0x30, tlv(6, unhex(oid)), ...param), tlv(3, Uint8Array.of(0), key));
+    };
+    const pkcs8Of = (b, name) => {
+        const [[vTag], [algTag, alg], [keyTag, key]] = der(one(b, 0x30));
+        if (vTag !== 2 || algTag !== 0x30 || keyTag !== 4 || oids[hex(one(alg, 6))] !== name) throw dataError();
+        const secret = one(key, 4);
+        if (secret.length !== 32) throw dataError();
+        return secret;
+    };
+    const pkcs8 = (name, secret) => {
+        const oid = Object.keys(oids).find((k) => oids[k] === name);
+        return tlv(0x30, Uint8Array.of(2, 1, 0), tlv(0x30, tlv(6, unhex(oid))), tlv(4, tlv(4, secret)));
+    };
+
+    // importKey, the part of each algorithm: → the key.
+    const jwkAlg = {
+        'AES-GCM': (bits) => `A${bits}GCM`, 'AES-CTR': (bits) => `A${bits}CTR`,
+        HMAC: (bits, hash) => 'HS' + hash.slice(4),
+        'RSASSA-PKCS1-v1_5': (bits, hash) => 'RS' + hash.slice(4),
+    };
+    const importAs = (a, format, data, extractable, usages) => {
+        const name = a.name;
+        const jwk = format === 'jwk' ? data : null;
+        if (jwk) {
+            if (jwk.ext === false && extractable) throw dataError();
+            if (Array.isArray(jwk.key_ops) && usages.some((u) => !jwk.key_ops.includes(u))) throw dataError();
+        }
+        const want = (kty) => { if (jwk.kty !== kty) throw dataError(); };
+        if (name === 'AES-GCM' || name === 'AES-CTR' || name === 'HMAC') {
+            if (format !== 'raw' && format !== 'jwk') throw notSupported(`The format '${format}' for ${name}`);
+            if (name === 'HMAC' && a.hash === undefined) throw new TypeError('The algorithm has no hash.');
+            if (jwk) want('oct');
+            const bytes = jwk ? unb64u(jwk.k) : data;
+            const bits = bytes.length * 8;
+            if (jwk && jwk.alg !== undefined && jwk.alg !== jwkAlg[name](bits, a.hash)) throw dataError();
+            if (name === 'HMAC') {
+                const length = a.length === undefined ? bits : Number(a.length);
+                if (bits === 0 || length > bits || length <= bits - 8) throw dataError();
+                return makeKey('secret', extractable, { name, hash: { name: a.hash }, length }, usages, { bytes });
+            }
+            if (bits === 192) throw notSupported('An AES key of 192 bits');
+            if (bits !== 128 && bits !== 256) throw dataError();
+            return makeKey('secret', extractable, { name, length: bits }, usages, { bytes });
+        }
+        if (name === 'PBKDF2' || name === 'HKDF') {
+            if (format !== 'raw') throw notSupported(`The format '${format}' for ${name}`);
+            if (extractable) throw fail('SyntaxError', `A key of ${name} cannot be extractable.`);
+            return makeKey('secret', false, { name }, usages, { bytes: data });
+        }
+        if (name === 'Ed25519' || name === 'X25519') {
+            const publicOf = (secret) => new Uint8Array(native(name === 'Ed25519' ? 'ed25519-public' : 'x25519-public', secret));
+            let pub, secret;
+            if (format === 'raw') pub = data;
+            else if (format === 'spki') {
+                const s = spkiOf(data);
+                if (s.name !== name) throw dataError();
+                pub = s.key;
+            } else if (format === 'pkcs8') {
+                secret = pkcs8Of(data, name);
+            } else {
+                want('OKP');
+                if (jwk.crv !== name) throw dataError();
+                pub = unb64u(jwk.x);
+                if (jwk.d !== undefined) {
+                    secret = unb64u(jwk.d);
+                    if (secret.length !== 32 || hex(publicOf(secret)) !== hex(pub)) throw dataError();
+                }
+            }
+            if (secret) return makeKey('private', extractable, { name }, usages, { secret, pub: publicOf(secret) });
+            if (pub.length !== 32) throw dataError();
+            return makeKey('public', true, { name }, usages, { pub: pub.slice() });
+        }
+        if (name === 'ECDSA') {
+            const curve = a.namedCurve;
+            if (!(curve in curves)) throw curve === undefined ? new TypeError('The algorithm has no namedCurve.') : notSupported(`The curve '${curve}'`);
+            let point;
+            if (format === 'raw') point = data;
+            else if (format === 'spki') {
+                const s = spkiOf(data);
+                if (s.name !== name || s.curve !== curves[curve]) throw dataError();
+                point = s.key;
+            } else if (format === 'jwk') {
+                want('EC');
+                if (jwk.crv !== curve) throw dataError();
+                if (jwk.d !== undefined) throw notSupported('A private key of ECDSA');
+                const x = unb64u(jwk.x), y = unb64u(jwk.y);
+                point = Uint8Array.of(4, ...x, ...y);
+            } else throw notSupported('A private key of ECDSA');
+            if (point[0] !== 4) throw notSupported('A compressed point');
+            if (point.length !== pointBytes[curve]) throw dataError();
+            return makeKey('public', true, { name, namedCurve: curve }, usages, { point: point.slice() });
+        }
+        // RSASSA-PKCS1-v1_5
+        if (a.hash === undefined) throw new TypeError('The algorithm has no hash.');
+        if (a.hash !== 'SHA-256' && a.hash !== 'SHA-512') throw notSupported(`RSA with the hash ${a.hash}`);
+        let n, e;
+        if (format === 'spki') {
+            const s = spkiOf(data);
+            if (s.name !== name) throw dataError();
+            const [[nTag, nb], [eTag, eb]] = der(one(s.key, 0x30));
+            if (nTag !== 2 || eTag !== 2) throw dataError();
+            n = stripZeros(nb);
+            e = stripZeros(eb);
+        } else if (format === 'jwk') {
+            want('RSA');
+            if (jwk.d !== undefined) throw notSupported('A private key of RSA');
+            if (jwk.alg !== undefined && jwk.alg !== jwkAlg[name](0, a.hash)) throw dataError();
+            n = stripZeros(unb64u(jwk.n));
+            e = stripZeros(unb64u(jwk.e));
+        } else throw notSupported(`The format '${format}' for ${name}`);
+        return makeKey('public', true, { name, modulusLength: n.length * 8, publicExponent: e, hash: { name: a.hash } }, usages,
+                       { n, e });
+    };
+    const importKey = (format, keyData, algorithm, extractable, usages) => {
+        const a = normalize(algorithm);
+        if (format === 'jwk') {
+            if (keyData === null || typeof keyData !== 'object') throw new TypeError('The key data is not a JsonWebKey.');
+        } else if (format === 'raw' || format === 'spki' || format === 'pkcs8') {
+            keyData = copy(keyData);
+        } else {
+            throw new TypeError(`The format '${format}' is not one of raw, spki, pkcs8 and jwk.`);
+        }
+        try {
+            return importAs(a, format, keyData, extractable, [...usages].map(String));
+        } catch (e) {
+            throw e instanceof DOMException || e instanceof TypeError && /algorithm|format/.test(e.message) ? e : dataError();
+        }
+    };
+
+    const exportKey = (format, key) => {
+        if (!(key instanceof CryptoKey)) throw new TypeError('The key is not a CryptoKey.');
+        if (!key.extractable) throw access('The key is not extractable.');
+        const m = material.get(key), a = key.algorithm, name = a.name;
+        const no = () => notSupported(`The format '${format}' for this key`);
+        if (format === 'jwk') {
+            const r = { key_ops: key.usages.slice(), ext: true };
+            if (m.bytes) Object.assign(r, { kty: 'oct', k: b64u(m.bytes), alg: jwkAlg[name](m.bytes.length * 8, a.hash?.name) });
+            else if (m.pub) Object.assign(r, { kty: 'OKP', crv: name, x: b64u(m.pub) }, m.secret ? { d: b64u(m.secret) } : {});
+            else if (m.point) {
+                const half = (m.point.length - 1) / 2;
+                Object.assign(r, { kty: 'EC', crv: a.namedCurve, x: b64u(m.point.subarray(1, 1 + half)), y: b64u(m.point.subarray(1 + half)) });
+            } else Object.assign(r, { kty: 'RSA', n: b64u(m.n), e: b64u(m.e), alg: jwkAlg[name](0, a.hash.name) });
+            return r;
+        }
+        let out;
+        if (format === 'raw') {
+            if (key.type === 'private') throw no();
+            out = m.bytes ?? m.pub ?? m.point;
+            if (!out) throw no();
+        } else if (format === 'spki') {
+            if (key.type !== 'public') throw no();
+            out = m.point ? spki(name, m.point, a.namedCurve) : m.pub ? spki(name, m.pub) : spki(name, tlv(0x30, integer(m.n), integer(m.e)));
+        } else if (format === 'pkcs8') {
+            if (key.type !== 'private') throw no();
+            out = pkcs8(name, m.secret);
+        } else {
+            throw new TypeError(`The format '${format}' is not one of raw, spki, pkcs8 and jwk.`);
+        }
+        return out.slice().buffer;
+    };
+
+    const generateKey = (algorithm, extractable, usages) => {
+        const a = normalize(algorithm), name = a.name;
+        usages = [...usages].map(String);
+        const random = (bytes) => new Uint8Array(native('random', bytes));
+        if (name === 'AES-GCM' || name === 'AES-CTR') {
+            const bits = Number(a.length);
+            if (bits === 192) throw notSupported('An AES key of 192 bits');
+            if (bits !== 128 && bits !== 256) throw fail('OperationError', 'The length of an AES key must be 128, 192 or 256 bits.');
+            return importAs(a, 'raw', random(bits / 8), extractable, usages);
+        }
+        if (name === 'HMAC') {
+            const bits = a.length === undefined ? blockBits[hashOf(a.hash)] : Number(a.length);
+            if (!bits) throw fail('OperationError', 'The length of an HMAC key cannot be 0.');
+            if (bits % 8) throw notSupported('An HMAC key of a length that is not whole bytes');
+            return importAs(a, 'raw', random(bits / 8), extractable, usages);
+        }
+        if (name === 'Ed25519' || name === 'X25519') {
+            const ok = usagesOf[name];
+            for (const u of usages)
+                if (!ok.private.includes(u) && !ok.public.includes(u)) throw fail('SyntaxError', `Cannot create a key with the usage '${u}'.`);
+            const secret = random(32);
+            const pub = new Uint8Array(native(name === 'Ed25519' ? 'ed25519-public' : 'x25519-public', secret));
+            return {
+                publicKey: makeKey('public', true, { name }, usages.filter((u) => ok.public.includes(u)), { pub }),
+                privateKey: makeKey('private', extractable, { name }, usages.filter((u) => ok.private.includes(u)), { secret, pub }),
+            };
+        }
+        throw notSupported(`Generating a key of ${name}`);
+    };
+
+    const sign = (algorithm, key, data) => {
+        const a = normalize(algorithm), m = keyFor(key, a.name, 'sign');
+        data = copy(data);
+        if (a.name === 'HMAC') return native('hmac', key.algorithm.hash.name, m.bytes, data);
+        if (a.name === 'Ed25519') return native('ed25519-sign', m.secret, data);
+        throw notSupported(`Signing with ${a.name}`);
+    };
+    const curveHash = { 'P-256': 'SHA-256', 'P-384': 'SHA-384', 'P-521': 'SHA-512' };
+    const verify = (algorithm, key, signature, data) => {
+        const a = normalize(algorithm), m = keyFor(key, a.name, 'verify');
+        signature = copy(signature);
+        data = copy(data);
+        if (a.name === 'HMAC') return native('hmac-verify', key.algorithm.hash.name, m.bytes, data, signature);
+        if (a.name === 'Ed25519') return native('ed25519-verify', m.pub, data, signature);
+        if (a.name === 'ECDSA') {
+            const curve = key.algorithm.namedCurve;
+            if (hashOf(a.hash) !== curveHash[curve]) throw notSupported(`ECDSA on ${curve} with ${a.hash}`);
+            return native('ecdsa-verify', curve, m.point, data, signature);
+        }
+        if (a.name === 'RSASSA-PKCS1-v1_5') return native('rsa-verify', key.algorithm.hash.name, m.n, m.e, data, signature);
+        throw notSupported(`Verifying with ${a.name}`);
+    };
+
+    // encrypt and decrypt, and wrapKey and unwrapKey on them: `usage` is the one the key needs.
+    const cipher = (algorithm, key, data, usage, seal) => {
+        const a = normalize(algorithm), m = keyFor(key, a.name, usage);
+        data = copy(data);
+        if (a.name === 'AES-GCM') {
+            const iv = copy(a.iv);
+            if (iv.length !== 12) throw notSupported('An iv of other than 12 bytes');
+            if (a.tagLength !== undefined && Number(a.tagLength) !== 128) throw notSupported('A tag of other than 128 bits');
+            const extra = a.additionalData === undefined ? new Uint8Array(0) : copy(a.additionalData);
+            if (seal) return native('gcm-seal', m.bytes, iv, extra, data);
+            const r = data.length < 16 ? null : native('gcm-open', m.bytes, iv, extra, data);
+            if (r === null) throw fail('OperationError', 'The data could not be decrypted.');
+            return r;
+        }
+        if (a.name === 'AES-CTR') {
+            const counter = copy(a.counter), length = Number(a.length);
+            if (counter.length !== 16 || !(length >= 1 && length <= 128)) throw fail('OperationError', 'The counter or its length is not valid.');
+            return native('ctr', m.bytes, counter, length, data);
+        }
+        throw notSupported(`Encryption with ${a.name}`);
+    };
+
+    // deriveBits, and deriveKey on it.
+    const derive = (algorithm, key, length, usage) => {
+        const a = normalize(algorithm), m = keyFor(key, a.name, usage);
+        const whole = () => {
+            if (length === null || length === undefined || length % 8) throw fail('OperationError', 'The length must be a multiple of 8.');
+        };
+        if (a.name === 'PBKDF2') {
+            whole();
+            const iterations = Number(a.iterations);
+            if (!(iterations >= 1)) throw fail('OperationError', 'The iterations must be at least 1.');
+            return native('pbkdf2', hashOf(a.hash), m.bytes, copy(a.salt), iterations, length / 8);
+        }
+        if (a.name === 'HKDF') {
+            whole();
+            const hash = hashOf(a.hash);
+            if (length > 255 * hashBits[hash]) throw fail('OperationError', 'The length is too large.');
+            return native('hkdf', hash, m.bytes, copy(a.salt), copy(a.info), length / 8);
+        }
+        if (a.name === 'X25519') {
+            const peer = a.public;
+            if (!(peer instanceof CryptoKey) || peer.type !== 'public' || peer.algorithm.name !== 'X25519')
+                throw access('The public key is not a public key of X25519.');
+            const shared = native('x25519', m.secret, material.get(peer).pub);
+            if (shared === null) throw fail('OperationError', 'The shared secret is zero.');
+            if (length === null || length === undefined) return shared;
+            if (length > 256) throw fail('OperationError', 'The length is too large.');
+            const r = new Uint8Array(shared, 0, Math.ceil(length / 8)).slice();
+            if (length % 8) r[r.length - 1] &= 0xff << (8 - length % 8);
+            return r.buffer;
+        }
+        throw notSupported(`Deriving with ${a.name}`);
+    };
+    const lengthOf = (algorithm) => {
+        const a = normalize(algorithm);
+        if (a.name === 'AES-GCM' || a.name === 'AES-CTR') return Number(a.length);
+        if (a.name === 'HMAC') return a.length === undefined ? blockBits[hashOf(a.hash)] : Number(a.length);
+        throw notSupported(`Deriving a key of ${a.name}`);
+    };
+
+    const later = (fn) => new Promise((resolve) => resolve(fn()));
+    class SubtleCrypto {
+        digest(algorithm, data) {
+            return later(() => global.__digest(typeof algorithm === 'object' ? algorithm?.name : algorithm, data));
+        }
+        importKey(format, keyData, algorithm, extractable, usages) {
+            return later(() => importKey(format, keyData, algorithm, extractable, usages));
+        }
+        exportKey(format, key) { return later(() => exportKey(format, key)); }
+        generateKey(algorithm, extractable, usages) { return later(() => generateKey(algorithm, extractable, usages)); }
+        sign(algorithm, key, data) { return later(() => sign(algorithm, key, data)); }
+        verify(algorithm, key, signature, data) { return later(() => verify(algorithm, key, signature, data)); }
+        encrypt(algorithm, key, data) { return later(() => cipher(algorithm, key, data, 'encrypt', true)); }
+        decrypt(algorithm, key, data) { return later(() => cipher(algorithm, key, data, 'decrypt', false)); }
+        deriveBits(algorithm, baseKey, length = null) { return later(() => derive(algorithm, baseKey, length, 'deriveBits')); }
+        deriveKey(algorithm, baseKey, derivedKeyType, extractable, usages) {
+            return later(() => importKey('raw', derive(algorithm, baseKey, lengthOf(derivedKeyType), 'deriveKey'), derivedKeyType,
+                                         extractable, usages));
+        }
+        wrapKey(format, key, wrappingKey, wrapAlgorithm) {
+            return later(() => {
+                const out = exportKey(format, key);
+                return cipher(wrapAlgorithm, wrappingKey, format === 'jwk' ? new TextEncoder().encode(JSON.stringify(out)) : out,
+                              'wrapKey', true);
+            });
+        }
+        unwrapKey(format, wrappedKey, unwrappingKey, unwrapAlgorithm, unwrappedKeyAlgorithm, extractable, usages) {
+            return later(() => {
+                const bytes = cipher(unwrapAlgorithm, unwrappingKey, wrappedKey, 'unwrapKey', false);
+                let data = bytes;
+                if (format === 'jwk') {
+                    try {
+                        data = JSON.parse(new TextDecoder().decode(bytes));
+                    } catch {
+                        throw dataError();
+                    }
+                }
+                return importKey(format, data, unwrappedKeyAlgorithm, extractable, usages);
+            });
+        }
+    }
+    define('CryptoKey', CryptoKey);
+    define('SubtleCrypto', SubtleCrypto);
+    hidden(global.crypto, 'subtle', new SubtleCrypto());
 }
-for (const name of ['encrypt', 'decrypt', 'sign', 'verify', 'generateKey', 'deriveKey', 'deriveBits', 'importKey',
-                    'exportKey', 'wrapKey', 'unwrapKey'])
-    hidden(SubtleCrypto.prototype, name, notSupported);
-define('SubtleCrypto', SubtleCrypto);
-hidden(global.crypto, 'subtle', new SubtleCrypto());
 
 // ------------------------------------------------------------------------------------------------- geometry ---
 // DOMPoint and DOMMatrix. A matrix is 16 numbers by column (m11 m12 m13 m14 m21 ...), as matrix3d() writes them: a

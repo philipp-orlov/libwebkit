@@ -816,6 +816,7 @@ Bindings::Bindings(ScriptHost& host, const std::vector<std::string>& messageHand
     d.installCanvas();
     d.installTimers();
     d.installWorkers();
+    d.installCrypto();
     d.installWindow(messageHandlers);
 }
 
