@@ -66,10 +66,17 @@ public:
     std::uint64_t load(ResourceRequest request, std::function<void(ResourceResponse&&)> done);
     /// `done` of the load does not run.
     void cancel(std::uint64_t id);
+    /// Load and wait for the response (importScripts of workers). The caller's thread waits for the network.
+    ResourceResponse loadNow(ResourceRequest request);
 
     struct Network;
 
 private:
+    /// The response of a URL that is not http or https, made in place.
+    static ResourceResponse localResponse(const Url& url);
+    /// Send an http request on the network thread; `done` runs there.
+    void send(std::uint64_t id, ResourceRequest request, std::function<void(ResourceResponse&&)> done);
+
     platform::RunLoop& main_;
     CookieJar& cookies_;
     std::string userAgent_;

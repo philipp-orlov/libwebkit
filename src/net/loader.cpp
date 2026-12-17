@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -332,32 +333,52 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
             return;
         done(std::move(r));
     };
-    const Url& url = request.url;
-    if (url.scheme == "data" || url.scheme == "file" || url.scheme == "about" || !url.isHttp()) {
-        ResourceResponse r;
-        if (url.scheme == "data")
-            r = dataUrl(url);
-        else if (url.scheme == "file")
-            r = fileUrl(url);
-        else if (url.scheme == "about") {
-            r.url = url;
-            r.status = 200;
-            r.mimeType = "text/html";
-        } else {
-            r.url = url;
-            r.error = "unsupported URL scheme " + url.scheme;
-        }
-        mainLoop.post([finish, r = std::move(r)]() mutable { finish(std::move(r)); });
+    if (!request.url.isHttp()) {
+        mainLoop.post([finish, r = localResponse(request.url)]() mutable { finish(std::move(r)); });
         return id;
     }
+    send(id, std::move(request), [&mainLoop, finish](ResourceResponse&& r) {
+        mainLoop.post([finish, r = std::move(r)]() mutable { finish(std::move(r)); });
+    });
+    return id;
+}
+
+ResourceResponse Loader::loadNow(ResourceRequest request)
+{
+    if (!request.url.isHttp())
+        return localResponse(request.url);
+    auto result = std::make_shared<std::promise<ResourceResponse>>();
+    std::future<ResourceResponse> done = result->get_future();
+    send(++nextId_, std::move(request), [result](ResourceResponse&& r) { result->set_value(std::move(r)); });
+    return done.get();
+}
+
+ResourceResponse Loader::localResponse(const Url& url)
+{
+    ResourceResponse r;
+    if (url.scheme == "data") {
+        r = dataUrl(url);
+    } else if (url.scheme == "file") {
+        r = fileUrl(url);
+    } else if (url.scheme == "about") {
+        r.url = url;
+        r.status = 200;
+        r.mimeType = "text/html";
+    } else {
+        r.url = url;
+        r.error = "unsupported URL scheme " + url.scheme;
+    }
+    return r;
+}
+
+void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(ResourceResponse&&)> done)
+{
     if (!net_)
         net_ = std::make_shared<Network>();
     auto ex = std::make_shared<Exchange>();
     ex->id = id;
     ex->request = std::move(request);
-    ex->done = [&mainLoop, finish](ResourceResponse&& r) {
-        mainLoop.post([finish, r = std::move(r)]() mutable { finish(std::move(r)); });
-    };
+    ex->done = std::move(done);
     Network* network = net_.get();
     CookieJar* cookies = &cookies_;
     const std::string userAgent = userAgent_;
@@ -468,7 +489,6 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
         network->active[ex->id] = network->client->request(std::move(req), std::move(handlers));
     };
     network->loop.post([send] { (*send)(); });
-    return id;
 }
 
 void Loader::cancel(std::uint64_t id)

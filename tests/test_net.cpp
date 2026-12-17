@@ -96,6 +96,16 @@ int main()
         loader.cancel(id);
         loop.run();
         std::remove(path.c_str());
+        // A load that the caller waits for: redirects and cookies as in the others; data: URLs in place.
+        auto loadNow = [&](const std::string& url) {
+            ResourceRequest now;
+            now.url = Url::parse(url);
+            return loader.loadNow(std::move(now));
+        };
+        ResourceResponse r = loadNow(base + "/redirect");
+        CHECK_EQ(std::to_string(r.status) + " " + r.url.path + " " + r.body, "200 /page <p>hello</p>");
+        CHECK_EQ(loadNow(base + "/echo").body, "a=1; h=2");
+        CHECK_EQ(loadNow("data:,x").body, "x");
     }
     server.stop();
     serverThread.join();
