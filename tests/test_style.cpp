@@ -197,6 +197,14 @@ int main()
         CHECK_EQ(p.value("p", "--gap"), "12px");
     }
     {
+        // A clear gradient over an image: the image (the old SVG fallback); a clear gradient alone stays.
+        Page p("<i id=a></i><i id=b></i>",
+               "#a { background-image: linear-gradient(transparent, transparent), url(s.svg) } "
+               "#b { background-image: linear-gradient(transparent, transparent) }");
+        CHECK_EQ(p.value("#a", "background-image"), "url(\"http://h/s.svg\")");
+        CHECK(p.value("#b", "background-image").find("gradient") != std::string::npos);
+    }
+    {
         const char* css = "p { color: red } @media (max-width: 600px) { p { color: blue } } "
                           "@media print { p { color: green } } @supports (display: grid) { p { display: flex } } "
                           "@supports (display: nonsense) { p { display: grid } } "

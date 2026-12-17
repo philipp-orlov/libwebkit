@@ -490,9 +490,17 @@ bool backgroundImage(Ctx& c, const Token* t, std::size_t n, BackgroundImage& out
         }
         if (v->type == TokenType::Function) {
             out.gradient = gradient(c, v, vn);
-            if (out.gradient)
-                return true;
-            return false;
+            if (!out.gradient)
+                return false;
+            // A clear gradient over other layers shows nothing: the next layer, then (as in the old fallback for
+            // SVG, linear-gradient(transparent, transparent), url(x.svg)).
+            const Gradient& g = *out.gradient;
+            if (e < n && std::all_of(g.colors, g.colors + g.count, [](Color col) { return col.a == 0; })) {
+                out.gradient = nullptr;
+                k = e;
+                continue;
+            }
+            return true;
         }
         if (!isIdent(*v, "none"))
             return false;
