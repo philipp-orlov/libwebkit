@@ -128,17 +128,19 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
         // min and max on the main axis.
         const Length& minL = row ? cs.minWidth : cs.minHeight;
         const Length& maxL = row ? cs.maxWidth : cs.maxHeight;
-        if (!c->anonymous && minL.isSpecified() && !(minL.hasPercent() && mainSize < 0)) {
+        const bool minSet = !c->anonymous && minL.isSpecified() && !(minL.hasPercent() && mainSize < 0);
+        if (minSet)
             it.minMain = minL.resolve(std::max(0.f, mainSize), 0) + (contentBox ? mainExtras : 0);
-        } else if (row && minL.isAuto() && !cs.scrolls()) {
-            // min-width: auto of a flex item: its min-content, but no more than its specified size.
-            intrinsicWidths(ctx, c);
-            it.minMain = c->minContent;
-            if (!c->anonymous && cs.width.isSpecified() && !cs.width.hasPercent())
-                it.minMain = std::min(it.minMain, cs.width.resolve(0, 0) + (contentBox ? mainExtras : 0));
-        }
         if (!c->anonymous && maxL.isSpecified() && !(maxL.hasPercent() && mainSize < 0))
             it.maxMain = maxL.resolve(std::max(0.f, mainSize), 0) + (contentBox ? mainExtras : 0);
+        if (!minSet && row && minL.isAuto() && !cs.scrolls()) {
+            // min-width: auto of a flex item: the min-content width of its content, but no more than its specified
+            // width or its max-width.
+            it.minMain = contentMinWidth(ctx, c);
+            if (!c->anonymous && cs.width.isSpecified() && !cs.width.hasPercent())
+                it.minMain = std::min(it.minMain, cs.width.resolve(0, 0) + (contentBox ? mainExtras : 0));
+            it.minMain = std::min(it.minMain, it.maxMain);
+        }
         it.minMain = std::max(it.minMain, mainExtras);
         it.hypothetical = std::max(it.minMain, std::min(it.base, it.maxMain));
         items.push_back(it);

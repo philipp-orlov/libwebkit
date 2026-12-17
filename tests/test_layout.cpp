@@ -242,6 +242,17 @@ int main()
         CHECK_EQ(p.rect("#c"), "0,30 5x5");
     }
     {
+        // A flex item of a fixed width shrinks to the min-content width of its content; max-width limits it.
+        Page p("<style>body{margin:0} .f{display:flex;width:300px} .f>div{width:400px} i{display:block;width:50px;height:10px}</style>"
+               "<div class=f style='justify-content:center'><div id=a style='display:flex'><i></i></div></div>"
+               "<div class=f><div id=b><i></i></div></div><div class=f><div id=c style='max-width:250px'><i></i></div></div>"
+               "<div class=f><div id=d><i style='width:350px'></i></div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 300x10");
+        CHECK_EQ(p.rect("#b"), "0,10 300x10");
+        CHECK_EQ(p.rect("#c"), "0,20 250x10");
+        CHECK_EQ(p.rect("#d"), "0,30 350x10");
+    }
+    {
         // An <svg> with a viewBox and no width or height takes the width of its container and the ratio of the viewBox;
         // 300px wide when the width is not known (a float).
         Page p("<style>body{margin:0}</style><div style='width:128px'><svg id=a viewBox='0 -3 300 100'></svg></div>"

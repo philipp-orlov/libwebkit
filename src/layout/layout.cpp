@@ -381,33 +381,14 @@ void layoutReplaced(LayoutContext& ctx, LayoutBox* b, const Space& space)
 
 // --------------------------------------------------------------------------------------- intrinsic widths ---
 
-void intrinsicWidths(LayoutContext& ctx, LayoutBox* b)
+namespace {
+
+/// The min-content and max-content widths of the content of `b` (not a replaced box) with its padding and border: not
+/// its own width, min-width and max-width.
+void contentWidths(LayoutContext& ctx, LayoutBox* b, float& mn, float& mx)
 {
-    if (b->minContent >= 0)
-        return;
-    resolveBoxModel(ctx, b, 0);
     const ComputedStyle& s = *b->style;
-    const float extras = horizontalExtras(b);
-    float mn = 0, mx = 0;
-    if (!b->anonymous && s.width.kind == Length::Fixed && b->kind != BoxKind::TableCell) {
-        mn = mx = s.width.px + (s.boxSizing == BoxSizing::ContentBox ? extras : 0);
-        b->minContent = mn;
-        b->maxContent = mx;
-        return;
-    }
     switch (b->kind) {
-    case BoxKind::Replaced: {
-        // The max-content width: percentages act as auto (CSS Sizing 3, 5.2.2).
-        Space space;
-        space.width = -1;
-        layoutReplaced(ctx, b, space);
-        // A percentage width makes the minimum 0 (images with max-width: 100% shrink).
-        mn = s.width.hasPercent() || s.maxWidth.hasPercent() ? 0 : b->w;
-        mx = b->w;
-        b->minContent = mn;
-        b->maxContent = mx;
-        return;
-    }
     case BoxKind::Flex: flexIntrinsicWidths(ctx, b, mn, mx); break;
     case BoxKind::Grid: gridIntrinsicWidths(ctx, b, mn, mx); break;
     case BoxKind::Table: tableIntrinsicWidths(ctx, b, mn, mx); break;
@@ -435,8 +416,52 @@ void intrinsicWidths(LayoutContext& ctx, LayoutBox* b)
     // A query container has inline-size containment: its content gives it no intrinsic width.
     if (!b->anonymous && s.containerType != ContainerType::Normal)
         mn = mx = 0;
+    const float extras = horizontalExtras(b);
     mn += extras;
     mx += extras;
+}
+
+}  // namespace
+
+float contentMinWidth(LayoutContext& ctx, LayoutBox* b)
+{
+    intrinsicWidths(ctx, b);
+    if (b->anonymous || b->style->width.kind != Length::Fixed || b->kind == BoxKind::TableCell || b->kind == BoxKind::Replaced)
+        return b->minContent;
+    float mn = 0, mx = 0;
+    contentWidths(ctx, b, mn, mx);
+    return mn;
+}
+
+void intrinsicWidths(LayoutContext& ctx, LayoutBox* b)
+{
+    if (b->minContent >= 0)
+        return;
+    resolveBoxModel(ctx, b, 0);
+    const ComputedStyle& s = *b->style;
+    const float extras = horizontalExtras(b);
+    float mn = 0, mx = 0;
+    if (!b->anonymous && s.width.kind == Length::Fixed && b->kind != BoxKind::TableCell) {
+        mn = mx = s.width.px + (s.boxSizing == BoxSizing::ContentBox ? extras : 0);
+        b->minContent = mn;
+        b->maxContent = mx;
+        return;
+    }
+    switch (b->kind) {
+    case BoxKind::Replaced: {
+        // The max-content width: percentages act as auto (CSS Sizing 3, 5.2.2).
+        Space space;
+        space.width = -1;
+        layoutReplaced(ctx, b, space);
+        // A percentage width makes the minimum 0 (images with max-width: 100% shrink).
+        mn = s.width.hasPercent() || s.maxWidth.hasPercent() ? 0 : b->w;
+        mx = b->w;
+        b->minContent = mn;
+        b->maxContent = mx;
+        return;
+    }
+    default: contentWidths(ctx, b, mn, mx); break;
+    }
     if (!b->anonymous && b->kind != BoxKind::TableCell) {
         // min-width and max-width of the style (fixed values).
         const float sx = s.boxSizing == BoxSizing::ContentBox ? extras : 0;

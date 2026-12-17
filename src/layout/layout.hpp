@@ -125,6 +125,8 @@ float clampHeight(const LayoutBox* box, float borderBoxHeight, float containingH
 /// The used border-box height from the style, or -1 for auto.
 float specifiedHeight(const LayoutBox* box, float containingHeight);
 void intrinsicWidths(LayoutContext& ctx, LayoutBox* box);
+/// The min-content width of a box's content with its padding and border, not of its own fixed width.
+float contentMinWidth(LayoutContext& ctx, LayoutBox* box);
 void layoutPositionedChildren(LayoutContext& ctx, LayoutBox* containingBlock);
 void addPositioned(LayoutContext& ctx, LayoutBox* box);
 void layoutReplaced(LayoutContext& ctx, LayoutBox* box, const Space& space);
