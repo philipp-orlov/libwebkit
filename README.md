@@ -5,7 +5,7 @@
 
 libwebkit is a web view for C++ applications. Its API has the shape of WebKit's `WKWebView`. The engine is native C++ (HTML, CSS, layout, painting, the DOM and events) on a small memory budget. JavaScript runs on libscript through a thin binding layer.
 
-`examples/webbrowser` is a small macOS browser that uses the library.
+`examples/webbrowser` is a macOS browser that uses the library. See [The browser](#the-browser).
 
 ## Design
 
@@ -102,6 +102,26 @@ struct Handler : webkit::ScriptMessageHandler {
 Handler handler;
 config.userContentController->addScriptMessageHandler(&handler, "native");
 ```
+
+## The browser
+
+`examples/webbrowser` builds `WebBrowser.app`. Its interface follows the browser of the Mac:
+
+- **Toolbar.** Back and forward (a long press shows the pages to go to), the address field, downloads, share, and new tab.
+- **Address field.** At rest, it shows the site of the page. In use, it holds the whole address, completes it from the history and the bookmarks, and lists the pages that match. A line at its bottom shows the progress of the load.
+- **Tabs.** A window has its own tab bar, which shows when the window has two or more tabs. A tab shows the icon and the title of its page. A drag moves a tab. A click on a link with Command opens the link in a new tab.
+- **Start page.** A new tab shows the favorites and the sites with the most visits.
+- **Bars.** The View menu shows or hides the favorites bar and the status bar. Find (Command-F) shows a bar with the count of the matches.
+- **History and bookmarks.** The application keeps them in `~/Library/Application Support/WebBrowser`. A private window keeps no history and uses a website data store in memory.
+- **Settings.** The homepage, the page of a new window, and the search engine.
+
+Start it with addresses to open them in tabs:
+
+```sh
+build/examples/webbrowser/WebBrowser.app/Contents/MacOS/WebBrowser https://example.com/ https://www.wikipedia.org/
+```
+
+Set `WEBBROWSER_CONSOLE=1` to see the console messages of the pages in the log.
 
 ## License
 

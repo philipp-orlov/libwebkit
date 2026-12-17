@@ -277,7 +277,12 @@ KeyEventInfo keyInfo(NSEvent* event)
 
 - (void)mouseDown:(NSEvent*)event { [self press:event button:MouseButton::Left down:YES]; }
 - (void)mouseUp:(NSEvent*)event { [self press:event button:MouseButton::Left down:NO]; }
-- (void)rightMouseDown:(NSEvent*)event { [self press:event button:MouseButton::Right down:YES]; }
+- (void)rightMouseDown:(NSEvent*)event
+{
+    [self press:event button:MouseButton::Right down:YES];
+    // The menu that the application gave the view (NSView.menu), if any.
+    [super rightMouseDown:event];
+}
 - (void)rightMouseUp:(NSEvent*)event { [self press:event button:MouseButton::Right down:NO]; }
 - (void)otherMouseDown:(NSEvent*)event { [self press:event button:MouseButton::Middle down:YES]; }
 - (void)otherMouseUp:(NSEvent*)event { [self press:event button:MouseButton::Middle down:NO]; }

@@ -3,8 +3,8 @@
 
 # WebBrowser.app: a small browser on libwebkit (macOS).
 
-add_executable(webbrowser MACOSX_BUNDLE main.mm)
-target_link_libraries(webbrowser PRIVATE webkit::webkit "-framework Cocoa" "-framework UniformTypeIdentifiers")
+add_executable(webbrowser MACOSX_BUNDLE main.mm BrowserWindow.mm AddressField.mm TabBar.mm Data.mm)
+target_link_libraries(webbrowser PRIVATE webkit::webkit "-framework Cocoa" "-framework QuartzCore")
 target_compile_options(webbrowser PRIVATE -fobjc-arc ${WEBKIT_WARNINGS})
 set_target_properties(webbrowser PROPERTIES
     OUTPUT_NAME "WebBrowser"
