@@ -2264,9 +2264,160 @@ define('BroadcastChannel', class BroadcastChannel extends EventTarget {
         }
     });
 }
-define('Worker', class Worker extends EventTarget {
-    constructor() { super(); throw new DOMException('Workers are not supported.', 'NotSupportedError'); }
+// ---------------------------------------------------------------------------------------------------- workers ---
+// A message to or from a worker: JSON text with tags, and its buffers apart (they go as bytes). An object is
+// {"$": kind, ...}; the objects count in the order of the walk, and {"$": "r", "i": n} is the n-th again.
+const workerNatives = {
+    start: global.__workerStart, post: global.__workerPost, terminate: global.__workerTerminate,
+    toOwner: global.__workerPostToOwner, close: global.__workerClose, load: global.__workerImport,
+};
+for (const name of ['__workerStart', '__workerPost', '__workerTerminate', '__workerPostToOwner', '__workerClose', '__workerImport'])
+    delete global[name];
+function encodeMessage(value, transfer) {
+    const list = transfer === undefined ? [] : Array.isArray(transfer) ? transfer : [...(transfer?.transfer ?? [])];
+    for (const t of list)
+        if (!(t instanceof ArrayBuffer))
+            throw new DOMException(`${Object.prototype.toString.call(t)} could not be transferred.`, 'DataCloneError');
+    const seen = new Map(), buffers = [], moved = [];
+    const bufferAt = (b, move) => { buffers.push(b); moved.push(move); return buffers.length - 1; };
+    const walk = (v) => {
+        switch (typeof v) {
+        case 'undefined': return { $: 'u' };
+        case 'number': return Number.isFinite(v) && !Object.is(v, -0) ? v : { $: 'f', v: Object.is(v, -0) ? '-0' : String(v) };
+        case 'bigint': return { $: 'n', v: String(v) };
+        case 'string': case 'boolean': return v;
+        case 'function': throw notCloneable(v.name || 'A function');
+        case 'symbol': throw notCloneable(String(v));
+        }
+        if (v === null) return null;
+        if (seen.has(v)) return { $: 'r', i: seen.get(v) };
+        seen.set(v, seen.size);
+        if (v instanceof Boolean) return { $: 'B', v: v.valueOf() };
+        if (v instanceof Number) return { $: 'N', v: walk(v.valueOf()) };
+        if (v instanceof String) return { $: 'S', v: v.valueOf() };
+        if (v instanceof Date) return { $: 'd', v: walk(v.getTime()) };
+        if (v instanceof RegExp) return { $: 'x', s: v.source, f: v.flags };
+        if (v instanceof ArrayBuffer) return { $: 'b', i: bufferAt(v, list.includes(v)) };
+        if (v instanceof DataView) return { $: 'v', b: walk(v.buffer), o: v.byteOffset, l: v.byteLength };
+        if (ArrayBuffer.isView(v)) return { $: 't', T: typedArrays.find((T) => v instanceof T).name, b: walk(v.buffer), o: v.byteOffset, l: v.length };
+        if (v instanceof Blob) {
+            const out = { $: 'L', t: v.type, b: bufferAt(v.__bytes.slice().buffer, false) };
+            if (v instanceof File) Object.assign(out, { $: 'F', n: v.name, m: v.lastModified });
+            return out;
+        }
+        if (v instanceof ImageData) return { $: 'I', w: v.width, h: v.height, d: walk(v.data) };
+        if (v instanceof Map) return { $: 'm', v: [...v].map(([k, x]) => [walk(k), walk(x)]) };
+        if (v instanceof Set) return { $: 's', v: [...v].map(walk) };
+        if (v instanceof Error) return { $: 'e', n: v.name, m: String(v.message), k: v.stack === undefined ? undefined : String(v.stack) };
+        if (v instanceof EventTarget || v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet || v instanceof WeakRef)
+            throw notCloneable(Object.prototype.toString.call(v));
+        if (Array.isArray(v)) {
+            const a = new Array(v.length);
+            for (let i = 0; i < v.length; ++i) a[i] = walk(v[i]);
+            return { $: 'a', v: a };
+        }
+        const o = Object.create(null);
+        for (const k of Object.keys(v)) o[k] = walk(v[k]);
+        return { $: 'o', v: o };
+    };
+    return [JSON.stringify(walk(value)), buffers, moved];
+}
+function decodeMessage(json, buffers) {
+    const made = [];
+    const keep = (x) => { made.push(x); return x; };
+    // An object made from its parts: its place first (the parts come after it in the walk).
+    const later = (make) => { const at = made.push(null) - 1; return (made[at] = make()); };
+    const read = (n) => {
+        if (n === null || typeof n !== 'object') return n;
+        switch (n.$) {
+        case 'u': return undefined;
+        case 'f': return n.v === '-0' ? -0 : Number(n.v);
+        case 'n': return BigInt(n.v);
+        case 'r': return made[n.i];
+        case 'B': return keep(Object(n.v));
+        case 'N': return keep(Object(read(n.v)));
+        case 'S': return keep(Object(n.v));
+        case 'd': return keep(new Date(read(n.v)));
+        case 'x': return keep(new RegExp(n.s, n.f));
+        case 'b': return keep(buffers[n.i]);
+        case 'v': return later(() => new DataView(read(n.b), n.o, n.l));
+        case 't': return later(() => new (typedArrays.find((T) => T.name === n.T))(read(n.b), n.o, n.l));
+        case 'L': return keep(new Blob([new Uint8Array(buffers[n.b])], { type: n.t }));
+        case 'F': return keep(new File([new Uint8Array(buffers[n.b])], n.n, { type: n.t, lastModified: n.m }));
+        case 'I': return later(() => new ImageData(read(n.d), n.w, n.h));
+        case 'm': { const m = keep(new Map()); for (const [k, x] of n.v) m.set(read(k), read(x)); return m; }
+        case 's': { const s = keep(new Set()); for (const x of n.v) s.add(read(x)); return s; }
+        case 'e': {
+            const e = keep(new (Object.hasOwn(errorTypes, n.n) ? errorTypes[n.n] : Error)(n.m));
+            if (n.k !== undefined) hidden(e, 'stack', n.k);
+            return e;
+        }
+        case 'a': { const a = keep(new Array(n.v.length)); for (let i = 0; i < n.v.length; ++i) a[i] = read(n.v[i]); return a; }
+        default: {
+            const o = keep({});
+            for (const k of Object.keys(n.v))
+                Object.defineProperty(o, k, { value: read(n.v[k]), writable: true, enumerable: true, configurable: true });
+            return o;
+        }
+        }
+    };
+    return read(JSON.parse(json));
+}
+// An event at a Worker object: its handler property, then its listeners.
+const fireAt = (target, event) => {
+    const handler = target['on' + event.type];
+    if (typeof handler === 'function') handler.call(target, event);
+    target.dispatchEvent(event);
+};
+const messageFrom = (json, buffers) => {
+    try {
+        return new MessageEvent('message', { data: decodeMessage(json, buffers) });
+    } catch {
+        return new MessageEvent('messageerror');
+    }
+};
+class Worker extends EventTarget {
+    #id;
+    constructor(url, options = {}) {
+        super();
+        if (arguments.length < 1) throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
+        const href = new URL(String(url), typeof document === 'undefined' ? location.href : document.baseURI).href;
+        this.onmessage = this.onerror = this.onmessageerror = null;
+        this.#id = workerNatives.start(href, options?.type === 'module', String(options?.name ?? ''),
+            (json, buffers) => fireAt(this, messageFrom(json, buffers)),
+            (message, filename, lineno, colno) => fireAt(this, message === undefined ? new Event('error', { cancelable: true })
+                : new ErrorEvent('error', { message, filename, lineno, colno, cancelable: true })));
+    }
+    postMessage(message, transfer) { workerNatives.post(this.#id, ...encodeMessage(message, transfer)); }
+    terminate() { workerNatives.terminate(this.#id); }
+}
+define('Worker', Worker);
+// The global of a worker: no document and no window; postMessage, close and importScripts of a worker.
+hidden(global, '__setUpWorker', (name) => {
+    delete global.__setUpWorker;
+    for (const n of ['document', 'window', 'parent', 'top', 'frames', 'opener', 'frameElement', 'alert', 'confirm', 'prompt',
+        'print', 'open', 'localStorage', 'sessionStorage', 'customElements', 'history', 'visualViewport', 'getComputedStyle',
+        'getSelection', 'matchMedia', 'requestAnimationFrame', 'cancelAnimationFrame', 'Image', 'Audio', 'Option', 'webkit',
+        'scrollTo', 'scroll', 'scrollBy', 'innerWidth', 'innerHeight', 'outerWidth', 'outerHeight', 'scrollX', 'scrollY',
+        'pageXOffset', 'pageYOffset', 'screen', 'devicePixelRatio', 'focus', 'blur', 'stop'])
+        Reflect.deleteProperty(global, n);
+    // No elements by name: the named properties object goes from under Window.prototype.
+    Object.setPrototypeOf(Window.prototype, Object.getPrototypeOf(Object.getPrototypeOf(Window.prototype)));
+    class WorkerGlobalScope extends EventTarget { constructor() { throw new TypeError('Illegal constructor'); } }
+    class DedicatedWorkerGlobalScope extends WorkerGlobalScope {}
+    for (const C of [WorkerGlobalScope, DedicatedWorkerGlobalScope]) {
+        Object.defineProperty(C, Symbol.hasInstance, { value: (o) => o === global });
+        define(C.name, C);
+    }
+    Object.defineProperty(global, Symbol.toStringTag, { value: 'DedicatedWorkerGlobalScope', configurable: true });
+    define('name', String(name));
+    define('postMessage', function postMessage(message, transfer) { workerNatives.toOwner(...encodeMessage(message, transfer)); });
+    define('close', function close() { workerNatives.close(); });
+    define('importScripts', function importScripts(...urls) {
+        for (const url of urls) workerNatives.load(new URL(String(url), location.href).href);
+    });
 });
+hidden(global, '__workerReceive', (json, buffers) => { global.dispatchEvent(messageFrom(json, buffers)); });
 define('WebSocket', class WebSocket extends EventTarget {
     constructor(url) {
         super();

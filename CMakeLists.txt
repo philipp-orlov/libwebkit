@@ -106,6 +106,7 @@ set(WEBKIT_SOURCES
     src/js/bindings_canvas.cpp
     src/js/bindings_node.cpp
     src/js/bindings_window.cpp
+    src/js/bindings_worker.cpp
     src/js/intl_natives.cpp
     src/page/page.cpp
     src/page/input.cpp

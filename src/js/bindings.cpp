@@ -265,6 +265,8 @@ void Bindings::Impl::report(const script::Exception& e)
     setPayload(*ev, v);
     dispatchEvent(*windowTarget, *ev, &self);
     reporting = false;
+    if (!ev->defaultPrevented)
+        host.uncaughtError(std::string(ev->message.view()));
 }
 
 void Bindings::Impl::reportError(std::string_view message) { host.consoleMessage(ConsoleLevel::Error, message); }
@@ -747,6 +749,7 @@ Bindings::Bindings(ScriptHost& host, const std::vector<std::string>& messageHand
     d.installNodes();
     d.installCanvas();
     d.installTimers();
+    d.installWorkers();
     d.installWindow(messageHandlers);
 }
 
@@ -754,6 +757,8 @@ Bindings::~Bindings()
 {
     Impl& d = *impl_;
     *d.alive = false;
+    // The workers hold values of this context.
+    d.workers.clear();
     ScriptTarget* window = d.windowTarget;
     for (auto& t : d.timers)
         d.host.platform().runLoop().cancelTimer(t.second.platformId);

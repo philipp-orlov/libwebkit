@@ -243,6 +243,16 @@ struct Bindings::Impl
     void installWindow(const std::vector<std::string>& messageHandlers);
     void installTimers();
     void installCanvas();
+    void installWorkers();
+
+    // Dedicated workers that this context made (bindings_worker.cpp), by id.
+    struct Worker;
+    struct WorkerDeleter
+    {
+        void operator()(Worker* worker) const;  ///< (where Worker is complete)
+    };
+    std::unordered_map<int, std::unique_ptr<Worker, WorkerDeleter>> workers;
+    int nextWorker = 0;
 
     // Canvases that drew since the last paint: their pictures are taken before it (Bindings::updateCanvases).
     std::vector<Canvas2D*> dirtyCanvases;

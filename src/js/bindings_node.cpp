@@ -3320,8 +3320,10 @@ void Bindings::Impl::installNodes()
     // The document's wrapper: the getter keeps it (and through it, the tree's wrappers). As in the browsers, window has
     // its own getter, which scripts can read and call.
     Value docWrapper = wrap(&doc);
+    // (A worker's global lets it go after the prelude.)
     global.defineAccessor("document", ctx.function("document", [docWrapper](CallInfo&) { return docWrapper; }), Value::undefined(),
-                          script::PropertyFlags::Enumerable);
+                          host.isWorker() ? script::PropertyFlags::Enumerable | script::PropertyFlags::Configurable
+                                          : script::PropertyFlags::Enumerable);
 }
 
 }  // namespace webkit

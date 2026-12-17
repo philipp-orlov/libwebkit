@@ -114,6 +114,17 @@ int main()
         ++mediaLoads;
         c.text("#ml { width: 33px }", "text/css");
     });
+    server.onGet("/worker.js", [](http::HttpContext& c) {
+        c.text("importScripts('/import.js');"
+               " onmessage = (e) => postMessage(e.data === 'what' ? [typeof document, typeof window, self instanceof WorkerGlobalScope, name,"
+               " location.pathname, imported, String(self)].join() : e.data);"
+               " addEventListener('message', (e) => { if (e.data === 'close') { close(); } });",
+               "text/javascript");
+    });
+    server.onGet("/import.js", [](http::HttpContext& c) { c.text("var imported = 42;", "text/javascript"); });
+    server.onGet("/bad.js", [](http::HttpContext& c) { c.text("throw new Error('boom');", "text/javascript"); });
+    server.onGet("/mod.js", [](http::HttpContext& c) { c.text("import { v } from './dep.js'; postMessage(v);", "text/javascript"); });
+    server.onGet("/dep.js", [](http::HttpContext& c) { c.text("export const v = 'module';", "text/javascript"); });
     server.onGet("/app.js", [](http::HttpContext& c) {
         c.text("window.order = ['app']; document.cookie = 'js=1; path=/';"
                "document.addEventListener('DOMContentLoaded', () => order.push('ready'));"
@@ -317,6 +328,27 @@ int main()
         eval(view, "window.mc = null; const ch = new MessageChannel(); ch.port2.addEventListener('message', e => { mc = e.data; });"
                    " MessagePort.prototype.postMessage.call(ch.port1, 'hi'); 0");
         runUntil([&] { return eval(view, "mc !== null") == "true"; }, 2000);
+        // A worker: its own global, messages both ways (copies of structured data; a transferred buffer moves), importScripts,
+        // errors, close and terminate, module workers and workers from blobs.
+        eval(view, "window.wk = []; window.ww = new Worker('/worker.js', { name: 'n1' }); ww.onmessage = (e) => wk.push(e.data);"
+                   " const o = { m: new Map([[1, new Date(5)]]), b: new Uint8Array([1, 2, 3]), n: NaN, u: undefined, r: /a/g, z: -0 }; o.o = o;"
+                   " ww.postMessage('what'); ww.postMessage(o); window.tb = new ArrayBuffer(8); ww.postMessage(tb, [tb]); 0");
+        runUntil([&] { return eval(view, "wk.length") == "3"; }, 5000);
+        CHECK_EQ(eval(view, "const g = wk[1]; [wk[0], g.m.get(1).getTime(), g.b[2], g.b instanceof Uint8Array, Number.isNaN(g.n), 'u' in g,"
+                            " g.r.flags, Object.is(g.z, -0), g.o === g, tb.byteLength, wk[2].byteLength].join(' ')"),
+                 std::string("\"undefined,undefined,true,n1,/worker.js,42,[object DedicatedWorkerGlobalScope] 5 3 true true true g true true 0 8\""));
+        eval(view, "window.we = []; const bad = new Worker('/bad.js'); bad.onerror = (e) => we.push(e.message);"
+                   " const gone = new Worker('/missing.js'); gone.addEventListener('error', (e) => we.push(e.constructor.name));"
+                   " const mod = new Worker('/mod.js', { type: 'module' }); mod.onmessage = (e) => we.push(e.data);"
+                   " const fromBlob = new Worker(URL.createObjectURL(new Blob(['postMessage(7)']))); fromBlob.onmessage = (e) => we.push(e.data);"
+                   " let f = 0; try { ww.postMessage(() => 1); } catch (e) { f = e.name; } we.push(f); 0");
+        runUntil([&] { return eval(view, "we.length") == "5"; }, 5000);
+        CHECK_EQ(eval(view, "we.slice().sort().join()"), std::string("\"7,DataCloneError,Event,Uncaught Error: boom,module\""));
+        // After close() and terminate() no message comes (the worker answers 'close' before it closes).
+        eval(view, "ww.postMessage('close'); ww.postMessage('after'); window.wt = new Worker('/worker.js'); wt.onmessage = (e) => wk.push(e.data);"
+                   " wt.terminate(); wt.postMessage('x'); 0");
+        runUntil([&] { return false; }, 300);
+        CHECK_EQ(eval(view, "wk.slice(3).join()"), std::string("\"close\""));
         // The navigation has an entry with the times of the document's events.
         CHECK_EQ(eval(view, "const nv = performance.getEntriesByType('navigation')[0];"
                             " [nv.type, nv.entryType, nv.name === location.href, nv instanceof PerformanceNavigationTiming, nv instanceof PerformanceResourceTiming,"

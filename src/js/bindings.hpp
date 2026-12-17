@@ -109,6 +109,10 @@ public:
         (void)element;
         return false;
     }
+    /// The global is a worker's: its document is the worker's own, which nothing shows.
+    virtual bool isWorker() const { return false; }
+    /// An uncaught error that no error listener canceled (a worker reports it to its owner).
+    virtual void uncaughtError(const std::string& message) { (void)message; }
 };
 
 class Bindings final : public ListenerInvoker
