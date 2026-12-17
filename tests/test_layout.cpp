@@ -177,6 +177,10 @@ int main()
         CHECK_EQ(p.rect("#a"), "0,0 500x200");
         CHECK_EQ(p.rect("#b"), "0,200 500x200");
         CHECK_EQ(p.rect("#c"), "0,400 500x600");
+        // Under a min-content constraint (the minimum width of a flex item) fr columns take no free space.
+        Page q("<style>body{margin:0} #f{display:flex;width:100px} #g{display:grid;width:100%;grid-template-columns:1fr 3fr}"
+               " #g i{display:block;width:100px;height:10px}</style><div id=f><div id=g><i></i><i></i></div></div>");
+        CHECK_EQ(q.rect("#g"), "0,0 200x10");
     }
     {
         // Tracks of calc(), min() and max() of a length and a percent.

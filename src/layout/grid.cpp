@@ -378,10 +378,11 @@ void place(LayoutContext& ctx, LayoutBox* b, float width, Grid& g, bool queuePos
         g.rowTracks.push_back(implicit(s.gridAutoRows));
 }
 
-/// Track sizes for one axis. `content(item, min)`: the item's size on this axis.
+/// Track sizes for one axis. `content(item, min)`: the item's size on this axis. `minContent`: the size of the grid
+/// under a min-content constraint, where fr tracks get no free space (CSS Grid 12.7).
 template <class Content>
 std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::vector<Placement>& items, bool isRow,
-                              float available, float gap, bool stretchAuto, Content content)
+                              float available, float gap, bool stretchAuto, Content content, bool minContent = false)
 {
     const std::size_t n = tracks.size();
     std::vector<float> size(n, 0), growLimit(n, 0);
@@ -525,7 +526,7 @@ std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::v
         for (std::size_t i = 0; i < n; ++i)
             if (tracks[i].kind == GridTrack::Auto || tracks[i].kind == GridTrack::MaxContent)
                 size[i] = std::max(size[i], growLimit[i]);
-        if (frTotal > 0) {
+        if (frTotal > 0 && !minContent) {
             // No space to fill: one fr is the most that a track or an item across fr tracks asks for, by the
             // max-content size of the item (CSS Grid 12.7.1).
             float unit = 0;
@@ -680,7 +681,7 @@ void gridIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, fl
     std::vector<float> mins = sizeTracks(g.colTracks, g.items, false, -1, gap, false, [&](const Placement& p, bool) {
         intrinsicWidths(ctx, p.box);
         return minimumWidth(p.box);
-    });
+    }, true);
     std::vector<float> maxs = sizeTracks(g.colTracks, g.items, false, -1, gap, false, [&](const Placement& p, bool) {
         intrinsicWidths(ctx, p.box);
         return p.box->maxContent;
