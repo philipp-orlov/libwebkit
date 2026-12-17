@@ -144,8 +144,14 @@ int main()
     server.onGet("/shared", [](http::HttpContext& c) {
         c.text("<title>Shared</title>"
                "<script type=module>import('/m/x.js').then(m => window.c = m.v, e => window.c = String(e));</script>"
-               "<script type=module>import { v } from '/m/shared.js'; window.a = window.b = v;</script>",
+               "<script type=module>import { v } from '/m/shared.js'; window.a = window.b = v;</script>"
+               "<script>import('/m/dep.js').then(m => window.inline = m.d, e => window.inline = String(e));</script>"
+               "<script src=/m/classic.js></script>",
                "text/html");
+    });
+    server.onGet("/m/classic.js", [](http::HttpContext& c) {
+        // A classic script imports by its own URL.
+        c.text("import('./dep.js').then(m => window.external = m.d, e => window.external = String(e));", "text/javascript");
     });
     server.onGet("/m/shared.js", [](http::HttpContext& c) {
         c.text("import { d } from '/m/dep.js'; export const v = 'shared+' + d;", "text/javascript");
@@ -298,6 +304,9 @@ int main()
         loadAndWait(view, d, [&] { view.load(URLRequest(base + "/shared")); });
         CHECK(runUntil([&] { return eval(view, "window.c") != "null"; }));
         CHECK_EQ(eval(view, "[window.a, window.b, window.c].join()"), std::string("\"shared+dep,shared+dep,shared+dep\""));
+        // import() in classic scripts.
+        CHECK(runUntil([&] { return eval(view, "window.inline") != "null" && eval(view, "window.external") != "null"; }));
+        CHECK_EQ(eval(view, "[window.inline, window.external].join()"), std::string("\"dep,dep\""));
 
         // A snapshot of the headless platform fails cleanly.
         bool snapshot = false;

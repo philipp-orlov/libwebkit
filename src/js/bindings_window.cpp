@@ -249,6 +249,16 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
     g.defineProperty("closed", Value(false), script::PropertyFlags::Hidden);
     g.defineProperty("name", str(""), script::PropertyFlags::Default);
     g.defineProperty("status", str(""), script::PropertyFlags::Default);
+    // import() in a classic script reads `%module` from the global (a module gets its own): it resolves by the URL of
+    // the running script, else by the document's base URL.
+    Value classic = ctx.object();
+    classic.set("import", ctx.function("import", [this](CallInfo& c) -> Value {
+        Url base = host.document().baseUrl();
+        if (currentScript && currentScript->hasAttribute(names::src))
+            base = Url::parse(std::string(currentScript->attribute(names::src)), &base);
+        return importModule(c.arg(0).toString(), base);
+    }, 1));
+    g.defineProperty("%module", classic, script::PropertyFlags::Hidden);
     accessor(g, "isSecureContext", [this](CallInfo&) {
         const Url& u = host.document().url;
         return Value(u.scheme == "https" || u.scheme == "file" || u.host == "localhost" || u.host == "127.0.0.1");
