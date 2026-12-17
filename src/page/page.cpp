@@ -1291,7 +1291,8 @@ void Page::nodeRemoved(Node& node, Node& oldParent)
         hover_.reset();
     if (pressed_ && (pressed_.get() == &node || node.contains(pressed_.get())))
         pressed_.reset();
-    capture_.reset();
+    if (capture_ && (capture_.get() == &node || node.contains(capture_.get())))
+        capture_.reset();
     if (!frames_.empty())
         dropFrames(false);
     if (bindings_)

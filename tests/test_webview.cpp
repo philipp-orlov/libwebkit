@@ -751,6 +751,7 @@ int main()
                                 base + "/capture");
         });
         view.mouseDown(5, 5);
+        eval(view, "document.body.append(document.createElement('p')); document.querySelector('p').remove(); 0");  // (another node leaves)
         view.mouseMove(300, 200, 0);
         view.mouseUp(400, 200);
         view.mouseMove(410, 200, 0);
