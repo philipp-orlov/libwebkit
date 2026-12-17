@@ -74,7 +74,7 @@ const std::unordered_map<std::string_view, PropertyId>& nameMap()
             {"-webkit-mask-image", PropertyId::MaskImage}, {"-webkit-mask", PropertyId::Mask},
             {"-webkit-mask-repeat", PropertyId::MaskRepeat}, {"-webkit-mask-size", PropertyId::MaskSize},
             {"-webkit-mask-position", PropertyId::MaskPosition}, {"-webkit-mask-position-x", PropertyId::MaskPositionX},
-            {"-webkit-mask-position-y", PropertyId::MaskPositionY},
+            {"-webkit-mask-position-y", PropertyId::MaskPositionY}, {"-webkit-background-clip", PropertyId::BackgroundClip},
             {"text-decoration-thickness", PropertyId::Unknown}, {"text-wrap", PropertyId::Unknown},
         };
         for (const auto& a : aliases)

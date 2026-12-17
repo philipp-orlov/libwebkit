@@ -606,6 +606,21 @@ int main()
                         "60,100 30x20;90,100 30x20;");
     }
     {
+        // Text of no color over a background clipped to it: in the gradient's mean color, and no background box.
+        Page p("<style>body{margin:0} h1{background:linear-gradient(rgb(0,0,100),rgb(0,0,200));background-clip:text;"
+               "color:transparent} h2{background:rgb(0,0,50);-webkit-background-clip:text;color:transparent}</style>"
+               "<h1><span>Gift</span></h1><h2>G</h2>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string kinds;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Gradient)
+                kinds += "gradient;";
+            else if (item.kind == DisplayItem::Kind::Text)
+                kinds += "text " + std::to_string(item.color.b) + "," + std::to_string(item.color.a) + ";";
+        CHECK_EQ(kinds, "text 150,255;text 50,255;");
+    }
+    {
         // A mask shows nothing outside the border box of its element, also of a positioned descendant.
         Page p("<style>body{margin:0} #m{display:inline-block;position:relative;width:50px;height:20px;"
                "mask-image:linear-gradient(black,transparent)} #a{position:absolute;top:100%;left:0;width:50px;height:20px;"

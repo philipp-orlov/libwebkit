@@ -392,7 +392,8 @@ private:
             backgroundImage(Layer{m.image, m.repeat, m.positionX, m.positionY, m.sizeKind, m.sizeW, m.sizeH}, x, y, w, h, r,
                             nullptr, &color);
         }
-        if (!canvasPainted && (!s.masked || gradientMask)) {
+        // A background clipped to the text shows in the text's color (clippedBackgroundColor), not as a box.
+        if (!canvasPainted && (!s.masked || gradientMask) && s.backgroundClip != BackgroundClip::Text) {
             if (!s.backgroundColor.transparent()) {
                 DisplayItem item;
                 item.kind = DisplayItem::Kind::Rect;
@@ -699,6 +700,7 @@ private:
         platform::Font* font = fontFor(s, platform_);
         if (!font)
             return;
+        const RGBA color = s.color.a == 0 ? clippedBackgroundColor(b, rgba(s.color)) : rgba(s.color);
         for (std::uint32_t i = 0; i < b->fragmentCount; ++i) {
             const Fragment& f = b->fragments[i];
             std::string_view t(b->text + f.start, f.length);
@@ -712,7 +714,9 @@ private:
                 sh.color = rgba(s.textShadow->color);
                 out_.items.push_back(sh);
             }
-            out_.items.push_back(textItem(font, s, t, x + f.x, y + f.baseline));
+            DisplayItem item = textItem(font, s, t, x + f.x, y + f.baseline);
+            item.color = color;
+            out_.items.push_back(item);
             if (s.decorationsInEffect != DecorationNone) {
                 const float thickness = std::max(1.f, s.fontSize / 16);
                 const RGBA color = rgba(s.decorationColorInEffect.a ? s.decorationColorInEffect : s.color);
@@ -735,6 +739,26 @@ private:
                     line(base - font->metrics.xHeight / 2);
             }
         }
+    }
+
+    /// For text of no color under a box with background-clip: text, the mean color of that box's gradient (or its
+    /// background color); else `color`. The gradient itself is not cut to the glyphs.
+    static RGBA clippedBackgroundColor(const LayoutBox* b, RGBA color)
+    {
+        for (const LayoutBox* a = b->parent; a; a = a->parent) {
+            if (a->anonymous || !a->style || a->style->backgroundClip != BackgroundClip::Text)
+                continue;
+            const ComputedStyle& s = *a->style;
+            if (const Gradient* g = s.backgroundImage.gradient; g && g->count > 0) {
+                int sum[4] = {0, 0, 0, 0};
+                for (int i = 0; i < g->count; ++i)
+                    sum[0] += g->colors[i].r, sum[1] += g->colors[i].g, sum[2] += g->colors[i].b, sum[3] += g->colors[i].a;
+                return RGBA{std::uint8_t(sum[0] / g->count), std::uint8_t(sum[1] / g->count), std::uint8_t(sum[2] / g->count),
+                            std::uint8_t(sum[3] / g->count)};
+            }
+            return s.backgroundColor.transparent() ? color : rgba(s.backgroundColor);
+        }
+        return color;
     }
 
     DisplayItem textItem(platform::Font* font, const ComputedStyle& s, std::string_view t, float x, float baseline)
