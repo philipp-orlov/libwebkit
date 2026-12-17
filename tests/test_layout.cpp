@@ -292,6 +292,15 @@ int main()
         CHECK_EQ(p.rect("div"), "0,0 800x33.2");
     }
     {
+        // A line that does not fit beside the floats moves down and starts again; its floats stay where they went.
+        Page p("<style>body{margin:0} i,b{float:left} span{display:inline-block;width:60px;height:10px}</style>"
+               "<div style='width:100px'><i id=a style='width:80px;height:20px'></i><b id=b style='width:50px;height:10px'></b>"
+               "<span id=w></span></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 80x20");
+        CHECK_EQ(p.rect("#b"), "0,20 50x10");
+        CHECK_EQ(p.rect("#w"), "0,32.8 60x10");  // (the line at 30, the box on its baseline)
+    }
+    {
         // Paint order: a positioned box with z-index auto makes no stacking context, so the z-index 2 box in it goes
         // over the z-index 1 box that comes later.
         Page p("<style>body{margin:0} div{position:absolute;left:0;top:0;width:10px;height:10px}</style>"

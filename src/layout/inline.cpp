@@ -276,6 +276,9 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
     bool firstLine = true;
     std::vector<LayoutBox*> open;  // inline boxes open at the start of the line
     std::vector<Placed> placed;
+    // The float items before this one are placed. (A line that starts again, below the floats or after an earlier
+    // break, comes to them again.)
+    std::size_t floatsDone = 0;
 
     while (i < items.size()) {
         // The space for this line.
@@ -302,6 +305,9 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
         for (; k < items.size(); ++k) {
             Item& it = items[k];
             if (it.type == Item::Float) {
+                if (k < floatsDone)
+                    continue;
+                floatsDone = k + 1;
                 LayoutBox* f = it.box;
                 Space fs;
                 fs.width = inner.width;
@@ -373,6 +379,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                     it.width = font ? measureText(*font, word.substr(0, cut), *tb->style) : 0;
                     it.breakAfter = true;
                     items.insert(items.begin() + std::ptrdiff_t(k) + 1, rest);
+                    if (floatsDone > k + 1)
+                        ++floatsDone;
                     k = k + 1;
                     break;
                 }
