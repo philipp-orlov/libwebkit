@@ -310,6 +310,10 @@ int main()
         eval(view, "window.mc = null; const ch = new MessageChannel(); ch.port2.addEventListener('message', e => { mc = e.data; });"
                    " MessagePort.prototype.postMessage.call(ch.port1, 'hi'); 0");
         runUntil([&] { return eval(view, "mc !== null") == "true"; }, 2000);
+        // performance is an event target.
+        CHECK_EQ(eval(view, "let pe = 0; performance.addEventListener('x', () => ++pe); performance.dispatchEvent(new Event('x'));"
+                            " [pe, performance instanceof EventTarget, performance instanceof Performance, typeof performance.now()].join()"),
+                 std::string("\"1,true,true,number\""));
         CHECK_EQ(eval(view, "mc"), std::string("\"hi\""));
         // cookieStore reads and writes the cookies of document.cookie.
         eval(view, "window.cs2 = null; (async () => { await cookieStore.set('k', 'v1'); await cookieStore.set({ name: 'm', value: '2' });"

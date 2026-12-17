@@ -2356,7 +2356,12 @@ define('WebKitCSSMatrix', DOMMatrix);
     iface('Clipboard', navigator.clipboard);
     iface('Navigator', navigator);
     iface('History', history);
-    iface('Performance', performance);
+    // performance is an event target: one with the same members takes its place.
+    const target = new EventTarget();
+    for (const key of Reflect.ownKeys(performance))
+        Object.defineProperty(target, key, Object.getOwnPropertyDescriptor(performance, key));
+    define('performance', target);
+    iface('Performance', performance, EventTarget);
     iface('Screen', screen);
     iface('Crypto', crypto);
     iface('VisualViewport', visualViewport, EventTarget);
