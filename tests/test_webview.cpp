@@ -122,6 +122,11 @@ int main()
                "text/javascript");
     });
     server.onGet("/import.js", [](http::HttpContext& c) { c.text("var imported = 42;", "text/javascript"); });
+    server.onGet("/fetcher.js", [](http::HttpContext& c) {
+        c.text("fetch('/import.js').then((r) => r.text()).then((t) => { const x = new XMLHttpRequest(); x.open('GET', 'import.js');"
+               " x.onload = () => postMessage(t + '|' + x.responseText); x.send(); });",
+               "text/javascript");
+    });
     server.onGet("/bad.js", [](http::HttpContext& c) { c.text("throw new Error('boom');", "text/javascript"); });
     server.onGet("/mod.js", [](http::HttpContext& c) { c.text("import { v } from './dep.js'; postMessage(v);", "text/javascript"); });
     server.onGet("/dep.js", [](http::HttpContext& c) { c.text("export const v = 'module';", "text/javascript"); });
@@ -342,8 +347,10 @@ int main()
                    " const mod = new Worker('/mod.js', { type: 'module' }); mod.onmessage = (e) => we.push(e.data);"
                    " const fromBlob = new Worker(URL.createObjectURL(new Blob(['postMessage(7)']))); fromBlob.onmessage = (e) => we.push(e.data);"
                    " let f = 0; try { ww.postMessage(() => 1); } catch (e) { f = e.name; } we.push(f); 0");
-        runUntil([&] { return eval(view, "we.length") == "5"; }, 5000);
-        CHECK_EQ(eval(view, "we.slice().sort().join()"), std::string("\"7,DataCloneError,Event,Uncaught Error: boom,module\""));
+        eval(view, "const fw = new Worker('/fetcher.js'); fw.onmessage = (e) => we.push(e.data); 0");
+        runUntil([&] { return eval(view, "we.length") == "6"; }, 5000);
+        CHECK_EQ(eval(view, "we.slice().sort().join()"),
+                 std::string("\"7,DataCloneError,Event,Uncaught Error: boom,module,var imported = 42;|var imported = 42;\""));
         // After close() and terminate() no message comes (the worker answers 'close' before it closes).
         eval(view, "ww.postMessage('close'); ww.postMessage('after'); window.wt = new Worker('/worker.js'); wt.onmessage = (e) => wk.push(e.data);"
                    " wt.terminate(); wt.postMessage('x'); 0");

@@ -1163,11 +1163,13 @@ class Body {
         });
     }
 }
+// The URL that relative URLs of scripts go from: the document's base URL, or the worker's location.
+const baseUrl = () => (typeof document === 'undefined' ? location.href : document.baseURI);
 class Request extends Body {
     constructor(input, init = {}) {
         super();
         const from = input instanceof Request ? input : null;
-        const url = from ? from.url : new URL(String(input), document.baseURI).href;
+        const url = from ? from.url : new URL(String(input), baseUrl()).href;
         hidden(this, '__url', url);
         hidden(this, '__method', String(init.method || (from ? from.method : 'GET')).toUpperCase());
         hidden(this, '__headers', new Headers(init.headers || (from ? from.headers : undefined)));
@@ -1302,7 +1304,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
         if (async === false) console.warn('Synchronous XMLHttpRequest is not supported; the request runs asynchronously.');
         if (this.__id) global.__abort(this.__id);
         this.__method = String(method).toUpperCase();
-        this.__url = new URL(String(url), document.baseURI).href;
+        this.__url = new URL(String(url), baseUrl()).href;
         this.__headers = [];
         this.__response = null;
         this.status = 0;
@@ -2480,7 +2482,7 @@ class Worker extends EventTarget {
     constructor(url, options = {}) {
         super();
         if (arguments.length < 1) throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
-        const href = new URL(String(url), typeof document === 'undefined' ? location.href : document.baseURI).href;
+        const href = new URL(String(url), baseUrl()).href;
         this.onmessage = this.onerror = this.onmessageerror = null;
         this.#id = workerNatives.start(href, options?.type === 'module', String(options?.name ?? ''),
             (json, buffers) => {
