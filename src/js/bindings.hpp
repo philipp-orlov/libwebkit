@@ -88,6 +88,8 @@ public:
 
     /// The storage of an origin: `session` for sessionStorage. The map lives as long as the data store.
     virtual std::vector<std::pair<std::string, std::string>>& storage(const std::string& origin, bool session) = 0;
+    /// The IndexedDB databases of an origin: name and text. The map lives as long as the data store.
+    virtual std::vector<std::pair<std::string, std::string>>& databases(const std::string& origin) = 0;
 
     virtual void consoleMessage(ConsoleLevel level, std::string_view text) = 0;
     virtual void alert(const std::string& message) = 0;

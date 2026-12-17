@@ -1345,6 +1345,11 @@ std::vector<std::pair<std::string, std::string>>& Page::storage(const std::strin
     return session ? sessionStorage_[origin] : store_->localStorage(origin);
 }
 
+std::vector<std::pair<std::string, std::string>>& Page::databases(const std::string& origin)
+{
+    return store_->indexedDatabases(origin);
+}
+
 void Page::consoleMessage(ConsoleLevel level, std::string_view text)
 {
     if (view_.host) {

@@ -2507,7 +2507,7 @@ hidden(global, '__setUpWorker', (name) => {
         'print', 'open', 'localStorage', 'sessionStorage', 'customElements', 'history', 'visualViewport', 'getComputedStyle',
         'getSelection', 'matchMedia', 'requestAnimationFrame', 'cancelAnimationFrame', 'Image', 'Audio', 'Option', 'webkit',
         'scrollTo', 'scroll', 'scrollBy', 'innerWidth', 'innerHeight', 'outerWidth', 'outerHeight', 'scrollX', 'scrollY',
-        'pageXOffset', 'pageYOffset', 'screen', 'devicePixelRatio', 'focus', 'blur', 'stop'])
+        'pageXOffset', 'pageYOffset', 'screen', 'devicePixelRatio', 'focus', 'blur', 'stop', 'indexedDB'])
         Reflect.deleteProperty(global, n);
     // No elements by name: the named properties object goes from under Window.prototype.
     Object.setPrototypeOf(Window.prototype, Object.getPrototypeOf(Object.getPrototypeOf(Window.prototype)));
@@ -2897,12 +2897,864 @@ define('DOMMatrixReadOnly', DOMMatrixReadOnly);
 define('DOMMatrix', DOMMatrix);
 define('WebKitCSSMatrix', DOMMatrix);
 
+// ------------------------------------------------------------------------------------------------ IndexedDB ---
+// The databases of the origin live in the page; a committed change writes the database as text (__idbWrite) for the
+// next runs. The transactions of a database run one after the other; each request runs in a task of its own, and a
+// transaction commits when its task finds no request left (the handlers and their promises can add requests until then).
+class DOMStringList extends Array {
+    static get [Symbol.species]() { return Array; }
+    item(i) { return this[i] ?? null; }
+    contains(s) { return this.includes(String(s)); }
+    get [Symbol.toStringTag]() { return 'DOMStringList'; }
+}
+define('DOMStringList', DOMStringList);
+{
+    const natives = { read: global.__idbRead, write: global.__idbWrite, names: global.__idbNames };
+    const task = global.__task;
+    for (const n of ['__idbRead', '__idbWrite', '__idbNames', '__task'])
+        delete global[n];
+    const key = {};
+    const illegal = (k) => { if (k !== key) throw new TypeError('Illegal constructor'); };
+    const error = (name, message) => new DOMException(message, name);
+    const names = (list) => DOMStringList.from([...list].sort());
+
+    // Keys: numbers, dates, strings, binary and arrays of keys, in this order.
+    const toKey = (v, seen) => {
+        if (typeof v === 'number') return Number.isNaN(v) ? undefined : v;
+        if (typeof v === 'string') return v;
+        if (v instanceof Date) return Number.isNaN(v.getTime()) ? undefined : new Date(v.getTime());
+        if (v instanceof ArrayBuffer) return v.slice(0);
+        if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+        if (!Array.isArray(v)) return undefined;
+        seen ??= new Set();
+        if (seen.has(v)) return undefined;
+        seen.add(v);
+        const out = [];
+        for (let i = 0; i < v.length; ++i) {
+            const k = toKey(v[i], seen);
+            if (k === undefined) return undefined;
+            out.push(k);
+        }
+        seen.delete(v);
+        return out;
+    };
+    const needKey = (v) => {
+        const k = toKey(v);
+        if (k === undefined) throw error('DataError', 'The parameter is not a valid key.');
+        return k;
+    };
+    const rank = (k) => (typeof k === 'number' ? 0 : k instanceof Date ? 1 : typeof k === 'string' ? 2 : k instanceof ArrayBuffer ? 3 : 4);
+    const cmp = (a, b) => {
+        const ra = rank(a), rb = rank(b);
+        if (ra !== rb) return ra < rb ? -1 : 1;
+        if (ra === 1) { a = a.getTime(); b = b.getTime(); }
+        if (ra <= 2) return a < b ? -1 : a > b ? 1 : 0;
+        if (ra === 3) {
+            const x = new Uint8Array(a), y = new Uint8Array(b);
+            for (let i = 0; i < x.length && i < y.length; ++i)
+                if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+            return x.length < y.length ? -1 : x.length > y.length ? 1 : 0;
+        }
+        for (let i = 0; i < a.length && i < b.length; ++i) {
+            const c = cmp(a[i], b[i]);
+            if (c) return c;
+        }
+        return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
+    };
+    const outKey = (k) => (typeof k === 'object' ? structuredClone(k) : k);
+
+    // Key paths: a string of names with dots ('' is the value), or an array of such strings.
+    const validPath = (p) => typeof p === 'string' && (p === '' || p.split('.').every((s) => /^[\p{L}\p{Nl}$_][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$_\u200c\u200d]*$/u.test(s)));
+    const checkPath = (p) => {
+        if (p === null || p === undefined) return null;
+        if (Array.isArray(p) ? p.length && p.every((s) => validPath(String(s))) : validPath(String(p)))
+            return Array.isArray(p) ? p.map(String) : String(p);
+        throw error('SyntaxError', 'The keyPath argument contains an invalid key path.');
+    };
+    const evaluate = (value, path) => {
+        if (Array.isArray(path)) {
+            const out = [];
+            for (const p of path) {
+                const k = toKey(evaluate(value, p));
+                if (k === undefined) return undefined;
+                out.push(k);
+            }
+            return out;
+        }
+        if (path === '') return value;
+        let v = value;
+        for (const name of path.split('.')) {
+            if (typeof v === 'string' && name === 'length') v = v.length;
+            else if (v !== null && typeof v === 'object' && (Object.hasOwn(v, name) || (Array.isArray(v) && name === 'length') ||
+                     (v instanceof Blob && (name === 'size' || name === 'type')) || (v instanceof File && (name === 'name' || name === 'lastModified'))))
+                v = v[name];
+            else return undefined;
+        }
+        return v;
+    };
+    // The keys of an index for a value: none, one, or each key of an array (multiEntry).
+    const indexKeys = (index, value) => {
+        const v = evaluate(value, index.keyPath);
+        if (index.multiEntry && Array.isArray(v)) {
+            const out = [];
+            for (const x of v) {
+                const k = toKey(x);
+                if (k !== undefined && !out.some((o) => cmp(o, k) === 0)) out.push(k);
+            }
+            return out;
+        }
+        const k = toKey(v);
+        return k === undefined ? [] : [k];
+    };
+
+    class IDBKeyRange {
+        #lower; #upper; #lowerOpen; #upperOpen;
+        constructor(k, lower, upper, lowerOpen, upperOpen) {
+            illegal(k);
+            this.#lower = lower; this.#upper = upper; this.#lowerOpen = !!lowerOpen; this.#upperOpen = !!upperOpen;
+        }
+        get lower() { return outKey(this.#lower); }
+        get upper() { return outKey(this.#upper); }
+        get lowerOpen() { return this.#lowerOpen; }
+        get upperOpen() { return this.#upperOpen; }
+        includes(k) {
+            k = needKey(k);
+            if (this.#lower !== undefined) { const c = cmp(k, this.#lower); if (c < 0 || (c === 0 && this.#lowerOpen)) return false; }
+            if (this.#upper !== undefined) { const c = cmp(k, this.#upper); if (c > 0 || (c === 0 && this.#upperOpen)) return false; }
+            return true;
+        }
+        static only(v) { v = needKey(v); return new IDBKeyRange(key, v, v, false, false); }
+        static lowerBound(v, open) { return new IDBKeyRange(key, needKey(v), undefined, open, true); }
+        static upperBound(v, open) { return new IDBKeyRange(key, undefined, needKey(v), true, open); }
+        static bound(l, u, lo, uo) {
+            l = needKey(l); u = needKey(u);
+            const c = cmp(l, u);
+            if (c > 0 || (c === 0 && (lo || uo))) throw error('DataError', 'The lower key is greater than the upper key.');
+            return new IDBKeyRange(key, l, u, lo, uo);
+        }
+        get [Symbol.toStringTag]() { return 'IDBKeyRange'; }
+    }
+    define('IDBKeyRange', IDBKeyRange);
+    // A query: a range, a key (a range of one), or nothing (all).
+    const toRange = (q, required) => {
+        if (q instanceof IDBKeyRange) return q;
+        if (q === undefined || q === null) {
+            if (required) throw error('DataError', 'No key or key range specified.');
+            return null;
+        }
+        return IDBKeyRange.only(q);
+    };
+    const inRange = (range, k) => range === null || range.includes(k);
+    // The first place in a sorted list whose key is not below `k` (or above it, with `after`).
+    const place = (list, k, after) => {
+        let lo = 0, hi = list.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1, c = cmp(list[mid].k, k);
+            if (c < 0 || (after && c === 0)) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    };
+    // An index entry: (key, primary key) in order.
+    const entryPlace = (list, k, pk, after) => {
+        let lo = 0, hi = list.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            let c = cmp(list[mid].k, k);
+            if (c === 0) c = cmp(list[mid].pk, pk);
+            if (c < 0 || (after && c === 0)) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    };
+    const firstIn = (list, range) => (range && range.lower !== undefined ? place(list, range.lower, range.lowerOpen) : 0);
+    const endIn = (list, range) => (range && range.upper !== undefined ? place(list, range.upper, !range.upperOpen) : list.length);
+
+    // The data of the databases of this page: name → { version, stores: Map(name → store) }. A store has its records
+    // { k, v } in the order of their keys; an index has its entries { k, pk } in the order of (key, primary key).
+    const databases = new Map();
+    const newStore = (name, keyPath, autoIncrement) => ({ name, keyPath, autoIncrement, current: 1, records: [], indexes: new Map() });
+    const addEntries = (store, index) => {
+        for (const r of store.records)
+            for (const k of indexKeys(index, r.v)) index.entries.splice(entryPlace(index.entries, k, r.k), 0, { k, pk: r.k });
+    };
+    const base64 = (buffer) => {
+        const bytes = new Uint8Array(buffer);
+        let s = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        return btoa(s);
+    };
+    const unbase64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0)).buffer;
+    const load = (name) => {
+        if (databases.has(name)) return databases.get(name);
+        const text = natives.read(name);
+        if (text === null) return undefined;
+        const saved = JSON.parse(text);
+        const data = decodeMessage(saved.j, saved.b.map(unbase64));
+        const db = { version: data.version, stores: new Map() };
+        for (const s of data.stores) {
+            const store = newStore(s.name, s.keyPath, s.autoIncrement);
+            store.current = s.current;
+            store.records = s.records.map(([k, v]) => ({ k, v }));
+            for (const i of s.indexes) {
+                const index = { ...i, entries: [] };
+                addEntries(store, index);
+                store.indexes.set(index.name, index);
+            }
+            db.stores.set(s.name, store);
+        }
+        databases.set(name, db);
+        return db;
+    };
+    // A committed change writes its database a second later (the writes of many transactions go as one), or when the
+    // page goes.
+    const saving = new Set();
+    let saveTimer = 0;
+    const flush = () => {
+        clearTimeout(saveTimer);
+        saveTimer = 0;
+        for (const name of saving) write(name);
+        saving.clear();
+    };
+    const save = (name) => {
+        saving.add(name);
+        if (!saveTimer) saveTimer = setTimeout(flush, 1000);
+    };
+    addEventListener('pagehide', flush);
+    const write = (name) => {
+        const db = databases.get(name);
+        if (!db) return;
+        const stores = [...db.stores.values()].map((s) => ({
+            name: s.name, keyPath: s.keyPath, autoIncrement: s.autoIncrement, current: s.current,
+            indexes: [...s.indexes.values()].map(({ name, keyPath, unique, multiEntry }) => ({ name, keyPath, unique, multiEntry })),
+            records: s.records.map((r) => [r.k, r.v]),
+        }));
+        const [json, buffers] = encodeMessage({ version: db.version, stores });
+        natives.write(name, JSON.stringify({ j: json, b: buffers.map(base64) }));
+    };
+    // A copy of the stores of a transaction's scope (all of them for a version change) and their indexes, to go back
+    // to when it aborts.
+    const snapshot = (db, scope) => {
+        const stores = new Map();
+        for (const [n, s] of db.stores) {
+            if (scope && !scope.includes(n)) continue;
+            const indexes = new Map();
+            for (const [m, i] of s.indexes) indexes.set(m, { ...i, entries: i.entries.slice() });
+            stores.set(n, { ...s, records: s.records.slice(), indexes });
+        }
+        return { version: db.version, stores, all: !scope };
+    };
+
+    // Events: a handler property, then the listeners; error and abort go on to the transaction and the database.
+    const fire = (target, event) => {
+        const handler = target['on' + event.type];
+        if (typeof handler === 'function') {
+            try { handler.call(target, event); } catch (e) { setTimeout(() => { throw e; }, 0); }
+        }
+        target.dispatchEvent(event);
+    };
+    const fireUp = (targets, event) => {
+        const origin = targets[0];
+        for (const t of targets) {
+            if (event.cancelBubble) break;
+            if (t !== origin) Object.defineProperty(event, 'target', { value: origin, configurable: true });
+            fire(t, event);
+        }
+    };
+
+    class IDBVersionChangeEvent extends Event {
+        #old; #new;
+        constructor(type, init = {}) { super(type, init); this.#old = init.oldVersion ?? 0; this.#new = init.newVersion ?? null; }
+        get oldVersion() { return this.#old; }
+        get newVersion() { return this.#new; }
+    }
+    define('IDBVersionChangeEvent', IDBVersionChangeEvent);
+
+    class IDBRequest extends EventTarget {
+        constructor(k, source, transaction) {
+            illegal(k);
+            super();
+            this.onsuccess = this.onerror = null;
+            hidden(this, '__state', { source, transaction, done: false, result: undefined, error: null });
+        }
+        get result() {
+            if (!this.__state.done) throw error('InvalidStateError', 'The request has not finished.');
+            return this.__state.result;
+        }
+        get error() {
+            if (!this.__state.done) throw error('InvalidStateError', 'The request has not finished.');
+            return this.__state.error;
+        }
+        get source() { return this.__state.source; }
+        get transaction() { return this.__state.transaction; }
+        get readyState() { return this.__state.done ? 'done' : 'pending'; }
+        get [Symbol.toStringTag]() { return 'IDBRequest'; }
+    }
+    class IDBOpenDBRequest extends IDBRequest {
+        constructor(k) { super(k, null, null); this.onupgradeneeded = this.onblocked = null; }
+        get [Symbol.toStringTag]() { return 'IDBOpenDBRequest'; }
+    }
+    define('IDBRequest', IDBRequest);
+    define('IDBOpenDBRequest', IDBOpenDBRequest);
+    const succeed = (request, result) => {
+        Object.assign(request.__state, { done: true, result, error: null });
+        fire(request, new Event('success'));
+    };
+
+    // The transactions, opens and deletions of each database name, in the order they run: each starts when the one
+    // before it calls next().
+    const running = new Map();
+    const enqueue = (name, start) => {
+        const list = running.get(name) ?? [];
+        running.set(name, list);
+        list.push(start);
+        if (list.length === 1) task(start);
+    };
+    const next = (name) => {
+        const list = running.get(name);
+        list.shift();
+        if (list.length) task(list[0]);
+        else running.delete(name);
+    };
+    // One request of the transaction, or its end when none is left.
+    const step = (tx) => {
+        const t = tx.__t;
+        if (t.state === 'finished') return;
+        t.state = 'active';
+        const r = t.requests.shift();
+        if (!r) {
+            t.state = 'finished';
+            if (t.mode !== 'readonly') save(t.db.name);
+            fire(tx, new Event('complete'));
+            t.done?.(true);
+            next(t.db.name);
+            return;
+        }
+        let result;
+        try {
+            if (t.mode !== 'readonly' && !t.before) t.before = snapshot(t.data, t.scope);
+            result = r.run();
+        } catch (e) {
+            Object.assign(r.request.__state, { done: true, result: undefined, error: e });
+            const event = new Event('error', { bubbles: true, cancelable: true });
+            fireUp([r.request, tx, t.db], event);
+            if (!event.defaultPrevented && t.state !== 'finished') abort(tx, e);
+            else task(() => step(tx));
+            return;
+        }
+        if (r.cursor) {
+            Object.assign(r.request.__state, { done: true, result: result ? r.cursor : null, error: null });
+            fire(r.request, new Event('success'));
+        } else {
+            succeed(r.request, result);
+        }
+        task(() => step(tx));
+    };
+    const abort = (tx, reason) => {
+        const t = tx.__t;
+        t.state = 'finished';
+        t.error = reason ?? null;
+        if (t.before?.all) {
+            t.data.stores = t.before.stores;
+            t.data.version = t.before.version;
+        } else if (t.before) {
+            for (const [n, s] of t.before.stores) t.data.stores.set(n, s);
+        }
+        for (const r of t.requests.splice(0)) {
+            Object.assign(r.request.__state, { done: true, result: undefined, error: error('AbortError', 'The transaction was aborted.') });
+            fireUp([r.request, tx, t.db], new Event('error', { bubbles: true, cancelable: true }));
+        }
+        fireUp([tx, t.db], new Event('abort', { bubbles: true }));
+        t.done?.(false);
+        next(t.db.name);
+    };
+    // A request of a transaction: `run` gives its result or throws.
+    const request = (tx, source, run, cursor) => {
+        const t = tx.__t;
+        if (t.state === 'finished' || t.committing)
+            throw error('TransactionInactiveError', 'The transaction has finished.');
+        const r = new IDBRequest(key, source, tx);
+        t.requests.push({ request: r, run, cursor });
+        return r;
+    };
+    const writable = (tx) => {
+        if (tx.__t.mode === 'readonly') throw error('ReadOnlyError', 'The transaction is read-only.');
+    };
+
+    class IDBTransaction extends EventTarget {
+        constructor(k, db, data, scope, mode, durability) {
+            illegal(k);
+            super();
+            this.oncomplete = this.onerror = this.onabort = null;
+            hidden(this, '__t', { db, data, scope, mode, durability, state: 'active', requests: [], stores: new Map(), error: null });
+        }
+        get db() { return this.__t.db; }
+        get mode() { return this.__t.mode; }
+        get durability() { return this.__t.durability; }
+        get error() { return this.__t.error; }
+        get objectStoreNames() { return names(this.__t.mode === 'versionchange' ? this.__t.data.stores.keys() : this.__t.scope); }
+        objectStore(name) {
+            const t = this.__t;
+            if (t.state === 'finished') throw error('InvalidStateError', 'The transaction has finished.');
+            name = String(name);
+            const data = t.data.stores.get(name);
+            if (!data || (t.mode !== 'versionchange' && !t.scope.includes(name)))
+                throw error('NotFoundError', 'The object store was not found.');
+            if (!t.stores.has(name)) t.stores.set(name, new IDBObjectStore(key, this, name));
+            return t.stores.get(name);
+        }
+        abort() {
+            if (this.__t.state === 'finished') throw error('InvalidStateError', 'The transaction has finished.');
+            abort(this, null);
+        }
+        commit() {
+            if (this.__t.state === 'finished') throw error('InvalidStateError', 'The transaction has finished.');
+            this.__t.committing = true;
+        }
+        get [Symbol.toStringTag]() { return 'IDBTransaction'; }
+    }
+    define('IDBTransaction', IDBTransaction);
+
+    // The records of a store or the entries of an index, in a range and a direction: [list, first, end].
+    class IDBObjectStore {
+        constructor(k, tx, name) { illegal(k); hidden(this, '__s', { tx, name }); }
+        get __data() {
+            const data = this.__s.tx.__t.data.stores.get(this.__s.name);
+            if (!data) throw error('InvalidStateError', 'The object store was deleted.');
+            return data;
+        }
+        get name() { return this.__s.name; }
+        get keyPath() { const p = this.__data.keyPath; return Array.isArray(p) ? p.slice() : p; }
+        get autoIncrement() { return this.__data.autoIncrement; }
+        get indexNames() { return names(this.__data.indexes.keys()); }
+        get transaction() { return this.__s.tx; }
+        put(value, k) { return this.__write(value, k, false); }
+        add(value, k) { return this.__write(value, k, true); }
+        __write(value, k, noOverwrite) {
+            const tx = this.__s.tx;
+            writable(tx);
+            const store = this.__data;
+            if (store.keyPath !== null && k !== undefined) throw error('DataError', 'The object store uses in-line keys and the key parameter was provided.');
+            if (store.keyPath === null && !store.autoIncrement && k === undefined) throw error('DataError', 'The object store uses out-of-line keys and has no key generator and the key parameter was not provided.');
+            if (k !== undefined) k = needKey(k);
+            const clone = structuredClone(value);
+            if (store.keyPath !== null) {
+                k = toKey(evaluate(clone, store.keyPath));
+                if (k === undefined && (!store.autoIncrement || evaluate(clone, store.keyPath) !== undefined))
+                    throw error('DataError', 'Evaluating the object store\'s key path did not yield a value.');
+                if (k === undefined && (clone === null || typeof clone !== 'object'))
+                    throw error('DataError', 'The key cannot go into a value that is not an object.');
+            }
+            return request(tx, this, () => {
+                const s = this.__data;
+                if (k === undefined) {
+                    if (s.current > 2 ** 53) throw error('ConstraintError', 'The key generator has reached its maximum.');
+                    k = s.current++;
+                    if (s.keyPath !== null) {
+                        // The new key goes into the value at the key path.
+                        const parts = s.keyPath.split('.');
+                        let o = clone;
+                        for (const p of parts.slice(0, -1)) o = Object.hasOwn(o, p) ? o[p] : (o[p] = {});
+                        o[parts[parts.length - 1]] = k;
+                    }
+                } else if (s.autoIncrement && typeof k === 'number' && k >= s.current) {
+                    s.current = Math.floor(Math.min(k, 2 ** 53)) + 1;
+                }
+                const at = place(s.records, k);
+                const exists = at < s.records.length && cmp(s.records[at].k, k) === 0;
+                if (exists && noOverwrite) throw error('ConstraintError', 'A record with the key already exists.');
+                const keys = [];
+                for (const index of s.indexes.values()) {
+                    const ks = indexKeys(index, clone);
+                    if (index.unique)
+                        for (const ik of ks) {
+                            const i = place(index.entries, ik);
+                            if (i < index.entries.length && cmp(index.entries[i].k, ik) === 0 && cmp(index.entries[i].pk, k) !== 0)
+                                throw error('ConstraintError', `Unable to add a key to the index '${index.name}': at least one key does not satisfy the uniqueness requirements.`);
+                        }
+                    keys.push([index, ks]);
+                }
+                if (exists) removeEntries(s, s.records[at]);
+                s.records.splice(at, exists ? 1 : 0, { k, v: clone });
+                for (const [index, ks] of keys)
+                    for (const ik of ks) index.entries.splice(entryPlace(index.entries, ik, k), 0, { k: ik, pk: k });
+                return outKey(k);
+            });
+        }
+        get(q) { const range = toRange(q, true); return request(this.__s.tx, this, () => { const s = this.__data, i = firstIn(s.records, range); return i < endIn(s.records, range) ? structuredClone(s.records[i].v) : undefined; }); }
+        getKey(q) { const range = toRange(q, true); return request(this.__s.tx, this, () => { const s = this.__data, i = firstIn(s.records, range); return i < endIn(s.records, range) ? outKey(s.records[i].k) : undefined; }); }
+        getAll(q, count) { return this.__all(q, count, (r) => structuredClone(r.v)); }
+        getAllKeys(q, count) { return this.__all(q, count, (r) => outKey(r.k)); }
+        __all(q, count, map) {
+            const range = toRange(q, false);
+            count = count === undefined || count === 0 ? Infinity : count >>> 0;
+            return request(this.__s.tx, this, () => {
+                const s = this.__data, end = endIn(s.records, range), out = [];
+                for (let i = firstIn(s.records, range); i < end && out.length < count; ++i) out.push(map(s.records[i]));
+                return out;
+            });
+        }
+        count(q) { const range = toRange(q, false); return request(this.__s.tx, this, () => { const s = this.__data; return Math.max(0, endIn(s.records, range) - firstIn(s.records, range)); }); }
+        delete(q) {
+            writable(this.__s.tx);
+            const range = toRange(q, true);
+            return request(this.__s.tx, this, () => {
+                const s = this.__data, first = firstIn(s.records, range), end = endIn(s.records, range);
+                for (let i = first; i < end; ++i) removeEntries(s, s.records[i]);
+                if (end > first) s.records.splice(first, end - first);
+            });
+        }
+        clear() {
+            writable(this.__s.tx);
+            return request(this.__s.tx, this, () => {
+                const s = this.__data;
+                s.records = [];
+                for (const index of s.indexes.values()) index.entries = [];
+            });
+        }
+        openCursor(q, direction) { return openCursor(this, toRange(q, false), direction, true); }
+        openKeyCursor(q, direction) { return openCursor(this, toRange(q, false), direction, false); }
+        index(name) {
+            if (this.__s.tx.__t.state === 'finished') throw error('InvalidStateError', 'The transaction has finished.');
+            if (!this.__data.indexes.has(String(name))) throw error('NotFoundError', 'The index was not found.');
+            return new IDBIndex(key, this, String(name));
+        }
+        createIndex(name, keyPath, options = {}) {
+            const tx = this.__s.tx;
+            if (tx.__t.mode !== 'versionchange') throw error('InvalidStateError', 'Indexes are made in a versionchange transaction.');
+            name = String(name);
+            const s = this.__data;
+            if (s.indexes.has(name)) throw error('ConstraintError', `An index named '${name}' already exists.`);
+            keyPath = checkPath(keyPath);
+            if (keyPath === null) throw error('SyntaxError', 'The keyPath argument contains an invalid key path.');
+            if (Array.isArray(keyPath) && options.multiEntry) throw error('InvalidAccessError', 'A multiEntry index cannot have an array key path.');
+            if (!tx.__t.before) tx.__t.before = snapshot(tx.__t.data);
+            const index = { name, keyPath, unique: !!options.unique, multiEntry: !!options.multiEntry, entries: [] };
+            addEntries(s, index);
+            s.indexes.set(name, index);
+            if (index.unique && index.entries.some((e, i) => i && cmp(index.entries[i - 1].k, e.k) === 0))
+                task(() => { if (tx.__t.state !== 'finished') abort(tx, error('ConstraintError', 'The index cannot be unique: keys repeat.')); });
+            return new IDBIndex(key, this, name);
+        }
+        deleteIndex(name) {
+            const tx = this.__s.tx;
+            if (tx.__t.mode !== 'versionchange') throw error('InvalidStateError', 'Indexes are deleted in a versionchange transaction.');
+            if (!this.__data.indexes.has(String(name))) throw error('NotFoundError', 'The index was not found.');
+            if (!tx.__t.before) tx.__t.before = snapshot(tx.__t.data);
+            this.__data.indexes.delete(String(name));
+        }
+        get [Symbol.toStringTag]() { return 'IDBObjectStore'; }
+    }
+    define('IDBObjectStore', IDBObjectStore);
+    const removeEntries = (s, record) => {
+        for (const index of s.indexes.values())
+            for (const ik of indexKeys(index, record.v)) {
+                const i = entryPlace(index.entries, ik, record.k);
+                if (i < index.entries.length && cmp(index.entries[i].k, ik) === 0 && cmp(index.entries[i].pk, record.k) === 0)
+                    index.entries.splice(i, 1);
+            }
+    };
+
+    class IDBIndex {
+        constructor(k, store, name) { illegal(k); hidden(this, '__i', { store, name }); }
+        get __data() {
+            const data = this.__i.store.__data.indexes.get(this.__i.name);
+            if (!data) throw error('InvalidStateError', 'The index was deleted.');
+            return data;
+        }
+        get name() { return this.__i.name; }
+        get objectStore() { return this.__i.store; }
+        get keyPath() { const p = this.__data.keyPath; return Array.isArray(p) ? p.slice() : p; }
+        get unique() { return this.__data.unique; }
+        get multiEntry() { return this.__data.multiEntry; }
+        __value(pk) { const s = this.__i.store.__data; return structuredClone(s.records[place(s.records, pk)].v); }
+        get(q) { const range = toRange(q, true); return request(this.__i.store.__s.tx, this, () => { const e = this.__data.entries, i = firstIn(e, range); return i < endIn(e, range) ? this.__value(e[i].pk) : undefined; }); }
+        getKey(q) { const range = toRange(q, true); return request(this.__i.store.__s.tx, this, () => { const e = this.__data.entries, i = firstIn(e, range); return i < endIn(e, range) ? outKey(e[i].pk) : undefined; }); }
+        getAll(q, count) { return this.__all(q, count, (e) => this.__value(e.pk)); }
+        getAllKeys(q, count) { return this.__all(q, count, (e) => outKey(e.pk)); }
+        __all(q, count, map) {
+            const range = toRange(q, false);
+            count = count === undefined || count === 0 ? Infinity : count >>> 0;
+            return request(this.__i.store.__s.tx, this, () => {
+                const e = this.__data.entries, end = endIn(e, range), out = [];
+                for (let i = firstIn(e, range); i < end && out.length < count; ++i) out.push(map(e[i]));
+                return out;
+            });
+        }
+        count(q) { const range = toRange(q, false); return request(this.__i.store.__s.tx, this, () => { const e = this.__data.entries; return Math.max(0, endIn(e, range) - firstIn(e, range)); }); }
+        openCursor(q, direction) { return openCursor(this, toRange(q, false), direction, true); }
+        openKeyCursor(q, direction) { return openCursor(this, toRange(q, false), direction, false); }
+        get [Symbol.toStringTag]() { return 'IDBIndex'; }
+    }
+    define('IDBIndex', IDBIndex);
+
+    // A cursor goes from its position (key and primary key) to the next record in its range and direction.
+    class IDBCursor {
+        constructor(k, source, range, direction, request) {
+            illegal(k);
+            hidden(this, '__c', { source, range, direction, request, key: undefined, pk: undefined, value: undefined, got: false });
+        }
+        get source() { return this.__c.source; }
+        get direction() { return this.__c.direction; }
+        get key() { return outKey(this.__c.key); }
+        get primaryKey() { return outKey(this.__c.pk); }
+        get request() { return this.__c.request; }
+        __again(run) {
+            const c = this.__c;
+            if (!c.got) throw error('InvalidStateError', 'The cursor is being iterated or has iterated past its end.');
+            c.got = false;
+            const tx = c.request.transaction, t = tx.__t;
+            if (t.state === 'finished') throw error('TransactionInactiveError', 'The transaction has finished.');
+            c.request.__state.done = false;
+            t.requests.push({ request: c.request, run, cursor: this });
+        }
+        continue(k) {
+            if (k !== undefined) {
+                k = needKey(k);
+                const c = cmp(k, this.__c.key);
+                if (this.__c.direction.startsWith('next') ? c <= 0 : c >= 0) throw error('DataError', 'The key is not after the position of the cursor.');
+            }
+            this.__again(() => move(this, k, undefined));
+        }
+        continuePrimaryKey(k, pk) {
+            k = needKey(k); pk = needKey(pk);
+            this.__again(() => move(this, k, pk));
+        }
+        advance(n) {
+            n = Number(n);
+            if (!(n >= 1)) throw new TypeError('The count must be at least 1.');
+            this.__again(() => { for (let i = 0; i < n; ++i) if (!move(this)) return false; return true; });
+        }
+        update(value) {
+            const c = this.__c, store = c.source instanceof IDBIndex ? c.source.objectStore : c.source;
+            if (!c.got) throw error('InvalidStateError', 'The cursor is being iterated or has iterated past its end.');
+            if (store.keyPath !== null) {
+                const k = toKey(evaluate(structuredClone(value), store.__data.keyPath));
+                if (k === undefined || cmp(k, c.pk) !== 0) throw error('DataError', 'The key of the value does not match the position of the cursor.');
+                return store.put(value);
+            }
+            return store.put(value, c.pk);
+        }
+        delete() {
+            const c = this.__c, store = c.source instanceof IDBIndex ? c.source.objectStore : c.source;
+            if (!c.got) throw error('InvalidStateError', 'The cursor is being iterated or has iterated past its end.');
+            return store.delete(c.pk);
+        }
+        get [Symbol.toStringTag]() { return 'IDBCursor'; }
+    }
+    class IDBCursorWithValue extends IDBCursor {
+        get value() { return this.__c.value; }
+        get [Symbol.toStringTag]() { return 'IDBCursorWithValue'; }
+    }
+    define('IDBCursor', IDBCursor);
+    define('IDBCursorWithValue', IDBCursorWithValue);
+    // To the next position after the cursor's (at or after `k` and `pk` when given); false at the end.
+    const move = (cursor, k, pk) => {
+        const c = cursor.__c, isIndex = c.source instanceof IDBIndex;
+        const list = isIndex ? c.source.__data.entries : c.source.__data.records;
+        const forward = c.direction.startsWith('next'), unique = c.direction.endsWith('unique');
+        const first = firstIn(list, c.range), end = endIn(list, c.range);
+        const pkOf = (e) => (isIndex ? e.pk : e.k);
+        let i;
+        if (forward) {
+            i = first;
+            if (c.key !== undefined)
+                i = Math.max(i, isIndex && !unique ? entryPlace(list, c.key, c.pk, true) : place(list, c.key, true));
+            if (k !== undefined) i = Math.max(i, pk !== undefined && isIndex ? entryPlace(list, k, pk, false) : place(list, k, false));
+            if (i >= end) i = -1;
+        } else {
+            i = end - 1;
+            if (c.key !== undefined)
+                i = Math.min(i, (isIndex && !unique ? entryPlace(list, c.key, c.pk, false) : place(list, c.key, false)) - 1);
+            if (k !== undefined) i = Math.min(i, (pk !== undefined && isIndex ? entryPlace(list, k, pk, true) : place(list, k, true)) - 1);
+            // prevunique: the first entry of its key.
+            if (unique && i >= first) i = Math.max(first, place(list, list[i].k, false));
+            if (i < first) i = -1;
+        }
+        if (i < 0) {
+            Object.assign(c, { key: undefined, pk: undefined, value: undefined, got: false });
+            return false;
+        }
+        const e = list[i];
+        c.key = e.k;
+        c.pk = pkOf(e);
+        if (cursor instanceof IDBCursorWithValue) {
+            const records = isIndex ? c.source.objectStore.__data.records : list;
+            c.value = structuredClone(isIndex ? records[place(records, c.pk)].v : e.v);
+        }
+        c.got = true;
+        return true;
+    };
+    const openCursor = (source, range, direction = 'next', withValue) => {
+        if (!['next', 'nextunique', 'prev', 'prevunique'].includes(direction))
+            throw new TypeError(`The provided value '${direction}' is not a valid enum value of type IDBCursorDirection.`);
+        const tx = source instanceof IDBIndex ? source.objectStore.transaction : source.transaction;
+        let cursor;
+        const r = request(tx, source, () => move(cursor), true);
+        cursor = new (withValue ? IDBCursorWithValue : IDBCursor)(key, source, range, direction, r);
+        tx.__t.requests[tx.__t.requests.length - 1].cursor = cursor;
+        return r;
+    };
+
+    class IDBDatabase extends EventTarget {
+        constructor(k, name, data) {
+            illegal(k);
+            super();
+            this.onabort = this.onclose = this.onerror = this.onversionchange = null;
+            hidden(this, '__db', { name, data, closed: false, upgrade: null });
+        }
+        get name() { return this.__db.name; }
+        get version() { return this.__db.data.version; }
+        get objectStoreNames() { return names(this.__db.data.stores.keys()); }
+        transaction(storeNames, mode = 'readonly', options = {}) {
+            const d = this.__db;
+            if (d.closed) throw error('InvalidStateError', 'The database connection is closing.');
+            if (d.upgrade && d.upgrade.__t.state !== 'finished') throw error('InvalidStateError', 'A version change transaction is running.');
+            if (!['readonly', 'readwrite'].includes(mode))
+                throw new TypeError(`The provided value '${mode}' is not a valid enum value of type IDBTransactionMode.`);
+            const scope = [...new Set(typeof storeNames === 'string' ? [storeNames] : [...storeNames].map(String))];
+            if (!scope.length) throw error('InvalidAccessError', 'The storeNames parameter was empty.');
+            for (const n of scope)
+                if (!d.data.stores.has(n)) throw error('NotFoundError', 'One of the specified object stores was not found.');
+            const tx = new IDBTransaction(key, this, d.data, scope, mode, options?.durability ?? 'default');
+            enqueue(d.name, () => step(tx));
+            return tx;
+        }
+        createObjectStore(name, options = {}) {
+            const up = this.__db.upgrade;
+            if (!up || up.__t.state === 'finished') throw error('InvalidStateError', 'Object stores are made in a versionchange transaction.');
+            name = String(name);
+            const data = this.__db.data;
+            if (data.stores.has(name)) throw error('ConstraintError', `An object store named '${name}' already exists.`);
+            const keyPath = checkPath(options?.keyPath);
+            const autoIncrement = !!options?.autoIncrement;
+            if (autoIncrement && (keyPath === '' || Array.isArray(keyPath)))
+                throw error('InvalidAccessError', 'An auto-increment store cannot have an empty or array key path.');
+            if (!up.__t.before) up.__t.before = snapshot(data);
+            data.stores.set(name, newStore(name, keyPath, autoIncrement));
+            return up.objectStore(name);
+        }
+        deleteObjectStore(name) {
+            const up = this.__db.upgrade;
+            if (!up || up.__t.state === 'finished') throw error('InvalidStateError', 'Object stores are deleted in a versionchange transaction.');
+            if (!this.__db.data.stores.has(String(name))) throw error('NotFoundError', 'The object store was not found.');
+            if (!up.__t.before) up.__t.before = snapshot(this.__db.data);
+            this.__db.data.stores.delete(String(name));
+            up.__t.stores.delete(String(name));
+        }
+        close() {
+            this.__db.closed = true;
+            connections.delete(this);
+        }
+        get [Symbol.toStringTag]() { return 'IDBDatabase'; }
+    }
+    define('IDBDatabase', IDBDatabase);
+    const connections = new Set();
+    // Open connections hear of a new version (or of the deletion): they should close.
+    const tellOthers = (name, oldVersion, newVersion) => {
+        for (const db of [...connections])
+            if (db.__db.name === name && !db.__db.closed)
+                fire(db, new IDBVersionChangeEvent('versionchange', { oldVersion, newVersion }));
+    };
+
+    const checkOrigin = () => {
+        if (!natives.read) throw error('SecurityError', 'IndexedDB is not open to this document.');
+    };
+    class IDBFactory {
+        constructor(k) { illegal(k); }
+        open(name, version) {
+            checkOrigin();
+            if (arguments.length < 1) throw new TypeError("Failed to execute 'open' on 'IDBFactory': 1 argument required, but only 0 present.");
+            name = String(name);
+            if (version !== undefined) {
+                version = Number(version);
+                if (!Number.isInteger(version) || version < 1 || version > 2 ** 53 - 1) throw new TypeError('The version must be a positive integer.');
+            }
+            const r = new IDBOpenDBRequest(key);
+            // The open waits for the transactions of the database before it; a version change runs in its place.
+            enqueue(name, () => {
+                let data = load(name);
+                const fresh = !data;
+                if (fresh) data = { version: 0, stores: new Map() };
+                const newVersion = version ?? (fresh ? 1 : data.version);
+                if (newVersion < data.version) {
+                    Object.assign(r.__state, { done: true, error: error('VersionError', `The requested version (${newVersion}) is less than the existing version (${data.version}).`) });
+                    fire(r, new Event('error', { bubbles: true, cancelable: true }));
+                    return next(name);
+                }
+                if (fresh) databases.set(name, data);
+                const db = new IDBDatabase(key, name, data);
+                connections.add(db);
+                if (newVersion === data.version) {
+                    succeed(r, db);
+                    return next(name);
+                }
+                const oldVersion = data.version;
+                tellOthers(name, oldVersion, newVersion);
+                const tx = new IDBTransaction(key, db, data, [], 'versionchange', 'default');
+                tx.__t.before = snapshot(data);
+                data.version = newVersion;
+                db.__db.upgrade = tx;
+                r.__state.transaction = tx;
+                tx.__t.done = (committed) => {
+                    r.__state.transaction = null;
+                    if (committed) {
+                        save(name);
+                        succeed(r, db);
+                    } else {
+                        if (fresh) databases.delete(name);
+                        db.__db.closed = true;
+                        connections.delete(db);
+                        Object.assign(r.__state, { done: true, result: undefined, error: error('AbortError', 'The version change transaction was aborted.') });
+                        fire(r, new Event('error', { bubbles: true, cancelable: true }));
+                    }
+                };
+                Object.assign(r.__state, { done: true, result: db, error: null });
+                fire(r, new IDBVersionChangeEvent('upgradeneeded', { oldVersion, newVersion }));
+                task(() => step(tx));
+            });
+            return r;
+        }
+        deleteDatabase(name) {
+            checkOrigin();
+            name = String(name);
+            const r = new IDBOpenDBRequest(key);
+            enqueue(name, () => {
+                const data = load(name);
+                const oldVersion = data ? data.version : 0;
+                tellOthers(name, oldVersion, null);
+                for (const db of [...connections]) if (db.__db.name === name) { db.__db.closed = true; connections.delete(db); }
+                databases.delete(name);
+                saving.delete(name);
+                natives.write(name, null);
+                Object.assign(r.__state, { done: true, result: undefined, error: null });
+                fire(r, new IDBVersionChangeEvent('success', { oldVersion, newVersion: null }));
+                next(name);
+            });
+            return r;
+        }
+        databases() {
+            checkOrigin();
+            const out = new Map();
+            for (const name of natives.names()) out.set(name, JSON.parse(natives.read(name)));
+            return Promise.resolve([...new Set([...out.keys(), ...databases.keys()])].map((name) => {
+                const data = databases.get(name);
+                return { name, version: data ? data.version : decodeMessage(out.get(name).j, out.get(name).b.map(unbase64)).version };
+            }).filter((d) => d.version > 0));
+        }
+        cmp(a, b) { return cmp(needKey(a), needKey(b)); }
+        get [Symbol.toStringTag]() { return 'IDBFactory'; }
+    }
+    define('IDBFactory', IDBFactory);
+    define('indexedDB', new IDBFactory(key));
+}
+
 // --------------------------------------------------------------------------------------------- DOM lists ---
 // The lists of the DOM are arrays inside (their indexes are fast), but no arrays to scripts, as in the browsers:
 // Array.isArray says false (scripts tell a list from an array so).
 {
     const isArray = Array.isArray, protoOf = Object.getPrototypeOf;
-    const lists = new Set([NodeList, HTMLCollection, CSSRuleList, StyleSheetList, FileList, PluginArray, MimeTypeArray].map((C) => C.prototype));
+    const lists = new Set([NodeList, HTMLCollection, CSSRuleList, StyleSheetList, FileList, PluginArray, MimeTypeArray, DOMStringList].map((C) => C.prototype));
     Array.isArray = { isArray(value) { return isArray(value) && !lists.has(protoOf(value)); } }.isArray;
 }
 

@@ -132,6 +132,7 @@ public:
     {
         return stores[origin + (session ? "#s" : "#l")];
     }
+    std::vector<std::pair<std::string, std::string>>& databases(const std::string& origin) override { return stores[origin + "#d"]; }
     void consoleMessage(ConsoleLevel level, std::string_view text) override
     {
         // The first line: an error's stack follows it.
@@ -453,6 +454,54 @@ int main()
         CHECK_EQ(h.run("document.addEventListener('y', () => { throw new Error('boom') }); document.addEventListener('y', () => console.log('after'));"
                        "document.dispatchEvent(new Event('y'))"),
                  "E:Uncaught Error: boom|after");
+    }
+    {
+        // IndexedDB: an upgrade makes stores and indexes; requests of a transaction go on through promises; errors,
+        // cursors, ranges and aborts; the text of the database goes to the host for the next runs.
+        Host h("<body>");
+        h.run("const p = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });"
+              "const out = []; (async () => {"
+              " const open = indexedDB.open('db1', 2);"
+              " open.onupgradeneeded = (e) => { out.push('up' + e.oldVersion + '>' + e.newVersion);"
+              "  const s = open.result.createObjectStore('people', { keyPath: 'id', autoIncrement: true });"
+              "  s.createIndex('name', 'name'); s.createIndex('tags', 'tags', { multiEntry: true }); open.result.createObjectStore('kv'); };"
+              " const db = await p(open);"
+              " out.push(db.version, [...db.objectStoreNames].join('+'), Array.isArray(db.objectStoreNames), db.objectStoreNames.contains('kv'));"
+              " let tx = db.transaction(['people', 'kv'], 'readwrite'); const people = tx.objectStore('people');"
+              " out.push(await p(people.add({ name: 'b', tags: ['x', 'y'] })), await p(people.add({ name: 'a', tags: ['y'] })),"
+              "  await p(people.put({ id: 10, name: 'c' })));"
+              " await p(tx.objectStore('kv').put(new Uint8Array([1, 2]), [1, 'k'])); out.push(await p(people.add({ name: 'd' })));"
+              " const dup = people.add({ id: 1, name: 'z' }); dup.onerror = (e) => { out.push(dup.error.name); e.preventDefault(); };"
+              " await new Promise((res) => { tx.oncomplete = res; });"
+              " tx = db.transaction('people'); const s = tx.objectStore('people');"
+              " out.push((await p(s.get(2))).name, await p(s.count()), (await p(s.getAll(IDBKeyRange.bound(2, 10)))).map((r) => r.name).join(''),"
+              "  (await p(s.index('name').get('c'))).id, await p(s.index('tags').count('y')), (await p(s.index('tags').getAllKeys('y'))).join(''));"
+              " const seen = []; await new Promise((res) => { const c = s.index('name').openCursor(null, 'prev');"
+              "  c.onsuccess = () => { const cur = c.result; if (!cur) return res(); seen.push(cur.key + cur.value.id); cur.continue(); }; });"
+              " out.push(seen.join(' '));"
+              " tx = db.transaction('people', 'readwrite'); tx.objectStore('people').delete(IDBKeyRange.lowerBound(2));"
+              " tx.objectStore('people').get(1).onsuccess = () => tx.abort(); await new Promise((res) => { tx.onabort = res; });"
+              " out.push(tx.error, await p(db.transaction('people').objectStore('people').count()));"
+              " const low = indexedDB.open('db1', 1); await new Promise((res) => { low.onerror = () => { out.push(low.error.name); res(); }; });"
+              " out.push(indexedDB.cmp(1, 'a'), indexedDB.cmp([1], 'a'), indexedDB.cmp(new Date(0), 5), indexedDB.cmp('b', 'a'));"
+              " console.log(out.join()); })().catch((e) => console.log('E ' + e));");
+        h.spin(300);
+        CHECK_EQ(h.joined(), "up0>2,2,kv+people,false,true,1,2,10,11,ConstraintError,a,4,ac,10,2,12,d11 c10 b1 a2,,4,VersionError,-1,1,1,1");
+        // The text goes a second after the change, or when the page goes.
+        CHECK(h.stores["http://example.test#d"].empty());
+        h.run("dispatchEvent(new Event('pagehide'))");
+        CHECK(h.stores["http://example.test#d"].size() == 1);
+        Host h2("<body>");
+        h2.stores = h.stores;
+        h2.run("const p = (r) => new Promise((res) => { r.onsuccess = () => res(r.result); }); (async () => {"
+               " const db = await p(indexedDB.open('db1')); const tx = db.transaction(['people', 'kv']);"
+               " const list = await indexedDB.databases();"
+               " console.log([db.version, await p(tx.objectStore('people').count()), [...await p(tx.objectStore('kv').get([1, 'k']))].join('-'),"
+               "  list.map((d) => d.name + d.version).join()].join()); db.close();"
+               " await p(indexedDB.deleteDatabase('db1')); console.log((await indexedDB.databases()).length); })();");
+        h2.spin(300);
+        CHECK_EQ(h2.joined(), "2,4,1-2,db12|0");
+        CHECK(h2.stores["http://example.test#d"].empty());
     }
     {
         // Timers, microtasks and promises.

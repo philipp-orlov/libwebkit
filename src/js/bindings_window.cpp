@@ -364,6 +364,18 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         timers.emplace(id, std::move(t));
         return Value::undefined();
     }, 1);
+    method(g, "__task", [this](CallInfo& c) {
+        // The function in a task soon: no clamp of nested timers (IndexedDB runs each request in a task).
+        Timer t;
+        t.callback = c.arg(0);
+        const int id = ++nextTimer;
+        t.platformId = host.platform().runLoop().addTimer(0, [this, aliveFlag = alive, id] {
+            if (*aliveFlag)
+                timerFired(id);
+        });
+        timers.emplace(id, std::move(t));
+        return Value::undefined();
+    }, 1);
     method(g, "matchMedia", [this](CallInfo& c) {
         Value make = global.get("__makeMediaQueryList");
         if (!make.isFunction())
@@ -771,6 +783,38 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         };
         g.defineProperty("__localStorage", make(false), script::PropertyFlags::Hidden);
         g.defineProperty("__sessionStorage", make(true), script::PropertyFlags::Hidden);
+    }
+
+    // The text of IndexedDB databases (the prelude keeps them): __idbRead(name) → text or null, __idbWrite(name, text)
+    // (null removes it), __idbNames() → names. None for an opaque origin.
+    if (const std::string origin = host.document().url.origin(); origin != "null") {
+        method(g, "__idbRead", [this, origin](CallInfo& c) {
+            const std::string name = c.arg(0).toString();
+            for (const auto& kv : host.databases(origin))
+                if (kv.first == name)
+                    return str(kv.second);
+            return Value::null();
+        }, 1);
+        method(g, "__idbWrite", [this, origin](CallInfo& c) {
+            Pairs& items = host.databases(origin);
+            const std::string name = c.arg(0).toString();
+            auto it = std::find_if(items.begin(), items.end(), [&](const auto& kv) { return kv.first == name; });
+            if (c.arg(1).isNullish()) {
+                if (it != items.end())
+                    items.erase(it);
+            } else if (it != items.end()) {
+                it->second = c.arg(1).toString();
+            } else {
+                items.emplace_back(name, c.arg(1).toString());
+            }
+            return Value::undefined();
+        }, 2);
+        method(g, "__idbNames", [this, origin](CallInfo&) {
+            Value a = ctx.array();
+            for (const auto& kv : host.databases(origin))
+                a.push(str(kv.first));
+            return a;
+        });
     }
 
     // URL

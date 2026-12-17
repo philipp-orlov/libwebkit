@@ -112,6 +112,7 @@ public:
     void historyPush(const Url& url, const std::string& state, bool replace) override;
     std::string historyState() override;
     std::vector<std::pair<std::string, std::string>>& storage(const std::string& origin, bool session) override;
+    std::vector<std::pair<std::string, std::string>>& databases(const std::string& origin) override;
     void consoleMessage(ConsoleLevel level, std::string_view text) override;
     void alert(const std::string& message) override;
     bool confirm(const std::string& message) override;

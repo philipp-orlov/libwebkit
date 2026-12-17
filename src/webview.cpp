@@ -149,11 +149,13 @@ void WebsiteDataStore::load()
         c.httpOnly = f[7] == "1";
         jar_->insert(std::move(c));
     }
-    std::ifstream storage(fs::path(directory_) / "localstorage.tsv");
-    for (std::string line; std::getline(storage, line);) {
-        std::vector<std::string> f = splitFields(line);
-        if (f.size() >= 3)
-            local_[f[0]].emplace_back(f[1], f[2]);
+    for (auto [file, areas] : {std::pair{"localstorage.tsv", &local_}, std::pair{"indexeddb.tsv", &databases_}}) {
+        std::ifstream storage(fs::path(directory_) / file);
+        for (std::string line; std::getline(storage, line);) {
+            std::vector<std::string> f = splitFields(line);
+            if (f.size() >= 3)
+                (*areas)[f[0]].emplace_back(f[1], f[2]);
+        }
     }
 }
 
@@ -177,16 +179,19 @@ void WebsiteDataStore::save()
                 << '\t' << (c.httpOnly ? 1 : 0) << '\n';
         }
     }
-    std::ofstream out(fs::path(directory_) / "localstorage.tsv", std::ios::trunc);
-    for (const auto& area : local_)
-        for (const auto& kv : area.second)
-            out << escapeField(area.first) << '\t' << escapeField(kv.first) << '\t' << escapeField(kv.second) << '\n';
+    for (auto [file, areas] : {std::pair{"localstorage.tsv", &local_}, std::pair{"indexeddb.tsv", &databases_}}) {
+        std::ofstream out(fs::path(directory_) / file, std::ios::trunc);
+        for (const auto& area : *areas)
+            for (const auto& kv : area.second)
+                out << escapeField(area.first) << '\t' << escapeField(kv.first) << '\t' << escapeField(kv.second) << '\n';
+    }
 }
 
 void WebsiteDataStore::removeAllData(std::function<void()> completion)
 {
     jar_->clear();
     local_.clear();
+    databases_.clear();
     save();
     if (completion)
         completion();

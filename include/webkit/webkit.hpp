@@ -284,6 +284,8 @@ public:
     CookieJar& cookieJar() { return *jar_; }
     using StorageArea = std::vector<std::pair<std::string, std::string>>;
     StorageArea& localStorage(const std::string& origin) { return local_[origin]; }
+    /// The IndexedDB databases of an origin: the name and the text of each.
+    StorageArea& indexedDatabases(const std::string& origin) { return databases_[origin]; }
 
 private:
     void load();
@@ -291,6 +293,7 @@ private:
     std::unique_ptr<CookieJar> jar_;
     HTTPCookieStore cookieStore_;
     std::map<std::string, StorageArea> local_;
+    std::map<std::string, StorageArea> databases_;
 };
 
 // ------------------------------------------------------------------------------------------- configuration ---
