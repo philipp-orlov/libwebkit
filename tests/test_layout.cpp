@@ -301,5 +301,18 @@ int main()
                 order += std::to_string(item.color.b);
         CHECK_EQ(order, "53412");
     }
+    {
+        // A static flex item with a z-index goes over a positioned box with a lower z-index that comes later.
+        Page p("<style>body{margin:0} i{display:block;width:10px;height:10px}</style><div style='display:flex'>"
+               "<i style='z-index:3;background:rgb(0,0,1)'></i></div>"
+               "<i style='position:absolute;top:0;z-index:1;background:rgb(0,0,2)'></i>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string order;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Rect && item.color.r == 0 && item.color.g == 0 && item.color.b > 0)
+                order += std::to_string(item.color.b);
+        CHECK_EQ(order, "21");
+    }
     return check::finish("layout");
 }

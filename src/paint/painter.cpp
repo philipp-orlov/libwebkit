@@ -98,7 +98,13 @@ private:
     {
         const ComputedStyle& s = *b->style;
         return b->isOutOfFlow() || s.position == Position::Relative || s.position == Position::Sticky ||
-               s.opacity < 1 || s.transform || s.hasFilterOrClip;
+               s.opacity < 1 || s.transform || s.hasFilterOrClip || (!s.zIndexAuto && flexOrGridItem(b));
+    }
+
+    // (A flex or grid item with a z-index makes a stacking context also when it is static.)
+    static bool flexOrGridItem(const LayoutBox* b)
+    {
+        return b->parent && (b->parent->kind == BoxKind::Flex || b->parent->kind == BoxKind::Grid);
     }
 
     static int zOf(const LayoutBox* b) { return b->style->zIndexAuto ? 0 : b->style->zIndex; }
