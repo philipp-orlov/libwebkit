@@ -132,26 +132,133 @@ Object.defineProperty(global.SVGElement.prototype, 'className', {
 });
 
 // ------------------------------------------------------------------------------------------- Attr nodes ---
-// An attribute node is a copy of the attribute (the attributes property and createAttribute make them): these methods
-// read and write the attribute through it.
-hidden(Element.prototype, 'getAttributeNode', function getAttributeNode(name) {
-    return this.hasAttribute(name) ? this.attributes.getNamedItem(String(name).toLowerCase()) ?? this.attributes.getNamedItem(name) : null;
-});
-for (const name of ['setAttributeNode', 'setAttributeNodeNS']) {
-    hidden(Element.prototype, name, function setAttributeNode(attr) {
-        if (attr === null || typeof attr !== 'object' || typeof attr.name !== 'string')
-            throw new TypeError(`Failed to execute '${name}' on 'Element': parameter 1 is not of type 'Attr'.`);
-        const old = this.getAttributeNode(attr.name);
-        this.setAttribute(attr.name, attr.value ?? '');
-        return old;
+// An attribute node stands for an attribute of its element while the element has it (one node per attribute), and
+// keeps its last value when it leaves. element.attributes is a live map of them.
+{
+    const key = {};
+    const nodes = new WeakMap();  // element -> Map(name -> Attr)
+    const maps = new WeakMap();   // element -> its NamedNodeMap
+    const owners = new WeakMap(); // NamedNodeMap -> element
+    class Attr {
+        #name; #owner; #value;
+        constructor(k, name, owner, value) {
+            if (k !== key) throw new TypeError('Illegal constructor');
+            this.#name = name; this.#owner = owner; this.#value = value;
+        }
+        get name() { return this.#name; }
+        get nodeName() { return this.#name; }
+        get localName() { const i = this.#name.indexOf(':'); return i < 0 ? this.#name : this.#name.slice(i + 1); }
+        get prefix() { const i = this.#name.indexOf(':'); return i < 0 ? null : this.#name.slice(0, i); }
+        get namespaceURI() { return null; }
+        get nodeType() { return 2; }
+        get specified() { return true; }
+        get ownerElement() { return this.#owner; }
+        get ownerDocument() { return this.#owner ? this.#owner.ownerDocument : document; }
+        get value() { return this.#owner ? this.#owner.getAttribute(this.#name) ?? this.#value : this.#value; }
+        set value(v) { this.#value = String(v); if (this.#owner) this.#owner.setAttribute(this.#name, this.#value); }
+        get nodeValue() { return this.value; }
+        set nodeValue(v) { this.value = v; }
+        get textContent() { return this.value; }
+        set textContent(v) { this.value = v; }
+        get [Symbol.toStringTag]() { return 'Attr'; }
+        // The node goes to an element, or leaves it (null: it keeps the value it had).
+        static own(attr, owner) { if (!owner) attr.#value = attr.value; attr.#owner = owner; }
+        static owner(attr) { return attr.#owner; }
+    }
+    const own = Attr.own, ownerOf = Attr.owner;
+    delete Attr.own;
+    delete Attr.owner;
+    define('Attr', Attr);
+    // The node of the element's attribute `name` (as the element has it); null when it has none.
+    const attrFor = (element, name) => {
+        const names = element.getAttributeNames();
+        const wanted = element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? String(name).toLowerCase() : String(name);
+        const actual = names.find((n) => n === wanted) ?? names.find((n) => n.toLowerCase() === wanted.toLowerCase());
+        if (actual === undefined) return null;
+        let m = nodes.get(element);
+        if (!m) nodes.set(element, (m = new Map()));
+        let a = m.get(actual);
+        if (!a || ownerOf(a) !== element) m.set(actual, (a = new Attr(key, actual, element, '')));
+        return a;
+    };
+    class NamedNodeMap {
+        constructor(k) { if (k !== key) throw new TypeError('Illegal constructor'); }
+        get length() { return owners.get(this).getAttributeNames().length; }
+        item(i) {
+            const e = owners.get(this), name = e.getAttributeNames()[i >>> 0];
+            return name === undefined ? null : attrFor(e, name);
+        }
+        getNamedItem(name) { return attrFor(owners.get(this), name); }
+        getNamedItemNS(ns, name) { return attrFor(owners.get(this), name); }
+        setNamedItem(attr) { return owners.get(this).setAttributeNode(attr); }
+        setNamedItemNS(attr) { return owners.get(this).setAttributeNode(attr); }
+        removeNamedItem(name) {
+            const a = attrFor(owners.get(this), name);
+            if (!a) throw new DOMException(`Failed to execute 'removeNamedItem' on 'NamedNodeMap': No item with name '${name}' was found.`, 'NotFoundError');
+            return owners.get(this).removeAttributeNode(a);
+        }
+        removeNamedItemNS(ns, name) { return this.removeNamedItem(name); }
+        *[Symbol.iterator]() { for (let i = 0; i < this.length; ++i) yield this.item(i); }
+        get [Symbol.toStringTag]() { return 'NamedNodeMap'; }
+    }
+    define('NamedNodeMap', NamedNodeMap);
+    const index = (p) => typeof p === 'string' && /^(0|[1-9][0-9]*)$/.test(p);
+    Object.defineProperty(Element.prototype, 'attributes', {
+        get() {
+            let map = maps.get(this);
+            if (!map) {
+                const element = this;
+                map = new Proxy(new NamedNodeMap(key), {
+                    get(t, p) {
+                        if (index(p)) return map.item(+p) ?? undefined;
+                        if (typeof p === 'string' && !(p in t)) return attrFor(element, p) ?? undefined;
+                        return Reflect.get(t, p, map);
+                    },
+                    has(t, p) { return index(p) ? +p < map.length : p in t || (typeof p === 'string' && attrFor(element, p) !== null); },
+                    ownKeys() { return [...element.getAttributeNames().keys()].map(String); },
+                    getOwnPropertyDescriptor(t, p) {
+                        if (!index(p) || +p >= map.length) return undefined;
+                        return { value: map.item(+p), writable: false, enumerable: true, configurable: true };
+                    },
+                });
+                owners.set(map, this);
+                maps.set(this, map);
+            }
+            return map;
+        },
+        configurable: true,
+        enumerable: true,
+    });
+    hidden(Element.prototype, 'getAttributeNode', function getAttributeNode(name) { return attrFor(this, name); });
+    hidden(Element.prototype, 'getAttributeNodeNS', function getAttributeNodeNS(ns, name) { return attrFor(this, name); });
+    for (const name of ['setAttributeNode', 'setAttributeNodeNS']) {
+        hidden(Element.prototype, name, function setAttributeNode(attr) {
+            if (!(attr instanceof Attr))
+                throw new TypeError(`Failed to execute '${name}' on 'Element': parameter 1 is not of type 'Attr'.`);
+            const owner = ownerOf(attr);
+            if (owner === this) return attr;
+            if (owner) throw new DOMException(`Failed to execute '${name}' on 'Element': The node provided is an attribute node that is already an attribute of another Element; attribute nodes must be explicitly cloned.`, 'InUseAttributeError');
+            const old = attrFor(this, attr.name);
+            if (old) own(old, null);
+            this.setAttribute(attr.name, attr.value);
+            // The node given becomes the attribute's node.
+            const actual = attrFor(this, attr.name).name;
+            nodes.get(this).set(actual, attr);
+            own(attr, this);
+            return old;
+        });
+    }
+    hidden(Element.prototype, 'removeAttributeNode', function removeAttributeNode(attr) {
+        if (!(attr instanceof Attr) || ownerOf(attr) !== this || attrFor(this, attr.name) !== attr)
+            throw new DOMException("Failed to execute 'removeAttributeNode' on 'Element': The node provided is owned by another element.", 'NotFoundError');
+        own(attr, null);
+        this.removeAttribute(attr.name);
+        return attr;
+    });
+    hidden(Document.prototype, 'createAttribute', function createAttribute(name) {
+        return new Attr(key, String(name).toLowerCase(), null, '');
     });
 }
-hidden(Element.prototype, 'removeAttributeNode', function removeAttributeNode(attr) {
-    if (attr === null || typeof attr !== 'object' || !this.hasAttribute(attr.name))
-        throw new DOMException("Failed to execute 'removeAttributeNode' on 'Element': The node provided is owned by another element.", 'NotFoundError');
-    this.removeAttribute(attr.name);
-    return attr;
-});
 
 // ------------------------------------------------------------------------------------- style sheets, fonts ---
 class CSSRuleList extends Array {

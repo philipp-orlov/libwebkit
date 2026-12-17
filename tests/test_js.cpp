@@ -248,6 +248,14 @@ int main()
                        " console.log(p.removeAttributeNode(n) === n, p.hasAttribute('id'));"
                        " try { p.removeAttributeNode(n); } catch (e) { console.log(e.name); }"),
                  "null true true|1 2|id p null|true false|NotFoundError");
+        // element.attributes is live, with one node per attribute: a loop that removes the first node until none is
+        // left ends; a node that left keeps its value.
+        CHECK_EQ(h.run("const q = document.createElement('i'); q.setAttribute('a', '1'); q.setAttribute('B', '2');"
+                       " const m = q.attributes, first = m[0]; console.log(m.length, m === q.attributes, first === q.getAttributeNode('a'),"
+                       " m.b.value, [...m].map(x => x.name).join('+'), Object.prototype.toString.call(m), first instanceof Attr);"
+                       " for (const n = q.attributes; n.length;) q.removeAttributeNode(n[0]);"
+                       " console.log(m.length, first.value, first.ownerElement, q.attributes.item(0))"),
+                 "2 true true 2 a+b [object NamedNodeMap] true|0 1 null null");
     }
     {
         // window.event is the event whose listener runs, also in a nested dispatch; undefined outside.

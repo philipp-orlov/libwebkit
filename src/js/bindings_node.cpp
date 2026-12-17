@@ -721,33 +721,6 @@ void Bindings::Impl::installNodes()
                 a.push(atomValue(at.name));
             return a;
         });
-        accessor(p, "attributes", [this, elementThis](CallInfo& c) {
-            Element& e = elementThis(c);
-            Value a = ctx.array();
-            Value self = c.thisValue();
-            for (const Attribute& at : e.attributes()) {
-                Value attr = ctx.object();
-                attr.set("name", atomValue(at.name));
-                attr.set("localName", atomValue(at.name));
-                attr.set("value", str(at.value.view()));
-                attr.set("nodeName", atomValue(at.name));
-                attr.set("nodeValue", str(at.value.view()));
-                attr.set("namespaceURI", Value::null());
-                attr.set("specified", Value(true));
-                attr.set("ownerElement", self);
-                a.set(std::string(at.name.view()), attr);
-                a.push(attr);
-            }
-            a.set("getNamedItem", ctx.function("getNamedItem", [](CallInfo& cc) -> Value {
-                Value v = cc.thisValue().get(cc.arg(0).toString());
-                return v.isObject() ? v : Value::null();
-            }, 1));
-            a.set("item", ctx.function("item", [](CallInfo& cc) -> Value {
-                Value v = cc.thisValue().get(std::uint32_t(cc.arg(0).toInt()));
-                return v.isObject() ? v : Value::null();
-            }, 1));
-            return a;
-        });
         accessor(p, "innerHTML", [this, elementThis](CallInfo& c) { return str(innerHtml(elementThis(c))); },
                  [this, elementThis](CallInfo& c) {
                      Element& e = elementThis(c);
@@ -3040,12 +3013,6 @@ void Bindings::Impl::installNodes()
             return wrap(new Comment(&docThis(c), "?" + c.arg(0).toString() + " " + c.arg(1).toString() + "?"));
         }, 2);
         method(p, "createDocumentFragment", [this, docThis](CallInfo& c) { return wrap(new DocumentFragment(&docThis(c))); });
-        method(p, "createAttribute", [this](CallInfo& c) {
-            Value a = ctx.object();
-            a.set("name", str(asciiLower(c.arg(0).toString())));
-            a.set("value", str(""));
-            return a;
-        }, 1);
         method(p, "createEvent", [this](CallInfo& c) {
             std::string kind = c.arg(0).toString();
             if (kind == "Events" || kind == "HTMLEvents" || kind == "SVGEvents")
