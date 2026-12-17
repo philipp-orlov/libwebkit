@@ -361,7 +361,8 @@ std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::v
             }
             continue;
         }
-        const bool minOnly = t.kind == GridTrack::MinContent || (t.kind == GridTrack::Fr && !t.hasMin);
+        // An auto track starts at the min-content size, and grows to the max-content size into free space.
+        const bool minOnly = t.kind != GridTrack::MaxContent;
         if (t.kind == GridTrack::Fr) {
             // fr tracks have a minimum of their items' min-content (minmax(auto, 1fr)).
             if (!t.hasMin || t.minKind == GridTrack::Auto)
@@ -394,16 +395,21 @@ std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::v
         used += v;
     if (available >= 0) {
         float free = available - used;
-        // minmax() tracks with a fixed maximum grow first, equally, up to their maximum.
+        // Auto tracks, and minmax() tracks with a fixed maximum, grow first, equally, up to their limit.
+        auto grows = [&](std::size_t i) {
+            const bool limited = (tracks[i].hasMin && trackFixed(tracks[i], available) >= 0) ||
+                                 tracks[i].kind == GridTrack::Auto || tracks[i].kind == GridTrack::MaxContent;
+            return limited && size[i] < growLimit[i];
+        };
         for (int round = 0; round < 8 && free > 0.01f; ++round) {
             std::size_t growing = 0;
             for (std::size_t i = 0; i < n; ++i)
-                growing += tracks[i].hasMin && trackFixed(tracks[i], available) >= 0 && size[i] < growLimit[i];
+                growing += grows(i);
             if (!growing)
                 break;
             const float share = free / float(growing);
             for (std::size_t i = 0; i < n; ++i) {
-                if (!tracks[i].hasMin || trackFixed(tracks[i], available) < 0 || size[i] >= growLimit[i])
+                if (!grows(i))
                     continue;
                 const float add = std::min(share, growLimit[i] - size[i]);
                 size[i] += add;
@@ -436,16 +442,11 @@ std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::v
                 if (tracks[i].kind == GridTrack::Fr)
                     size[i] = std::max(size[i], tracks[i].value * unit);
         } else if (free > 0) {
-            // Auto tracks grow to their content, then share the rest.
+            // Auto tracks share the rest.
             std::vector<std::size_t> autos;
             for (std::size_t i = 0; i < n; ++i)
                 if (tracks[i].kind == GridTrack::Auto || tracks[i].kind == GridTrack::MaxContent)
                     autos.push_back(i);
-            for (std::size_t i : autos) {
-                const float grow = std::min(free, std::max(0.f, growLimit[i] - size[i]));
-                size[i] += grow;
-                free -= grow;
-            }
             if (stretchAuto && free > 0 && !autos.empty())
                 for (std::size_t i : autos)
                     size[i] += free / float(autos.size());

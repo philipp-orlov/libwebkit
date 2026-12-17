@@ -155,6 +155,25 @@ int main()
         CHECK_EQ(q.rect("#e"), "0,0 250x16");
     }
     {
+        // A grid in a grid track, with no template of its own: its auto track wraps the text to the track.
+        std::string words;
+        for (int i = 0; i < 40; ++i)
+            words += "word ";
+        Page p("<style>body{margin:0} .o{display:grid;width:400px;grid-template-columns:1fr 1fr} .i{display:grid}</style>"
+               "<div class=o><div class=i id=a><p id=t style='margin:0'>" + words + "</p></div><div id=b>x</div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 200x128");
+        CHECK_EQ(p.rect("#t"), "0,0 200x128");
+        CHECK_EQ(p.rect("#b"), "200,0 200x128");
+        Page q("<style>body{margin:0} .o{display:grid;width:400px;grid-template-columns:repeat(2,minmax(0,1fr))} .i{display:grid}</style>"
+               "<div class=o><div class=i id=a><p id=t style='margin:0'>" + words + "</p></div><div id=b>x</div></div>");
+        CHECK_EQ(q.rect("#t"), "0,0 200x128");
+        // With room, an auto track takes its max-content size before the fr tracks share the rest.
+        Page r("<style>body{margin:0}</style><div style='display:grid;width:300px;grid-template-columns:auto 1fr'>"
+               "<div id=a>ab cd</div><div id=b>x</div></div>");
+        CHECK_EQ(r.rect("#a"), "0,0 40x16");
+        CHECK_EQ(r.rect("#b"), "40,0 260x16");
+    }
+    {
         // An absolute box in a flex item, which flex lays out more than once.
         Page p("<style>body{margin:0}</style><div style='position:relative'><div style='display:flex'>"
                "<div>x<b id=a style='position:absolute;left:5px;top:6px;width:7px;height:8px'></b>"
