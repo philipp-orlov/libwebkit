@@ -4,7 +4,7 @@
 // Style sheets and declaration blocks. A sheet keeps its tokens; a declaration is a property and a range of them,
 // so the cascade reads values without parsing text again. Shorthands are split into longhands here, unless they
 // hold var(), which can only be resolved per element. Media queries, @supports, @import, @font-face, @layer,
-// @container, the end keyframes of @keyframes and CSS nesting are read; @page is skipped.
+// @container, @property, the end keyframes of @keyframes and CSS nesting are read; @page is skipped.
 #pragma once
 
 #include <deque>
@@ -158,6 +158,15 @@ struct KeyframesRule
     std::vector<std::pair<std::uint32_t, std::uint32_t>> end;  ///< ranges of StyleSheet::decls: begin, count
 };
 
+/// An @property rule: a registered custom property.
+struct PropertyRule
+{
+    std::string name;  ///< with its "--"
+    bool inherits = true;
+    std::uint32_t initialBegin = 0;  ///< the initial value: a range of StyleSheet::tokens
+    std::uint32_t initialCount = 0;  ///< 0: none
+};
+
 struct ImportRule
 {
     Url url;
@@ -187,6 +196,7 @@ struct StyleSheet
     std::vector<std::string> layers{1};
     std::vector<ContainerQuery> containerQueries{1};  ///< entry 0: none
     std::vector<KeyframesRule> keyframes;
+    std::vector<PropertyRule> properties;
     std::vector<ImportRule> imports;
     std::vector<FontFaceRule> fontFaces;
     MediaQueryList media;  ///< from the media attribute of <link> or <style>

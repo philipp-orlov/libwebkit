@@ -2479,6 +2479,15 @@ struct StyleResolver::Impl
     bool usesContainers = false;
     /// The end keyframe declarations of each @keyframes name (the last rule of a name wins).
     std::unordered_map<std::string, std::vector<Applied>> keyframes;
+    /// The custom properties of @property rules, by name (the last rule of a name wins).
+    struct Registered
+    {
+        bool inherits;
+        CustomProperty initial;  ///< tokens null: no initial value
+    };
+    std::unordered_map<const AtomData*, Registered> registered;
+    bool anyNonInherited = false;
+    std::vector<Atom> resets_;
     float rootFontSize = 16;
     Url documentUrl;
 
@@ -2573,6 +2582,13 @@ struct StyleResolver::Impl
             rankLayers();
         if (sheet.containerQueries.size() > 1)
             usesContainers = true;
+        for (const css::PropertyRule& pr : sheet.properties) {
+            const Atom name = doc.atoms().intern(pr.name);
+            registered[name.data()] =
+                Registered{pr.inherits, CustomProperty{name, pr.initialCount ? sheet.tokens.data() + pr.initialBegin : nullptr,
+                                                       pr.initialCount}};
+            anyNonInherited = anyNonInherited || !pr.inherits;
+        }
         for (const css::KeyframesRule& kf : sheet.keyframes) {
             bool ok = true;
             for (const auto& list : sheet.conditions[kf.condition])
@@ -2900,7 +2916,14 @@ struct StyleResolver::Impl
             bool done = false;
             if (isVar && j < close && t[j].type == TokenType::Ident) {
                 Atom name = doc.atoms().find(t[j].text);
-                if (const CustomProperty* p = name ? lookupVar(vars, name) : nullptr) {
+                const CustomProperty* p = name ? lookupVar(vars, name) : nullptr;
+                if (!p && name && !registered.empty()) {
+                    // No value: a registered property has its initial value.
+                    auto it = registered.find(name.data());
+                    if (it != registered.end() && it->second.initial.tokens)
+                        p = &it->second.initial;
+                }
+                if (p) {
                     if (!substitute(p->tokens, p->count, vars, out, depth + 1))
                         return false;
                     done = true;
@@ -2997,7 +3020,17 @@ struct StyleResolver::Impl
         for (const Applied& a : applied)
             if (a.decl->id == PropertyId::Custom)
                 winners.push_back(&a);
-        if (winners.empty())
+        // Registered properties that do not inherit: the parent's values of them are taken away. Only the top table
+        // of a chain can hold such values, as each element takes away those of its parent.
+        resets_.clear();
+        if (anyNonInherited && inherited)
+            for (std::uint32_t k = 0; k < inherited->count; ++k) {
+                const CustomProperty& p = inherited->items[k];
+                auto it = p.tokens ? registered.find(p.name.data()) : registered.end();
+                if (it != registered.end() && !it->second.inherits)
+                    resets_.push_back(p.name);
+            }
+        if (winners.empty() && resets_.empty())
             return inherited;
         std::stable_sort(winners.begin(), winners.end(),
                          [](const Applied* a, const Applied* b) { return a->decl->custom.data() < b->decl->custom.data(); });
@@ -3018,6 +3051,13 @@ struct StyleResolver::Impl
             if (pending_.state[i] == 0)
                 resolveVar(i);
         resolvingVars_ = false;
+        if (!resets_.empty()) {
+            const std::size_t own = items.size();
+            for (Atom r : resets_)
+                if (std::none_of(items.begin(), items.begin() + std::ptrdiff_t(own), [&](const CustomProperty& p) { return p.name == r; }))
+                    items.push_back(CustomProperty{r, nullptr, 0});
+            std::sort(items.begin(), items.end(), [](const CustomProperty& a, const CustomProperty& b) { return a.name.data() < b.name.data(); });
+        }
         // Values that are the inherited ones already (a rule for every element, such as "* { --x: 0 }") stay out, so
         // that the element can share its parent's table.
         items.erase(std::remove_if(items.begin(), items.end(),

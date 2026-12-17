@@ -364,6 +364,8 @@ private:
         } else if (name == "supports") {
             if (supports(preludeBegin, preludeEnd))
                 inner(condition);
+        } else if (name == "property" && !parentSelector) {
+            propertyRule(preludeBegin, preludeEnd, k + 1, close);
         } else if ((name == "keyframes" || name == "-webkit-keyframes") && !parentSelector) {
             keyframes(preludeBegin, preludeEnd, k + 1, close, condition);
         } else if (name == "container") {
@@ -392,8 +394,46 @@ private:
         } else if (name == "font-face") {
             fontFace(k + 1, close);
         }
-        // @page, @property, @counter-style, @starting-style: skipped.
+        // @page, @counter-style, @starting-style: skipped.
         return close + 1;
+    }
+
+    /// @property --name { syntax; inherits; initial-value }. A rule without inherits is invalid.
+    void propertyRule(std::size_t pb, std::size_t pe, std::size_t b, std::size_t e)
+    {
+        const std::size_t n = skipSpace(t(), pb, pe);
+        if (n >= pe || t()[n].type != TokenType::Ident || t()[n].text.substr(0, 2) != "--" || skipSpace(t(), n + 1, pe) < pe)
+            return;
+        PropertyRule rule;
+        rule.name = t()[n].text;
+        bool inherits = false;
+        std::size_t k = b;
+        while (k < e) {
+            std::size_t j = k;
+            while (j < e && t()[j].type != TokenType::Semicolon) {
+                if (t()[j].type == TokenType::Function || t()[j].type == TokenType::LeftParen ||
+                    t()[j].type == TokenType::LeftBracket || t()[j].type == TokenType::LeftBrace)
+                    j = matching(t(), j, e);
+                ++j;
+            }
+            const std::size_t d = skipSpace(t(), k, j);
+            std::size_t colon = d < j ? skipSpace(t(), d + 1, j) : j;
+            if (d < j && t()[d].type == TokenType::Ident && colon < j && t()[colon].type == TokenType::Colon) {
+                std::size_t vb = skipSpace(t(), colon + 1, j), ve = j;
+                while (ve > vb && isSpace(t()[ve - 1]))
+                    --ve;
+                if (equalsIgnoringCase(t()[d].text, "inherits") && ve == vb + 1 && t()[vb].type == TokenType::Ident) {
+                    inherits = true;
+                    rule.inherits = equalsIgnoringCase(t()[vb].text, "true");
+                } else if (equalsIgnoringCase(t()[d].text, "initial-value")) {
+                    rule.initialBegin = std::uint32_t(vb);
+                    rule.initialCount = std::uint32_t(ve - vb);
+                }
+            }
+            k = j + 1;
+        }
+        if (inherits)
+            s_.properties.push_back(std::move(rule));
     }
 
     /// @keyframes: the name, then blocks of keyframe selectors (from, to, percentages).

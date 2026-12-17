@@ -274,6 +274,16 @@ int main()
         CHECK_EQ(p.value("b", "color"), "rgb(255, 0, 0)");
     }
     {
+        // @property: a registered property without a value has its initial value; one that does not inherit stays
+        // on its element.
+        Page p("<div id=o><p id=i>x</p></div>",
+               "@property --c { syntax: '*'; inherits: false; initial-value: rgb(0, 0, 255) }"
+               " @property --w { syntax: '<length>'; inherits: true; initial-value: 7px }"
+               " #o { --c: red; color: var(--c); width: var(--w) } #i { color: var(--c); height: var(--w) }");
+        CHECK_EQ(p.value("#o", "color") + " " + p.value("#o", "width"), "rgb(255, 0, 0) 7px");
+        CHECK_EQ(p.value("#i", "color") + " " + p.value("#i", "height"), "rgb(0, 0, 255) 7px");
+    }
+    {
         // An id after a class or a tag is in the same compound selector.
         Page d("<i id=e class=c></i><i id=f></i>", ".c#e { width: 1px } i#f { width: 2px }");
         CHECK_EQ(d.value("#e", "width"), "1px");
