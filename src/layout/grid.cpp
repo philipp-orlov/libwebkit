@@ -525,6 +525,30 @@ std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::v
         for (std::size_t i = 0; i < n; ++i)
             if (tracks[i].kind == GridTrack::Auto || tracks[i].kind == GridTrack::MaxContent)
                 size[i] = std::max(size[i], growLimit[i]);
+        if (frTotal > 0) {
+            // No space to fill: one fr is the most that a track or an item across fr tracks asks for, by the
+            // max-content size of the item (CSS Grid 12.7.1).
+            float unit = 0;
+            for (std::size_t i = 0; i < n; ++i)
+                if (tracks[i].kind == GridTrack::Fr)
+                    unit = std::max(unit, tracks[i].value > 1 ? size[i] / tracks[i].value : size[i]);
+            for (const Placement& p : items) {
+                const int start = isRow ? p.row : p.col;
+                const int span = isRow ? p.rowSpan : p.colSpan;
+                float other = gap * float(span - 1), flex = 0;
+                for (int k = start; k < start + span && k < int(n); ++k) {
+                    if (tracks[std::size_t(k)].kind == GridTrack::Fr)
+                        flex += tracks[std::size_t(k)].value;
+                    else
+                        other += size[std::size_t(k)];
+                }
+                if (flex > 0)
+                    unit = std::max(unit, (content(p, false) - other) / std::max(flex, 1.f));
+            }
+            for (std::size_t i = 0; i < n; ++i)
+                if (tracks[i].kind == GridTrack::Fr)
+                    size[i] = std::max(size[i], tracks[i].value * unit);
+        }
     }
     return size;
 }

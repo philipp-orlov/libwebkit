@@ -169,6 +169,16 @@ int main()
         CHECK_EQ(p.rect("#i"), "0,64 300x10");
     }
     {
+        // An fr row of a grid with no height has the height of its items, also with a minimum of 0.
+        Page p("<style>body{margin:0} .g{display:grid;width:500px} .g i{display:block;height:200px}</style>"
+               "<div class=g><div id=a class=g style='grid-template-rows:minmax(0,1fr) auto;height:100%'><i></i></div></div>"
+               "<div id=b class=g style='grid-template-rows:minmax(0,1fr) auto'><i></i></div>"
+               "<div id=c class=g style='grid-template-rows:2fr 1fr'><i></i><i></i></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 500x200");
+        CHECK_EQ(p.rect("#b"), "0,200 500x200");
+        CHECK_EQ(p.rect("#c"), "0,400 500x600");
+    }
+    {
         // Tracks of calc(), min() and max() of a length and a percent.
         Page p("<style>body{margin:0;--s:20px} .g{display:grid;width:1000px;column-gap:20px} .g>*{height:10px}"
                "#a{grid-template-columns:minmax(0,1fr)max(340px,calc(33.33% - (var(--s)/2)))}"
