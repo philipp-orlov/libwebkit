@@ -174,6 +174,13 @@ int main()
         CHECK_EQ(h.run("document.getElementById('b').foo = 42; globalThis.gc?.(); console.log(document.getElementById('b').foo)"), "42");
     }
     {
+        // Named access on the window: an id, a form's name; the window's own properties and its interface's come first.
+        Host h("<div id=box></div><form name=f1></form><div id=alert></div><span name=s1></span>");
+        CHECK_EQ(h.run("console.log(window.box.id, box.id, f1.localName, typeof alert, 'box' in window, typeof s1, typeof nope);"
+                       "try { nope } catch (e) { console.log(e.name) } var box2 = 1; console.log(box2)"),
+                 "box box form function true undefined undefined|ReferenceError|1");
+    }
+    {
         // Events: capture, bubble, stopPropagation, once, the handler attribute, CustomEvent.
         Host h("<div id=o onclick=\"console.log('attr', event.type)\"><button id=i>go</button></div>");
         CHECK_EQ(h.run("const o = document.getElementById('o'), i = document.getElementById('i');"

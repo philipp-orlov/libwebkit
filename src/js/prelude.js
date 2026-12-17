@@ -1314,6 +1314,34 @@ define('structuredClone', function structuredClone(value) {
     }
 });
 
+// ------------------------------------------------------------------------------------ named access on window ---
+// An element with an id is a property of the window, and so is an embed, form, img or object with a name: the
+// standard's WindowProperties object, under Window.prototype, so the window's own properties and its interface's come
+// first. A bare name finds them too.
+{
+    const named = new Set(['embed', 'form', 'img', 'object']);
+    const lookup = (key) => {
+        if (typeof key !== 'string' || key === '' || !global.document)
+            return null;
+        const byId = document.getElementById(key);
+        if (byId)
+            return byId;
+        for (const e of document.getElementsByName(key))
+            if (named.has(e.localName))
+                return e;
+        return null;
+    };
+    const windowProperties = new Proxy(Object.create(Object.getPrototypeOf(Window.prototype)), {
+        get(target, key, receiver) {
+            if (key in target)
+                return Reflect.get(target, key, receiver);
+            return lookup(key) ?? undefined;
+        },
+        has(target, key) { return key in target || lookup(key) !== null; },
+    });
+    Object.setPrototypeOf(Window.prototype, windowProperties);
+}
+
 // Pages test for these before they use them; leave them out, so the test fails cleanly.
 delete global.__localStorage;
 delete global.__sessionStorage;
