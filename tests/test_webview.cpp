@@ -270,6 +270,10 @@ int main()
         // No CSS animations run: the page asks for reduced motion.
         CHECK_EQ(eval(view, "matchMedia('(prefers-reduced-motion: reduce)').matches + ' ' + matchMedia('(prefers-reduced-motion)').matches"),
                  std::string("\"true true\""));
+        // The scroll size of the root is the size the page scrolls over.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
+                            "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),
+                 std::string("\"2008,3016,3000\""));
         // @container: the rules hold by the size of the nearest container (of the name) in the last layout.
         CHECK_EQ(eval(view,
                       "document.body.innerHTML = '<style>.k{container-type:inline-size;container-name:card} .w{width:600px}"

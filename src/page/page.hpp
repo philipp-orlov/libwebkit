@@ -6,6 +6,7 @@
 // the input (input.cpp).
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -93,6 +94,8 @@ public:
     const css::MediaEnvironment& media() override;
     float viewportWidth() override { return viewWidth / zoom; }
     float viewportHeight() override { return viewHeight / zoom; }
+    float documentWidth() override { return std::max(viewportWidth(), layoutResult.documentWidth); }
+    float documentHeight() override { return std::max(viewportHeight(), layoutResult.documentHeight); }
     float scrollX() override { return pageScrollX; }
     float scrollY() override { return pageScrollY; }
     void scrollTo(float x, float y) override;

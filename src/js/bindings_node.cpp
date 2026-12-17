@@ -1004,8 +1004,8 @@ void Bindings::Impl::installNodes()
             Element& e = elementThis(c);
             LayoutBox* b = boxOf(e);
             if (isRoot(e)) {
-                LayoutBox* root = host.updateLayout();
-                return Value(double(std::max(host.viewportWidth(), root ? root->scrollWidth : 0.f)));
+                host.updateLayout();
+                return Value(double(host.documentWidth()));
             }
             return Value(b ? double(std::max(inner(b, 0), b->scrollWidth)) : 0.0);
         });
@@ -1013,8 +1013,8 @@ void Bindings::Impl::installNodes()
             Element& e = elementThis(c);
             LayoutBox* b = boxOf(e);
             if (isRoot(e)) {
-                LayoutBox* root = host.updateLayout();
-                return Value(double(std::max(host.viewportHeight(), root ? root->scrollHeight : 0.f)));
+                host.updateLayout();
+                return Value(double(host.documentHeight()));
             }
             return Value(b ? double(std::max(inner(b, 1), b->scrollHeight)) : 0.0);
         });

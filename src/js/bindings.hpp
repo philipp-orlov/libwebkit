@@ -62,6 +62,9 @@ public:
     virtual const css::MediaEnvironment& media() = 0;
     virtual float viewportWidth() = 0;
     virtual float viewportHeight() = 0;
+    /// The size the page scrolls over, at least the viewport's: after updateLayout.
+    virtual float documentWidth() { return viewportWidth(); }
+    virtual float documentHeight() { return viewportHeight(); }
     virtual float scrollX() = 0;
     virtual float scrollY() = 0;
     virtual void scrollTo(float x, float y) = 0;
