@@ -256,10 +256,18 @@ int main()
         CHECK_EQ(view.url(), base + "/second");
 
         // An alert and an HTML string.
-        loadAndWait(view, d, [&] { view.loadHTMLString("<title>Inline</title><script>alert('hi')</script>", base + "/inline"); });
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<title>Inline</title><script>alert('hi')</script><script id=cs>window.cs = [document.currentScript.id];"
+                                " Promise.resolve().then(() => cs.push(document.currentScript && document.currentScript.id));"
+                                " setTimeout(() => cs.push(String(document.currentScript)))</script>",
+                                base + "/inline");
+        });
         CHECK_EQ(view.title(), std::string("Inline"));
         CHECK_EQ(d.alerts, std::string("hi;"));
         CHECK_EQ(eval(view, "location.href"), "\"" + base + "/inline\"");
+        // The microtasks of a script see it as the current script; a timer does not.
+        runUntil([&] { return eval(view, "cs.length") == "3"; }, 2000);
+        CHECK_EQ(eval(view, "cs.join()"), std::string("\"cs,cs,null\""));
         // An image out of the tree loads as well (new Image() preloads it); load comes after the source is set.
         eval(view, "window.seen = []; const svg = \"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='7' height='3'/>\";"
                    " const a = new Image(); a.onload = () => { seen.push('a ' + a.naturalWidth);"

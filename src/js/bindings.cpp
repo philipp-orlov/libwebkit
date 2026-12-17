@@ -724,9 +724,10 @@ void Bindings::runScript(std::string_view source, std::string_view url, Element*
     d.enter();
     d.guarded([&] { d.ctx.eval(source, url.empty() ? std::string_view("<script>") : url, script::Language::JavaScript); });
     d.leave();
-    d.currentScript = saved;
+    // The microtasks run before currentScript goes back (HTML: "clean up after running script" comes first).
     if (d.scriptDepth == 0)
         d.microtaskCheckpoint();
+    d.currentScript = saved;
 }
 
 bool Bindings::evaluate(std::string_view source, std::string& json, std::string& error)
