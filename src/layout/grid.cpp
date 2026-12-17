@@ -426,7 +426,9 @@ std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::v
         size[std::size_t(start)] = std::max(size[std::size_t(start)], content(p, minOnly));
         growLimit[std::size_t(start)] = std::max(growLimit[std::size_t(start)], content(p, false));
     }
-    // Items that span several tracks: their size goes to the content-sized tracks they cover.
+    // Items that span several tracks: their size goes to the content-sized tracks they cover. With a known width, one
+    // that crosses an fr track asks for nothing: its automatic minimum size is zero (CSS Grid 6.6), and the fr tracks
+    // take the free space.
     for (const Placement& p : items) {
         const int start = isRow ? p.row : p.col;
         const int span = isRow ? p.rowSpan : p.colSpan;
@@ -434,13 +436,15 @@ std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::v
             continue;
         float have = gap * float(span - 1);
         std::vector<std::size_t> flexible;
+        bool crossesFr = false;
         for (int k = start; k < start + span && k < int(n); ++k) {
             have += size[std::size_t(k)];
+            crossesFr = crossesFr || tracks[std::size_t(k)].kind == GridTrack::Fr;
             if (trackFixed(tracks[std::size_t(k)], available) < 0 && tracks[std::size_t(k)].kind != GridTrack::Fr)
                 flexible.push_back(std::size_t(k));
         }
         const float need = content(p, false) - have;
-        if (need > 0 && !flexible.empty())
+        if (need > 0 && !flexible.empty() && !(crossesFr && available >= 0))
             for (std::size_t k : flexible)
                 size[k] += need / float(flexible.size());
     }

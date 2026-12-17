@@ -188,6 +188,19 @@ int main()
         CHECK_EQ(s.rect("#w").substr(s.rect("#w").find(' ')), " 200x5");
         CHECK_EQ(s.rect("#s").substr(s.rect("#s").find(' ')), " 200x5");
         CHECK_EQ(s.rect("#t").substr(s.rect("#t").find(' ')), " 300x5");
+        // A container of known width: a 1fr track takes the space the others leave, whatever an item that spans it
+        // asks for.
+        Page f("<style>body{margin:0} i{display:block}</style><div style='display:grid;width:300px;"
+               "grid-template-columns:1fr max-content;grid-template-areas:\"s d\" \"t t\"'><i id=s style='grid-area:s'>ab</i>"
+               "<i id=d style='grid-area:d'>cd</i><i id=t style='grid-area:t'>one two three four five six seven eight nine ten "
+               "eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty</i></div>");
+        CHECK_EQ(f.rect("#s"), "0,0 284x16");
+        CHECK_EQ(f.rect("#d"), "284,0 16x16");
+        CHECK_EQ(f.rect("#t").substr(0, f.rect("#t").find('x')), "0,16 300");
+        Page h("<style>body{margin:0} i{display:block;height:10px}</style><div style='display:grid;width:400px;"
+               "grid-template-columns:10px 1fr minmax(0,200px) 1fr 10px'><i style='grid-column:1/-1'><b style='display:block;"
+               "width:380px'></b></i><i id=c style='grid-column:3'></i></div>");
+        CHECK_EQ(h.rect("#c"), "100,10 200x10");
     }
     {
         // Named lines: "name-start" and "name-end", the nth line of a name, names in repeat(), and areas.
