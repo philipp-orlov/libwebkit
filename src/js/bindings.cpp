@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <unordered_set>
 
 #include <json/json.hpp>
 
@@ -851,6 +852,7 @@ void Bindings::Impl::loadGraph(Module* root, std::function<void(bool ok)> done)
         int pending = 0;
         bool ok = true;
         std::function<void(bool)> done;
+        std::unordered_set<Module*> seen;
     };
     auto graph = std::make_shared<Graph>();
     graph->done = std::move(done);
@@ -881,24 +883,49 @@ void Bindings::Impl::loadGraph(Module* root, std::function<void(bool ok)> done)
             (*visit)(child);
         }
     };
-    *visit = [this, graph, alive, expand, finishOne](Module* m) {
-        if (m->fetched || m->evaluated)
+    *visit = [this, graph, alive, expand, finishOne, visit](Module* m) {
+        if (m->evaluated || !graph->seen.insert(m).second)
             return;
+        if (m->ready) {
+            // Loaded by another graph: its requests may still be on their way.
+            for (Module* r : m->requests)
+                (*visit)(r);
+            return;
+        }
+        if (m->fetched) {
+            // Another graph loads it: wait for it, then for its requests.
+            ++graph->pending;
+            m->waiters.push_back([m, visit, finishOne] {
+                for (Module* r : m->requests)
+                    if (*visit)
+                        (*visit)(r);
+                finishOne();
+            });
+            return;
+        }
         m->fetched = true;  // (on its way)
         ++graph->pending;
+        // Ready: this graph goes on with its requests, and the graphs that wait for it too.
+        auto readied = [m, expand]() {
+            m->ready = true;
+            expand(m);
+            auto waiters = std::move(m->waiters);
+            for (auto& w : waiters)
+                w();
+        };
         if (!m->source.empty()) {
             if (!compileModule(*m)) {
                 m->failed = true;
                 graph->ok = false;
             }
-            expand(m);
+            readied();
             finishOne();
             return;
         }
         ResourceRequest rq;
         rq.url = m->url;
         rq.headers.emplace_back("Accept", m->json ? "application/json" : "*/*");
-        host.loader().load(std::move(rq), [this, alive, m, graph, expand, finishOne](ResourceResponse&& r) {
+        host.loader().load(std::move(rq), [this, alive, m, graph, readied, finishOne](ResourceResponse&& r) {
             if (!*alive)
                 return;
             if (!r.ok()) {
@@ -911,13 +938,12 @@ void Bindings::Impl::loadGraph(Module* root, std::function<void(bool ok)> done)
                     m->failed = true;
                     graph->ok = false;
                 }
-                expand(m);
             }
+            readied();
             finishOne();
         });
     };
     ++graph->pending;
-    root->fetched = false;
     (*visit)(root);
     finishOne();
 }

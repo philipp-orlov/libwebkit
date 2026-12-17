@@ -141,6 +141,17 @@ int main()
                " import('missing').catch(e => window.bare = e.constructor.name);</script>",
                "text/html");
     });
+    server.onGet("/shared", [](http::HttpContext& c) {
+        c.text("<title>Shared</title>"
+               "<script type=module>import('/m/x.js').then(m => window.c = m.v, e => window.c = String(e));</script>"
+               "<script type=module>import { v } from '/m/shared.js'; window.a = window.b = v;</script>",
+               "text/html");
+    });
+    server.onGet("/m/shared.js", [](http::HttpContext& c) {
+        c.text("import { d } from '/m/dep.js'; export const v = 'shared+' + d;", "text/javascript");
+    });
+    server.onGet("/m/dep.js", [](http::HttpContext& c) { c.text("export const d = 'dep';", "text/javascript"); });
+    server.onGet("/m/x.js", [](http::HttpContext& c) { c.text("export { v } from '/m/shared.js';", "text/javascript"); });
     server.onGet("/m/lib.js", [](http::HttpContext& c) { c.text("export const name = 'lib';", "text/javascript"); });
     server.onGet("/m/lib2.js", [](http::HttpContext& c) { c.text("export const name = 'lib2';", "text/javascript"); });
     server.onGet("/m/pkg/a.js", [](http::HttpContext& c) {
@@ -256,6 +267,11 @@ int main()
         CHECK_EQ(eval(view, "window.result"), std::string("\"lib,a+lib2\""));
         CHECK_EQ(eval(view, "window.dynamic"), std::string("\"a+lib2\""));
         CHECK_EQ(eval(view, "window.bare"), std::string("\"TypeError\""));
+
+        // Module scripts that share a module, which is on its way while the second one asks for it.
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/shared")); });
+        CHECK(runUntil([&] { return eval(view, "window.c") != "null"; }));
+        CHECK_EQ(eval(view, "[window.a, window.b, window.c].join()"), std::string("\"shared+dep,shared+dep,shared+dep\""));
 
         // A snapshot of the headless platform fails cleanly.
         bool snapshot = false;

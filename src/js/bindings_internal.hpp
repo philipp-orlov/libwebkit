@@ -129,9 +129,11 @@ struct Bindings::Impl
         Value ns;  ///< the namespace object
         std::vector<struct Module*> requests;
         bool json = false;
-        bool fetched = false;
+        bool fetched = false;  ///< its load started
+        bool ready = false;    ///< loaded and compiled (or failed), with its requests known
         bool failed = false;
         bool evaluated = false;
+        std::vector<std::function<void()>> waiters;  ///< other graphs that wait until it is ready
     };
     std::unordered_map<std::string, std::unique_ptr<Module>> modules;
     Module* module(const Url& url);
