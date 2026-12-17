@@ -350,6 +350,13 @@ int main()
                        " console.log([lists.map(Array.isArray).join(' '), Array.isArray([]), Array.isArray(new Proxy([], {})), Array.isArray.name, Array.isArray.length,"
                        " lists[0][1].localName, [...lists[1]].length, Object.prototype.toString.call(lists[5]), Object.prototype.toString.call(lists[4])].join())"),
                  "false false false false false false false false false,true,true,isArray,1,p,2,[object CSSRuleList],[object StyleSheetList]");
+        // The init methods of the old event interfaces.
+        CHECK_EQ(h.run("const ue = document.createEvent('UIEvent'); ue.initUIEvent('resize', true, false, window, 3);"
+                       " const me = new MouseEvent('x'); me.initMouseEvent('click', true, true, window, 2, 1, 2, 30, 40, true, false, true, false, 1, document.body);"
+                       " const ke = new KeyboardEvent('x'); ke.initKeyboardEvent('keydown', true, true, window, 'a', 0, false, true, false, false);"
+                       " console.log([ue.type, ue.bubbles, ue.cancelable, ue.detail, me.type, me.clientX, me.clientY, me.screenY, me.ctrlKey, me.shiftKey,"
+                       " me.button, me.relatedTarget === document.body, ke.type, ke.key, ke.altKey].join())"),
+                 "resize,true,false,3,click,30,40,2,true,true,1,true,keydown,a,true");
         // childNodes and children are one live list each: a loop that moves the first child until none is left ends.
         CHECK_EQ(h.run("const lv = document.createElement('div'); lv.innerHTML = '<br>a<p>b</p><i></i>'; const kids = lv.childNodes, els = lv.children;"
                        " lv.removeChild(kids[0]); const fr = document.createDocumentFragment(); let moves = 0;"

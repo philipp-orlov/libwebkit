@@ -1616,14 +1616,20 @@ void Bindings::Impl::installEvents()
             list.push(wrap(t));
         return list;
     });
-    method(p, "initEvent", [this, ev](CallInfo& c) {
+    // initEvent and the init methods of the old event interfaces (which take the view, then their own fields): they do
+    // nothing while the event is dispatched.
+    auto init = [this, ev](CallInfo& c) -> Event* {
         Event& e = ev(c);
         if (e.dispatching)
-            return Value::undefined();
+            return nullptr;
         e.type = atomOf(host.document(), c.arg(0).toString());
         e.bubbles = c.arg(1).toBool();
         e.cancelable = c.arg(2).toBool();
         e.defaultPrevented = e.stopped = e.stoppedImmediately = false;
+        return &e;
+    };
+    method(p, "initEvent", [init](CallInfo& c) {
+        init(c);
         return Value::undefined();
     }, 3);
     for (int k = 0; k < 4; ++k)
@@ -1634,6 +1640,11 @@ void Bindings::Impl::installEvents()
     // UIEvent
     accessor(proto(EventInterface::UIEvent), "detail", [ev](CallInfo& c) { return Value(ev(c).detail); });
     accessor(proto(EventInterface::UIEvent), "view", [this](CallInfo&) { return global; });
+    method(proto(EventInterface::UIEvent), "initUIEvent", [init](CallInfo& c) {
+        if (Event* e = init(c))
+            e->detail = c.arg(4).toInt();
+        return Value::undefined();
+    }, 5);
     accessor(proto(EventInterface::UIEvent), "which", [ev](CallInfo& c) {
         Event& e = ev(c);
         return Value(e.iface == EventInterface::KeyboardEvent ? e.keyCode : e.button + 1);
@@ -1670,6 +1681,18 @@ void Bindings::Impl::installEvents()
         }, 1);
     };
     modifiers(mouse);
+    method(mouse, "initMouseEvent", [init](CallInfo& c) {
+        Event* e = init(c);
+        if (!e)
+            return Value::undefined();
+        e->detail = c.arg(4).toInt();
+        e->screenX = c.arg(5).toDouble(), e->screenY = c.arg(6).toDouble();
+        e->clientX = e->pageX = c.arg(7).toDouble(), e->clientY = e->pageY = c.arg(8).toDouble();
+        e->ctrlKey = c.arg(9).toBool(), e->altKey = c.arg(10).toBool(), e->shiftKey = c.arg(11).toBool(), e->metaKey = c.arg(12).toBool();
+        e->button = c.arg(13).toInt();
+        e->relatedTarget = targetOf(c.arg(14));
+        return Value::undefined();
+    }, 15);
     Value& pointer = proto(EventInterface::PointerEvent);
     accessor(pointer, "pointerId", [ev](CallInfo& c) { return Value(ev(c).pointerId); });
     accessor(pointer, "pointerType", [this](CallInfo&) { return str("mouse"); });
@@ -1692,6 +1715,15 @@ void Bindings::Impl::installEvents()
     accessor(key, "repeat", [ev](CallInfo& c) { return Value(ev(c).repeat); });
     accessor(key, "isComposing", [ev](CallInfo& c) { return Value(ev(c).isComposing); });
     modifiers(key);
+    method(key, "initKeyboardEvent", [init](CallInfo& c) {
+        Event* e = init(c);
+        if (!e)
+            return Value::undefined();
+        e->key = DomString(c.arg(4).toString());
+        e->location = c.arg(5).toInt();
+        e->ctrlKey = c.arg(6).toBool(), e->altKey = c.arg(7).toBool(), e->shiftKey = c.arg(8).toBool(), e->metaKey = c.arg(9).toBool();
+        return Value::undefined();
+    }, 10);
     accessor(proto(EventInterface::FocusEvent), "relatedTarget", [this, ev](CallInfo& c) { return wrap(ev(c).relatedTarget.get()); });
     Value& input = proto(EventInterface::InputEvent);
     accessor(input, "data", [this, ev](CallInfo& c) { return ev(c).data.empty() ? Value::null() : str(ev(c).data.view()); });
