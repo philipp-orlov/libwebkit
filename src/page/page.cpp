@@ -1203,9 +1203,15 @@ void Page::attributeChanged(Element& element, Atom name, const std::string* oldV
         // An image loads out of the tree as well (new Image() preloads it).
         loadImage(element);
     } else if (element.isConnected() && element.isHtml()) {
-        if (element.hasTag(names::link) && (name == names::href || name == names::rel || name == names::media)) {
+        if (element.hasTag(names::link) && (name == names::href || name == names::rel)) {
             element.rare().sheet.reset();
             loadStyleSheet(element);
+            ++epoch_;
+        } else if (element.hasTag(names::link) && name == names::media) {
+            // The sheet applies under other conditions: no new load (its load event would set media again).
+            if (ElementRare* r = element.rareIfExists(); r && r->sheet && !r->sheet->source.empty())
+                r->sheet->media = element.hasAttribute(names::media) ? css::parseMediaQueryList(element.attribute(names::media))
+                                                                     : css::MediaQueryList();
             ++epoch_;
         } else if (element.hasTag(names::script) && name == names::src) {
             if (!(element.rareIfExists() && element.rareIfExists()->parserInserted))

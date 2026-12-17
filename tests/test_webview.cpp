@@ -4,6 +4,7 @@
 // WebView against a local server on the headless platform: loads, scripts, subresources, forms, input, history,
 // the delegates, cookies and the data store.
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <thread>
@@ -107,6 +108,11 @@ int main()
                "text/html; charset=utf-8");
     });
     server.onGet("/style.css", [](http::HttpContext& c) { c.text("#p { color: rgb(1, 2, 3); width: 120px }", "text/css"); });
+    std::atomic<int> mediaLoads{0};
+    server.onGet("/media.css", [&mediaLoads](http::HttpContext& c) {
+        ++mediaLoads;
+        c.text("#ml { width: 33px }", "text/css");
+    });
     server.onGet("/app.js", [](http::HttpContext& c) {
         c.text("window.order = ['app']; document.cookie = 'js=1; path=/';"
                "document.addEventListener('DOMContentLoaded', () => order.push('ready'));"
@@ -333,6 +339,13 @@ int main()
         runUntil([&] { return eval(view, "pv !== null") == "true"; }, 2000);
         CHECK_EQ(eval(view, "pv"), std::string("\"auto,manual,false,false,true,true,fixed,false,true,true,false,true,true,false,true,"
                                                "NotSupportedError|before:open,before:closed,toggle:closed\""));
+        // A change of a link's media loads nothing again: the sheet that sets media from its load event loads once.
+        eval(view, "window.ml = 0; document.body.insertAdjacentHTML('beforeend', '<i id=ml style=display:block></i>"
+                   "<link rel=stylesheet media=print onload=\"this.media=\\'all\\'; ++ml\" href=/media.css>'); 0");
+        runUntil([&] { return eval(view, "ml > 0") == "true"; }, 2000);
+        runUntil([] { return false; }, 200);
+        CHECK_EQ(eval(view, "ml + ' ' + getComputedStyle(document.getElementById('ml')).width"), std::string("\"1 33px\""));
+        CHECK(mediaLoads.load() == 1);
         // A rejection that nothing handles fires unhandledrejection at window.
         eval(view, "window.ur = null; addEventListener('unhandledrejection', e => { ur = [e.reason.message, e instanceof PromiseRejectionEvent,"
                    " e.cancelable].join(); e.preventDefault(); }); Promise.reject(new Error('boom')); 0");
