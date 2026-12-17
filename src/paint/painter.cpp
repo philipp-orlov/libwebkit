@@ -51,6 +51,7 @@ struct Deferred
     float ox, oy;  ///< the origin of the box's parent frame
     int z;
     std::size_t order;
+    std::uint32_t clipBegin = 0, clipCount = 0;  ///< the overflow clips around it, in Painter::clipPool_
 };
 
 class Painter
@@ -134,6 +135,17 @@ private:
     {
         float sx, sy;
         scrollOf(b, sx, sy);
+        const bool clip = (b->scrolls() || b->style->overflowX == Overflow::Clip) && b->parent;
+        if (clip) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Clip;
+            item.x = ox + b->x + b->border[3];
+            item.y = oy + b->y + b->border[0];
+            item.w = b->w - b->border[1] - b->border[3];
+            item.h = b->h - b->border[0] - b->border[2];
+            radii(b, item.radii);
+            clips_.push_back(Clip{b, item});
+        }
         const float bx = ox + b->x - sx, by = oy + b->y - sy;
         for (LayoutBox* c = b->first; c; c = c->next) {
             if (!c->style)
@@ -145,12 +157,56 @@ private:
             }
             if (!c->anonymous && c->kind != BoxKind::Text && createsContext(c)) {
                 if (zOf(c) != 0)
-                    deferred_->push_back(Deferred{c, cx, cy, zOf(c), order_++});
+                    defer(c, cx, cy);
                 else if (flatContext(c))
                     hoist(c, cx, cy);
             } else {
                 hoist(c, cx, cy);
             }
+        }
+        if (clip)
+            clips_.pop_back();
+    }
+
+    // The containing block of b, or null for the viewport's.
+    static const LayoutBox* containingBlock(const LayoutBox* b)
+    {
+        const Position position = b->anonymous ? Position::Static : b->style->position;
+        if (position != Position::Absolute && position != Position::Fixed)
+            return b->parent;
+        for (const LayoutBox* a = b->parent; a; a = a->parent)
+            if (!a->anonymous && (a->style->transform || (position == Position::Absolute && a->style->position != Position::Static)))
+                return a;
+        return nullptr;
+    }
+
+    // Puts c (in the frame at ox, oy) in deferred_, with the overflow clips of the context's flow that apply to it:
+    // those of the boxes on its chain of containing blocks.
+    void defer(LayoutBox* c, float ox, float oy)
+    {
+        Deferred d{c, ox, oy, zOf(c), order_++};
+        d.clipBegin = std::uint32_t(clipPool_.size());
+        for (std::size_t i = clipBase_; i < clips_.size(); ++i) {
+            const LayoutBox* a = containingBlock(c);
+            while (a && a != clips_[i].box)
+                a = containingBlock(a);
+            if (!a)
+                continue;
+            clipPool_.push_back(clips_[i].item);
+            ++d.clipCount;
+        }
+        deferred_->push_back(d);
+    }
+
+    void paintDeferred(const Deferred& d)
+    {
+        for (std::uint32_t i = 0; i < d.clipCount; ++i)
+            out_.items.push_back(clipPool_[d.clipBegin + i]);
+        paintContext(d.box, d.ox, d.oy);
+        for (std::uint32_t i = 0; i < d.clipCount; ++i) {
+            DisplayItem restore;
+            restore.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(restore);
         }
     }
 
@@ -163,6 +219,8 @@ private:
         deferred_ = &deferred;
         const bool flat = flatContext(b), savedFlat = inFlat_;
         inFlat_ = flat;
+        const std::size_t savedClipBase = clipBase_;
+        clipBase_ = clips_.size();
         int restores = 0;
         const float bx = ox + b->x, by = oy + b->y;
         if (s.opacity < 1) {
@@ -197,6 +255,7 @@ private:
         paintContents(b, bx, by);
         deferred_ = saved;
         inFlat_ = savedFlat;
+        clipBase_ = savedClipBase;
         // (Those with a z-index other than 0 in a flat context were put in the order of the context that holds it.)
         if (flat)
             deferred.erase(std::remove_if(deferred.begin(), deferred.end(), [](const Deferred& d) { return d.z != 0; }),
@@ -209,14 +268,14 @@ private:
         for (const Deferred& d : deferred) {
             if (d.z >= 0)
                 break;
-            paintContext(d.box, d.ox, d.oy);
+            paintDeferred(d);
         }
         if (out_.items.size() > negativeStart)
             std::rotate(out_.items.begin() + std::ptrdiff_t(afterBackground), out_.items.begin() + std::ptrdiff_t(negativeStart),
                         out_.items.end());
         for (const Deferred& d : deferred)
             if (d.z >= 0)
-                paintContext(d.box, d.ox, d.oy);
+                paintDeferred(d);
         (void)start;
         for (int i = 0; i < restores; ++i) {
             DisplayItem item;
@@ -235,7 +294,7 @@ private:
             oy += options_.scrollY;
         }
         if (!c->anonymous && c->kind != BoxKind::Text && createsContext(c) && deferred_) {
-            deferred_->push_back(Deferred{c, ox, oy, zOf(c), order_++});
+            defer(c, ox, oy);
             if (!inFlat_ && zOf(c) == 0 && flatContext(c))
                 hoist(c, ox, oy);
             return;
@@ -263,11 +322,8 @@ private:
             item.h = b->h - b->border[0] - b->border[2];
             radii(b, item.radii);
             out_.items.push_back(item);
-            if (b->element)
-                if (const ElementRare* r = b->element->rareIfExists()) {
-                    sx = r->scrollLeft;
-                    sy = r->scrollTop;
-                }
+            clips_.push_back(Clip{b, item});
+            scrollOf(b, sx, sy);
         }
         if (b->kind == BoxKind::Replaced)
             replaced(b, bx, by);
@@ -279,6 +335,7 @@ private:
             DisplayItem item;
             item.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(item);
+            clips_.pop_back();
         }
     }
 
@@ -887,6 +944,14 @@ private:
     std::vector<Deferred>* deferred_ = nullptr;
     std::size_t order_ = 0;
     bool inFlat_ = false;  // painting the flow of a flat context
+    struct Clip
+    {
+        const LayoutBox* box;
+        DisplayItem item;
+    };
+    std::vector<Clip> clips_;            // the overflow clips around the box being painted, outermost first
+    std::size_t clipBase_ = 0;           // clips_ from here are in the flow of the context being painted
+    std::vector<DisplayItem> clipPool_;  // the clips of Deferred entries
     const ComputedStyle* canvasStyle_ = nullptr;
     const LayoutBox* canvasOwner_ = nullptr;
 };

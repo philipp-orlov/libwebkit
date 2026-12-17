@@ -314,5 +314,33 @@ int main()
                 order += std::to_string(item.color.b);
         CHECK_EQ(order, "21");
     }
+    {
+        // The overflow clips around a positioned box: that of an ancestor for a relative box, and for an absolute
+        // box only those of its containing block and the boxes in it.
+        Page p("<style>body{margin:0} i{display:block;width:30px;height:30px;background:#000}</style>"
+               "<div style='overflow:hidden;width:20px;height:20px'><i style='position:relative;z-index:1'></i></div>"
+               "<div style='overflow:hidden;width:20px;height:20px;position:relative'><div style='position:absolute'>"
+               "<i style='position:absolute;z-index:1'></i></div></div>"
+               "<div style='overflow:hidden;width:20px;height:20px'><i style='position:absolute'></i></div>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        // Each box: the clips open around it.
+        std::string clips;
+        std::vector<const DisplayItem*> stack;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Clip || item.kind == DisplayItem::Kind::Opacity ||
+                item.kind == DisplayItem::Kind::Transform)
+                stack.push_back(&item);
+            else if (item.kind == DisplayItem::Kind::Restore)
+                stack.pop_back();
+            else if (item.kind == DisplayItem::Kind::Rect && item.w == 30) {
+                std::string s;
+                for (const DisplayItem* c : stack)
+                    if (c->kind == DisplayItem::Kind::Clip)
+                        s += std::to_string(int(c->y)) + "+" + std::to_string(int(c->h)) + ";";
+                clips += "[" + s + "]";
+            }
+        CHECK_EQ(clips, "[][0+20;][20+20;]");  // (the z-index auto box goes first)
+    }
     return check::finish("layout");
 }
