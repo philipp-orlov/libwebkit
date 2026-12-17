@@ -3239,6 +3239,26 @@ std::string lengthText(const Length& l, const char* autoText = "auto")
 
 std::string colorText(Color c) { return css::serializeColor(c); }
 
+// What the model keeps of a gradient: its kind, its angle, its colors and their percent stops.
+std::string gradientText(const Gradient& g)
+{
+    std::string out = std::string(g.repeating ? "repeating-" : "") + (g.radial ? "radial-gradient(" : "linear-gradient(");
+    bool comma = false;
+    if (!g.radial && g.angle != 180) {
+        out += formatNumber(g.angle) + "deg";
+        comma = true;
+    }
+    for (std::size_t k = 0; k < g.count; ++k) {
+        if (comma)
+            out += ", ";
+        out += colorText(g.colors[k]);
+        if (g.stops[k] >= 0)
+            out += " " + formatNumber(g.stops[k] * 100) + "%";
+        comma = true;
+    }
+    return out + ")";
+}
+
 const char* displayText(Display d)
 {
     static const char* names[] = {"none", "inline", "block", "inline-block", "list-item", "flex", "inline-flex", "grid",
@@ -3348,7 +3368,7 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
     case P::BackgroundImage:
         if (s.backgroundImage.url)
             return "url(\"" + std::string(s.backgroundImage.url) + "\")";
-        return s.backgroundImage.gradient ? "linear-gradient()" : "none";
+        return s.backgroundImage.gradient ? gradientText(*s.backgroundImage.gradient) : "none";
     case P::FontFamily: return s.fontFamily;
     case P::FontSize: return px(s.fontSize);
     case P::FontWeight: return std::to_string(s.fontWeight);

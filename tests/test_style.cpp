@@ -202,7 +202,17 @@ int main()
                "#a { background-image: linear-gradient(transparent, transparent), url(s.svg) } "
                "#b { background-image: linear-gradient(transparent, transparent) }");
         CHECK_EQ(p.value("#a", "background-image"), "url(\"http://h/s.svg\")");
-        CHECK(p.value("#b", "background-image").find("gradient") != std::string::npos);
+        CHECK_EQ(p.value("#b", "background-image"), "linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0))");
+    }
+    {
+        // A computed gradient gives its angle, colors and percent stops.
+        Page p("<i id=a></i><i id=b></i><i id=c></i>",
+               "#a { background-image: linear-gradient(to right, red, blue 40%) } "
+               "#b { background-image: radial-gradient(circle at center, #fff, #000) } "
+               "#c { background: repeating-linear-gradient(45deg, red 0%, lime 10%) }");
+        CHECK_EQ(p.value("#a", "background-image"), "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 40%)");
+        CHECK_EQ(p.value("#b", "background-image"), "radial-gradient(rgb(255, 255, 255), rgb(0, 0, 0))");
+        CHECK_EQ(p.value("#c", "background-image"), "repeating-linear-gradient(45deg, rgb(255, 0, 0) 0%, rgb(0, 255, 0) 10%)");
     }
     {
         const char* css = "p { color: red } @media (max-width: 600px) { p { color: blue } } "
