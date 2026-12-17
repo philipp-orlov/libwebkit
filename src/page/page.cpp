@@ -459,6 +459,7 @@ void Page::tearDown()
 {
     dropFrames(true);
     droppedFrames_.clear();
+    lazyFrames_.clear();
     for (std::uint64_t id : loads_)
         loader_.cancel(id);
     loads_.clear();
@@ -1910,6 +1911,8 @@ void Page::frame()
     if (gen != generation_)
         return;
     updateLayout();
+    if (!lazyFrames_.empty())
+        startLazyFrames();
     if (laidOut_) {
         laidOut_ = false;
         bindings_->layoutDone();
@@ -2003,6 +2006,12 @@ void Page::startFrame(Element& iframe)
         if (depth > 8 || (url.valid && p->doc_ && p->doc_->url.withoutFragment() == url.withoutFragment()))
             return;
     Page* page = frameOf(iframe);
+    if (!page && equalsIgnoringCase(iframe.attribute(names::loading), "lazy") && !nearViewport(iframe)) {
+        // Later, if it comes near the viewport: a frame costs a script context.
+        if (std::none_of(lazyFrames_.begin(), lazyFrames_.end(), [&](const Ref<Element>& e) { return e.get() == &iframe; }))
+            lazyFrames_.emplace_back(&iframe);
+        return;
+    }
     if (!page) {
         frames_.push_back(Frame{Ref<Element>(&iframe), std::make_unique<Page>(view_, config_, this, &iframe)});
         page = frames_.back().page.get();
@@ -2041,6 +2050,32 @@ void Page::dropFrames(bool all)
                 droppedFrames_.clear();
         });
     }
+}
+
+bool Page::nearViewport(const Element& element)
+{
+    Rect r;
+    if (!element.box || !elementRect(element, r))
+        return false;
+    const float w = viewportWidth(), h = viewportHeight();
+    return r.y < pageScrollY + 2 * h && r.y + r.h > pageScrollY - h && r.x < pageScrollX + 2 * w && r.x + r.w > pageScrollX - w;
+}
+
+void Page::startLazyFrames()
+{
+    std::vector<Ref<Element>> ready;
+    for (auto it = lazyFrames_.begin(); it != lazyFrames_.end();) {
+        if (!(*it)->isConnected() || &(*it)->document() != doc_.get()) {
+            it = lazyFrames_.erase(it);
+        } else if (nearViewport(**it)) {
+            ready.push_back(*it);
+            it = lazyFrames_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (const Ref<Element>& e : ready)
+        startFrame(*e);
 }
 
 void Page::sizeFrames()

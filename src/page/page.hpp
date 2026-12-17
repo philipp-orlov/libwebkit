@@ -217,6 +217,10 @@ private:
     void sizeFrames();
     /// (A frame) its document loaded or failed: the load event of its element.
     void frameDone();
+    /// Start the lazy frames (loading=lazy) that came near the viewport.
+    void startLazyFrames();
+    bool nearViewport(const Element& element);
+    std::vector<Ref<Element>> lazyFrames_;
     NavigationDelegate* navigationDelegate() const { return parent_ ? nullptr : view_.navigationDelegate; }
     Page* parent_ = nullptr;
     Element* owner_ = nullptr;

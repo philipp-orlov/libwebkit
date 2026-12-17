@@ -684,6 +684,13 @@ int main()
                  std::string("\"2,0,false,object,SecurityError\""));
         eval(view, "t.contentWindow.location.href = '/inner'; 0");
         CHECK(runUntil([&] { return painted("inner text"); }, 3000));
+        // A lazy frame far below loads when the page scrolls near it.
+        eval(view, "window.lz = document.createElement('iframe'); lz.loading = 'lazy'; lz.src = '/inner';"
+                   " lz.style.marginTop = '5000px'; document.body.append(lz); 0");
+        runUntil([] { return false; }, 300);
+        CHECK_EQ(eval(view, "lz.contentWindow === null"), std::string("true"));
+        eval(view, "scrollTo(0, 4000); 0");
+        CHECK(runUntil([&] { return eval(view, "lz.contentWindow !== null") == "true"; }, 2000));
     }
     std::filesystem::remove_all(dataDir);
 
