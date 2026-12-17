@@ -114,6 +114,7 @@ struct LayoutBox
     platform::Image* image = nullptr;
     float intrinsicWidth = 0, intrinsicHeight = 0;
     bool hasIntrinsicSize = false;
+    bool ratioOnly = false;  ///< an <svg> with a viewBox and no width or height: the ratio of the viewBox, no size
 
     // Intrinsic widths of the border box (cached; -1: not computed).
     float minContent = -1, maxContent = -1;

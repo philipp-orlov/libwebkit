@@ -384,6 +384,7 @@ private:
             if (count == 4 && values[2] > 0 && values[3] > 0) {
                 w = values[2];
                 h = values[3];
+                b->ratioOnly = !e.hasAttribute(names::width) && !e.hasAttribute(names::height);
             }
         } else if (e.hasTag(names::progress) || e.hasTag(names::meter)) {
             w = 160;

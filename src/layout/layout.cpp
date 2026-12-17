@@ -334,7 +334,11 @@ void layoutReplaced(LayoutContext& ctx, LayoutBox* b, const Space& space)
         h = space.forcedHeight - vx;
     else if (s.height.isSpecified() && !(s.height.hasPercent() && space.height < 0))
         h = s.height.resolve(space.height, 0) - (contentBox ? 0 : vx);
-    if (w < 0 && h < 0) {
+    if (w < 0 && h < 0 && b->ratioOnly) {
+        // A ratio and no size: the width of the space (CSS 2.1 10.3.2), 300px when it is not known.
+        w = widthIndefinite ? 300 : std::max(0.f, space.width - hx - b->margin[1] - b->margin[3]);
+        h = w / ratio;
+    } else if (w < 0 && h < 0) {
         w = iw;
         h = ih;
         if (!b->hasIntrinsicSize && b->control == Control::None && b->element && b->element->hasTag(names::img)) {

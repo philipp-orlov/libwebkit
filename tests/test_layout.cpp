@@ -242,6 +242,14 @@ int main()
         CHECK_EQ(p.rect("#c"), "0,30 5x5");
     }
     {
+        // An <svg> with a viewBox and no width or height takes the width of its container and the ratio of the viewBox;
+        // 300px wide when the width is not known (a float).
+        Page p("<style>body{margin:0}</style><div style='width:128px'><svg id=a viewBox='0 -3 300 100'></svg></div>"
+               "<div id=f style='float:left'><svg id=b viewBox='0 0 30 10' style='display:block'></svg></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 128x42.67");
+        CHECK_EQ(p.rect("#b"), "0,45.87 300x100");
+    }
+    {
         // A replaced element of percentage width gives a box that shrinks to fit the width from its height and ratio
         // (the percentage acts as auto in the max-content width), then takes its percentage of that.
         Page p("<style>body{margin:0} svg{display:block;height:32px}</style>"
