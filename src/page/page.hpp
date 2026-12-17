@@ -116,6 +116,7 @@ public:
     std::string userAgent() override;
     void titleChanged() override;
     void submitForm(Element& form, Element* submitter) override;
+    bool click(Element& element) override;
 
     // DocumentClient
     void nodeInserted(Node& node) override;
@@ -188,7 +189,9 @@ private:
     void setHover(Element* element);
     void setFocus(Element* element, bool fromUser);
     bool dispatchMouse(Element* target, const char* type, float x, float y, int button, int buttons, int detail,
-                       int modifiers, Element* related = nullptr);
+                       int modifiers, Element* related = nullptr, bool trusted = true);
+    /// A click on `target`, and its activation unless a listener cancels it.
+    void click(Element& target, float x, float y, int detail, int modifiers, bool trusted = true);
     void activate(Element& element, int modifiers);
     bool editKey(Element& field, const KeyEventInfo& key);
     void insertIntoField(Element& field, const std::string& text, const char* inputType);

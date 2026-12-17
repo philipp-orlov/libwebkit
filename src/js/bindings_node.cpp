@@ -598,7 +598,7 @@ void Bindings::Impl::installNodes()
         accessor(p, "delegatesFocus", [](CallInfo&) { return Value(false); });
         accessor(p, "activeElement", [](CallInfo&) { return Value::null(); });
         accessor(p, "innerHTML", [this, shadowThis](CallInfo& c) { return str(innerHtml(shadowThis(c))); },
-                 [this, shadowThis](CallInfo& c) {
+                 [shadowThis](CallInfo& c) {
                      DocumentFragment& shadow = shadowThis(c);
                      Element& host = *shadow.host();
                      shadow.removeAllChildren();
@@ -1626,6 +1626,8 @@ void Bindings::Impl::installNodes()
         method(p, "click", [this, elementThis](CallInfo& c) {
             Element& e = elementThis(c);
             if (e.hasAttribute(names::disabled) && isFormControl(e))
+                return Value::undefined();
+            if (host.click(e))
                 return Value::undefined();
             Ref<Event> ev(new Event(e.document().atoms().intern("click"), EventInterface::PointerEvent));
             ev->bubbles = ev->cancelable = ev->composed = true;

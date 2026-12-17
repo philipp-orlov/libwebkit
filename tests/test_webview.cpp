@@ -250,6 +250,21 @@ int main()
         CHECK_EQ(view.title(), std::string("Inline"));
         CHECK_EQ(d.alerts, std::string("hi;"));
         CHECK_EQ(eval(view, "location.href"), "\"" + base + "/inline\"");
+        // element.click(): a checkbox changes before the listeners run (and back when one cancels), a summary opens
+        // its details, a label clicks its control.
+        CHECK_EQ(eval(view,
+                      "document.body.innerHTML = '<input type=checkbox id=c><input type=checkbox id=k><details id=d>"
+                      "<summary id=s>x</summary>y</details><label id=l for=c2>L</label><input type=checkbox id=c2>"
+                      "<input type=radio name=r id=r1 checked><input type=radio name=r id=r2>';"
+                      "const g = id => document.getElementById(id); const seen = [];"
+                      "g('c').addEventListener('click', e => seen.push(g('c').checked, e.isTrusted));"
+                      "g('c').addEventListener('change', () => seen.push('change'));"
+                      "g('k').addEventListener('click', e => e.preventDefault());"
+                      "g('r2').addEventListener('click', e => { seen.push(g('r1').checked, g('r2').checked); e.preventDefault() });"
+                      "g('c').click(); g('k').click(); g('s').click(); g('l').click(); g('r2').click();"
+                      "[seen.join(' '), g('c').checked, g('k').checked, g('d').open, g('c2').checked, g('r1').checked,"
+                      "g('r2').checked].join()"),
+                 "\"true false change false true,true,false,true,true,true,false\"");
 
         // Cookies from the server, and storage, kept in the data store.
         loadAndWait(view, d, [&] { view.load(URLRequest(base + "/set")); });

@@ -186,7 +186,7 @@ Element* Page::editableField() const
 bool Page::editableFocus() const { return editableField() != nullptr; }
 
 bool Page::dispatchMouse(Element* target, const char* type, float x, float y, int button, int buttons, int detail,
-                         int modifiers, Element* related)
+                         int modifiers, Element* related, bool trusted)
 {
     if (!target || !bindings_)
         return true;
@@ -200,7 +200,7 @@ bool Page::dispatchMouse(Element* target, const char* type, float x, float y, in
     ev->bubbles = !boundary;
     ev->cancelable = !boundary && t != "pointermove";
     ev->composed = true;
-    ev->isTrusted = true;
+    ev->isTrusted = trusted;
     ev->timeStamp = monotonicMilliseconds();
     ev->clientX = x;
     ev->clientY = y;
@@ -591,9 +591,7 @@ void Page::mouseUp(float x, float y, MouseButton button, int clickCount, int mod
     Ref<Element> target = pressed ? commonAncestor(pressed.get(), e.get()) : nullptr;
     if (target) {
         if (button == MouseButton::Left) {
-            const bool go = dispatchMouse(target.get(), "click", cx, cy, 0, 0, clickCount, modifiers);
-            if (gen == generation_ && go)
-                activate(*target, modifiers);
+            click(*target, cx, cy, clickCount, modifiers);
             if (gen == generation_ && clickCount == 2)
                 dispatchMouse(target.get(), "dblclick", cx, cy, 0, 0, 2, modifiers);
         } else if (button == MouseButton::Middle) {
@@ -639,6 +637,69 @@ void Page::wheel(float x, float y, float dx, float dy, int modifiers)
 
 // ---------------------------------------------------------------------------------------- activation ---
 
+bool Page::click(Element& element)
+{
+    click(element, 0, 0, 1, 0, false);
+    return true;
+}
+
+void Page::click(Element& target, float x, float y, int detail, int modifiers, bool trusted)
+{
+    const std::uint64_t gen = generation_;
+    Ref<Element> keep(&target);
+    // A checkbox or radio button changes before the click's listeners run (they read the new state), and goes back
+    // when one of them cancels the click.
+    const std::string type = target.hasTag(names::input) ? asciiLower(target.attribute(names::type)) : std::string();
+    const bool box = (type == "checkbox" || type == "radio") && !isDisabled(target);
+    auto checked = [](Element& e) {
+        const ElementRare* r = e.rareIfExists();
+        return r && r->checkedDirty ? r->checked : e.hasAttribute(names::checked);
+    };
+    auto setChecked = [](Element& e, bool on) {
+        ElementRare& r = e.rare();
+        r.checked = on;
+        r.checkedDirty = true;
+        e.setState(StateChecked, on);
+    };
+    const bool was = box && checked(target);
+    std::vector<Ref<Element>> turnedOff;  // the radio buttons of the group that were on
+    if (box && type == "radio" && !was) {
+        const std::string_view name = target.attribute(names::name);
+        Element* form = nullptr;
+        for (Element* p = target.parentElement(); p && !form; p = p->parentElement())
+            if (p->hasTag(names::form))
+                form = p;
+        Node* scope = form ? static_cast<Node*>(form) : doc_.get();
+        for (Node* n = scope->firstChild(); n && !name.empty(); n = n->traverseNext(scope)) {
+            Element* o = toElement(n);
+            if (!o || o == &target || !o->hasTag(names::input) || !equalsIgnoringCase(o->attribute(names::type), "radio") ||
+                o->attribute(names::name) != name || !checked(*o))
+                continue;
+            turnedOff.emplace_back(o);
+            setChecked(*o, false);
+        }
+    }
+    if (box)
+        setChecked(target, type == "checkbox" ? !was : true);
+    const bool go = dispatchMouse(&target, "click", x, y, 0, 0, detail, modifiers, nullptr, trusted);
+    if (gen != generation_)
+        return;
+    if (box) {
+        if (!go) {
+            setChecked(target, was);
+            for (const Ref<Element>& o : turnedOff)
+                setChecked(*o, true);
+        } else if (checked(target) != was) {
+            fireInput(target, "", std::string());
+            if (gen == generation_)
+                fireChange(target);
+        }
+        return;
+    }
+    if (go)
+        activate(target, modifiers);
+}
+
 void Page::activate(Element& element, int modifiers)
 {
     const std::uint64_t gen = generation_;
@@ -662,38 +723,8 @@ void Page::activate(Element& element, int modifiers)
             return;
         if (e->hasTag(names::input)) {
             const std::string type = asciiLower(e->attribute(names::type));
-            if (type == "checkbox" || type == "radio") {
-                ElementRare& r = e->rare();
-                const bool was = r.checkedDirty ? r.checked : e->hasAttribute(names::checked);
-                if (type == "radio" && was)
-                    return;
-                if (type == "radio") {
-                    // The others of the group go off.
-                    const std::string_view name = e->attribute(names::name);
-                    Element* form = nullptr;
-                    for (Element* p = e->parentElement(); p && !form; p = p->parentElement())
-                        if (p->hasTag(names::form))
-                            form = p;
-                    Node* scope = form ? static_cast<Node*>(form) : doc_.get();
-                    for (Node* n = scope->firstChild(); n && !name.empty(); n = n->traverseNext(scope)) {
-                        Element* o = toElement(n);
-                        if (!o || o == e || !o->hasTag(names::input) || !equalsIgnoringCase(o->attribute(names::type), "radio") ||
-                            o->attribute(names::name) != name)
-                            continue;
-                        ElementRare& orare = o->rare();
-                        orare.checked = false;
-                        orare.checkedDirty = true;
-                        o->setState(StateChecked, false);
-                    }
-                }
-                r.checked = !was;
-                r.checkedDirty = true;
-                e->setState(StateChecked, r.checked);
-                fireInput(*e, "", std::string());
-                if (gen == generation_)
-                    fireChange(*e);
-                return;
-            }
+            if (type == "checkbox" || type == "radio")
+                return;  // (click() changed it)
             if (type == "submit" || type == "image") {
                 for (Element* p = e->parentElement(); p; p = p->parentElement())
                     if (p->hasTag(names::form)) {
@@ -749,8 +780,8 @@ void Page::activate(Element& element, int modifiers)
                 return;
             Ref<Element> keep(control);
             setFocus(control, true);
-            if (gen == generation_ && dispatchMouse(control, "click", lastX_, lastY_, 0, 0, 1, modifiers) && gen == generation_)
-                activate(*control, modifiers);
+            if (gen == generation_)
+                click(*control, lastX_, lastY_, 1, modifiers);
             return;
         }
         if (e->hasTag(names::summary)) {
@@ -1059,8 +1090,7 @@ bool Page::keyDown(const KeyEventInfo& key)
                             }
                         }
                         if (submitter) {
-                            if (dispatchMouse(submitter, "click", 0, 0, 0, 0, 1, 0) && gen == generation_)
-                                activate(*submitter, 0);
+                            click(*submitter, 0, 0, 1, 0);
                         } else {
                             Ref<Event> ev(new Event(names::submit, EventInterface::SubmitEvent));
                             ev->bubbles = ev->cancelable = ev->isTrusted = true;
@@ -1072,14 +1102,12 @@ bool Page::keyDown(const KeyEventInfo& key)
                 handled = true;
             } else if (focused_ && (linkOf(focused_.get()) || focused_->hasTag(names::button) || focused_->hasTag(names::summary))) {
                 Ref<Element> f = focused_;
-                if (dispatchMouse(f.get(), "click", 0, 0, 0, 0, 1, key.modifiers) && gen == generation_)
-                    activate(*f, key.modifiers);
+                click(*f, 0, 0, 1, key.modifiers);
                 handled = true;
             }
         } else if (k == " " && focused_ && (focused_->hasTag(names::button) || focused_->hasTag(names::input))) {
             Ref<Element> f = focused_;
-            if (dispatchMouse(f.get(), "click", 0, 0, 0, 0, 1, key.modifiers) && gen == generation_)
-                activate(*f, key.modifiers);
+            click(*f, 0, 0, 1, key.modifiers);
             handled = true;
         } else if (focused_ && focused_->hasTag(names::select) && (k == "ArrowUp" || k == "ArrowDown")) {
             Element& select = *focused_;

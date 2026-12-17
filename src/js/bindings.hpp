@@ -97,6 +97,13 @@ public:
     virtual void titleChanged() = 0;
     /// form.submit() and requestSubmit(): `submitter` is the button, if any.
     virtual void submitForm(Element& form, Element* submitter) = 0;
+    /// element.click(): the click and what it does (follow a link, check a box). False when the host does not do it
+    /// (the bindings then only dispatch the event).
+    virtual bool click(Element& element)
+    {
+        (void)element;
+        return false;
+    }
 };
 
 class Bindings final : public ListenerInvoker
