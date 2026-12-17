@@ -430,6 +430,28 @@ int main()
             CHECK(view.page().fullStylePasses == passes + 1);
             eval(view, "document.getElementById('pr').remove(); document.head.lastChild.remove(); document.body.lastChild.remove()");
         }
+        // With :has(), a change computes the styles below the parent of the highest element above it (or before it) that
+        // a compound with :has() can match. A compound with :has() and no id, class or tag computes all of them.
+        {
+            eval(view, "document.body.insertAdjacentHTML('beforeend', '<style>.card:has(.hot) .title { width: 21px }"
+                       " .sib:has(+ :empty) { width: 23px } .title, .sib { display: block }</style><div id=hs><div class=card>"
+                       "<p class=title></p><div id=hin></div></div><div id=hp><div class=sib></div><div id=s2></div></div><div id=ho></div></div>');"
+                       " document.body.offsetWidth");
+            const std::uint64_t passes = view.page().fullStylePasses;
+            CHECK_EQ(eval(view, "const q = (s) => document.querySelector(s), w = (e) => e.getBoundingClientRect().width, out = [];"
+                                " q('#hin').appendChild(document.createElement('b')).className = 'hot'; out.push(w(q('.title')));"
+                                " q('#ho').appendChild(document.createElement('i')); out.push(w(q('.title')), w(q('.sib')));"
+                                " q('#s2').textContent = 'x'; out.push(w(q('.sib')) > 23);"
+                                " q('.hot').remove(); out.push(w(q('.title')) > 21); out.join(' ')"),
+                     std::string("\"21 21 23 true true\""));
+            CHECK(view.page().fullStylePasses == passes);
+            CHECK_EQ(eval(view, "document.head.appendChild(document.createElement('style')).textContent = ':has(> .zz) > .z2 { width: 24px }';"
+                                " q('#ho').innerHTML = '<i class=z2 style=display:block></i>'; const z0 = w(q('.z2'));"
+                                " q('#ho').appendChild(document.createElement('b')).className = 'zz'; [z0 > 24, w(q('.z2'))].join()"),
+                     std::string("\"true,24\""));
+            CHECK(view.page().fullStylePasses == passes + 2);
+            eval(view, "q('#hs').remove(); document.head.lastChild.remove(); document.body.lastChild.remove()");
+        }
         // Constructed sheets that the document and shadow roots adopt style them; a change of the sheet shows.
         CHECK_EQ(eval(view, "document.body.insertAdjacentHTML('beforeend', '<b id=ad1>x</b><div id=ad2></div>');"
                             " const cs1 = new CSSStyleSheet(); cs1.replaceSync('#ad1 { width: 41px; display: block }');"

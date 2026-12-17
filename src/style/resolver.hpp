@@ -60,6 +60,10 @@ public:
     bool testsAttribute(std::string_view name) const;
     /// True when a selector has :has(): a change in an element can then change the elements above it.
     bool usesHas() const;
+    /// The element to compute again (resolveSubtree) for a change in `element` and below it: `element`, or the parent
+    /// of the highest element at or above it (or of an earlier sibling of one) that a compound with :has() can match.
+    /// Null: compute the document again (a compound with :has() has no id, class or tag, or the root matches).
+    Element* hasRoot(Element& element) const;
     /// Compute `element` and the elements below it in the flat tree again, after a change in them. The other styles
     /// stay; the old ones stay in the arena too. False when the element is the root: then compute the document again.
     bool resolveSubtree(Element& element);

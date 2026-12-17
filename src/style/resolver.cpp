@@ -107,6 +107,38 @@ bool hasHas(const css::Selector& sel)
     return false;
 }
 
+/// Adds a feature (featureHash) of each compound with :has() in the selector (or in its arguments) to `keys`: an id, a
+/// class or a tag that the compound needs, in this order. A compound with no such feature sets `unkeyed`; an argument that starts with
+/// + or ~ sets `siblings`.
+void noteHasKeys(const css::Selector& sel, std::vector<std::uint32_t>& keys, bool& unkeyed, bool& siblings)
+{
+    for (const css::Compound& c : sel.compounds) {
+        std::uint32_t id = 0, cls = 0, tag = 0;
+        bool has = false;
+        for (const css::SimpleSelector& s : c.simples) {
+            if (s.match == css::Match::Id)
+                id = css::featureHash('#', s.name.view());
+            else if (s.match == css::Match::Class)
+                cls = css::featureHash('.', s.name.view());
+            else if (s.match == css::Match::Tag)
+                tag = css::featureHash('t', s.name.view());
+            if (s.pseudo == css::Pseudo::Has) {
+                has = true;
+                for (const css::Selector& arg : *s.list)
+                    siblings = siblings || (arg.compounds.size() > 1 && (arg.compounds[1].combinator == css::Combinator::NextSibling ||
+                                                                         arg.compounds[1].combinator == css::Combinator::SubsequentSibling));
+            } else if (s.list) {
+                for (const css::Selector& inner : *s.list)
+                    noteHasKeys(inner, keys, unkeyed, siblings);
+            }
+        }
+        const std::uint32_t key = id ? id : cls ? cls : tag;
+        if (has && key && std::find(keys.begin(), keys.end(), key) == keys.end())
+            keys.push_back(key);
+        unkeyed = unkeyed || (has && !key);
+    }
+}
+
 void noteAttributes(const css::Selector& sel, std::vector<std::string>& names)
 {
     for (const css::Compound& c : sel.compounds)
@@ -2523,6 +2555,8 @@ struct StyleResolver::Impl
     std::vector<Atom> resets_;
     std::vector<std::string> testedAttributes;  ///< the attributes that selectors test, in lower case
     bool usesHas = false;
+    std::vector<std::uint32_t> hasKeys;  ///< noteHasKeys
+    bool hasUnkeyed = false, hasSiblings = false;
     /// The sheets of the shadow trees: they live as long as the rules that point into them.
     std::vector<std::shared_ptr<css::StyleSheet>> shadowSheets;
     // The last results of computeVars: an element with the same custom declarations (in cascade order) and the same
@@ -2661,7 +2695,10 @@ struct StyleResolver::Impl
         for (const css::StyleRule& rule : sheet.rules) {
             for (const css::Selector& sel : rule.selectors) {
                 noteAttributes(sel, testedAttributes);
-                usesHas = usesHas || hasHas(sel);
+                if (hasHas(sel)) {
+                    usesHas = true;
+                    noteHasKeys(sel, hasKeys, hasUnkeyed, hasSiblings);
+                }
                 RuleRef ref{&sel, &rule, order++, index, userAgent};
                 ref.layer = layerIds[rule.layer];
                 if (sel.pseudoElement == css::Pseudo::Slotted) {
@@ -3558,6 +3595,39 @@ void StyleResolver::resolveDocument()
 bool StyleResolver::usesHas() const
 {
     return impl_->usesHas;
+}
+
+Element* StyleResolver::hasRoot(Element& element) const
+{
+    const Impl& m = *impl_;
+    if (!m.usesHas)
+        return &element;
+    if (m.hasUnkeyed)
+        return nullptr;
+    auto keyed = [&m](const Element& e) {
+        auto in = [&m](std::uint32_t h) { return std::find(m.hasKeys.begin(), m.hasKeys.end(), h) != m.hasKeys.end(); };
+        if (in(css::featureHash('t', e.localName().view())) || (e.id() && in(css::featureHash('#', e.id().view()))))
+            return true;
+        for (Atom c : e.classes())
+            if (in(css::featureHash('.', c.view())))
+                return true;
+        return false;
+    };
+    // :has() looks at the descendants of its element and at its later siblings: the elements at or above `element`
+    // and their earlier siblings. Their parent and all below it take the new results.
+    Element* root = &element;
+    for (Element* a = &element; a; a = a->parentElement()) {
+        bool found = keyed(*a);
+        for (Node* s = a->previousSibling(); s && m.hasSiblings && !found; s = s->previousSibling())
+            found = toElement(s) && keyed(*toElement(s));
+        if (found) {
+            Node* p = a->parent();
+            root = p && p->isShadowRoot() ? static_cast<DocumentFragment*>(p)->host() : a->parentElement();
+            if (!root)
+                return nullptr;
+        }
+    }
+    return root;
 }
 
 void StyleResolver::forgetScopes(Node& node)

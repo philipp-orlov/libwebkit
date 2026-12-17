@@ -1690,16 +1690,21 @@ bool Page::restyleChanged()
         return false;
     // A change to the style attribute changes the element's own style, unless a selector tests the attribute; other
     // changes can change the elements above them through :has().
-    std::unordered_set<const Node*> roots;
+    std::vector<Element*> list;
     for (const auto& [e, name] : styleChanged_) {
-        if (name ? resolver_->testsAttribute(name.view()) : resolver_->usesHas())
+        if (name && resolver_->testsAttribute(name.view()))
             return false;
-        roots.insert(e.get());
+        if (!e->isConnected() || &e->document() != doc_.get())
+            continue;
+        Element* root = name ? e.get() : resolver_->hasRoot(*e);
+        if (!root)
+            return false;
+        list.push_back(root);
     }
     // The roots under another root go with it.
-    std::unordered_set<const Node*> done;
-    for (const auto& [e, name] : styleChanged_) {
-        if (!e->isConnected() || &e->document() != doc_.get() || !done.insert(e.get()).second)
+    std::unordered_set<const Node*> roots(list.begin(), list.end()), done;
+    for (Element* e : list) {
+        if (!done.insert(e).second)
             continue;
         bool inner = false;
         for (Node* p = parentOrHost(*e); p && !inner; p = parentOrHost(*p))
