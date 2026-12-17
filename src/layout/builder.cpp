@@ -535,8 +535,17 @@ private:
             (parent->control == Control::Button && !e.hasTag(names::button)))
             return;
         pseudo(e, e.beforeStyle, parent);
-        if (!e.hasTag(names::template_))
+        if (e.isHtml() && e.hasTag(names::details) && !e.hasAttribute(names::open)) {
+            // A closed <details> shows only its first <summary>: the rest is in a slot that is not rendered, whatever
+            // display the author gives it.
+            for (Node* c = e.firstChild(); c; c = c->nextSibling())
+                if (Element* s = toElement(c); s && s->hasTag(names::summary)) {
+                    child(*s, parent);
+                    break;
+                }
+        } else if (!e.hasTag(names::template_)) {
             forEachFlatChild(e, [&](Node& n) { child(n, parent); });
+        }
         pseudo(e, e.afterStyle, parent);
     }
 

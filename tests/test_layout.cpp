@@ -208,6 +208,14 @@ int main()
         }
     }
     {
+        // A closed <details> shows its first <summary> only, also when author CSS gives the rest a display.
+        Page p("<style>body{margin:0} .f{display:flex;height:10px} summary{display:block;height:5px}</style>"
+               "<details id=a><summary>s</summary><section class=f></section>text</details>"
+               "<details open id=b><summary>s</summary><section class=f></section></details>");
+        CHECK_EQ(p.rect("#a"), "0,0 800x5");
+        CHECK_EQ(p.rect("#b"), "0,5 800x15");
+    }
+    {
         // min-width: 0 takes away a grid item's automatic minimum: an auto track shrinks below its content.
         Page p("<style>body{margin:0} b{display:block;width:900px;height:10px}</style>"
                "<div style='display:grid;width:300px'><div id=a style='min-width:0'><b></b></div></div>"
