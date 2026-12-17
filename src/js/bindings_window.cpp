@@ -25,9 +25,6 @@ namespace webkit {
 
 extern const char kScriptPrelude[];
 extern const std::size_t kScriptPreludeSize;
-extern const char kIntlScript[];
-extern const std::size_t kIntlScriptSize;
-void installIntlNatives(script::Context& ctx, script::Value& native);
 
 namespace {
 
@@ -1331,19 +1328,6 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         webkit.set("messageHandlers", handlers);
         g.defineProperty("webkit", webkit, script::PropertyFlags::Hidden);
     }
-
-    // Intl: pechka's, on the system's ICU. The prelude loads it at the first use: most pages never touch it.
-    method(g, "__loadIntl", [this](CallInfo&) {
-        Value native = ctx.object();
-        installIntlNatives(ctx, native);
-        Value module = ctx.object();
-        module.set("exports", ctx.object());
-        std::string source = "(function (native, module) {";
-        source.append(kIntlScript, kIntlScriptSize);
-        source += "\n})";
-        ctx.eval(source, "webkit:intl", script::Language::JavaScript).call({native, module});
-        return module.get("exports");
-    });
 
     // The prelude: what is plainer in JavaScript.
     guarded([&] { ctx.eval(std::string_view(kScriptPrelude, kScriptPreludeSize), "webkit:prelude", script::Language::JavaScript); });

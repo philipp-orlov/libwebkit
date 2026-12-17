@@ -663,6 +663,10 @@ int main()
                  "1,234,567.891 1.234,5");
         CHECK_EQ(h.run("console.log(['b', 'a', 'C'].sort(new Intl.Collator('en').compare).join())"), "a,b,C");
         CHECK_EQ(h.run("const d = new Date(Date.UTC(2026, 0, 2)); console.log(d.toLocaleDateString('en-US', { timeZone: 'UTC' }))"), "1/2/2026");
+        // Intl and Temporal are the engine's.
+        CHECK_EQ(h.run("console.log('i'.toLocaleUpperCase('tr'), (12345678901234567890n).toLocaleString('en-US'),"
+                       " Temporal.PlainDate.from('2026-12-17').add({ days: 20 }).toString())"),
+                 "\u0130 12,345,678,901,234,567,890 2027-01-06");
         CHECK_EQ(h.run("try { localStorage.setItem('big', 'x'.repeat(11 << 20)) } catch (e) { console.log(e.name, e instanceof DOMException) }"),
                  "QuotaExceededError true");
     }
