@@ -177,6 +177,7 @@ struct Bindings::Impl
     void method(Value& object, std::string_view name, script::NativeFunction fn, int arity = 0);
     void accessor(Value& object, std::string_view name, script::NativeFunction get, script::NativeFunction set = nullptr);
     Value makeClass(std::string_view name, Value& proto, const Value& parentProto, script::NativeFunction ctor = nullptr);
+    std::string windowName;  ///< window.name
     std::string classNames;  ///< of makeClass, comma-separated: their prototypes get a Symbol.toStringTag after the prelude
     [[noreturn]] void throwDom(std::string_view name, std::string_view message);
     [[noreturn]] void throwType(std::string_view message);

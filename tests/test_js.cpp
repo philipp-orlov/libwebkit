@@ -174,6 +174,13 @@ int main()
         CHECK_EQ(h.run("document.getElementById('b').foo = 42; globalThis.gc?.(); console.log(document.getElementById('b').foo)"), "42");
     }
     {
+        // window.name holds a string.
+        Host h("<p>x</p>");
+        CHECK_EQ(h.run("window.name = 45; const a = typeof name + ' ' + name.match(/4/)[0]; name = null;"
+                       " console.log(a, JSON.stringify(window.name))"),
+                 "string 4 \"null\"");
+    }
+    {
         // Object.prototype.toString names the interface of a DOM object.
         Host h("<p id=p>x</p>");
         CHECK_EQ(h.run("const t = (o) => Object.prototype.toString.call(o); const p = document.getElementById('p');"
