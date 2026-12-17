@@ -74,7 +74,9 @@ namespace webkit::css {
     X(FillRule, "fill-rule", true) X(StrokeLinecap, "stroke-linecap", true) X(StrokeLinejoin, "stroke-linejoin", true) \
     X(StopColor, "stop-color", false) X(StopOpacity, "stop-opacity", false) X(MaskRepeat, "mask-repeat", false)      \
     X(MaskPositionX, "mask-position-x", false) X(MaskPositionY, "mask-position-y", false) X(MaskSize, "mask-size", false) \
-    X(ContainerType, "container-type", false) X(ContainerName, "container-name", false)
+    X(ContainerType, "container-type", false) X(ContainerName, "container-name", false)                           \
+    X(AnimationName, "animation-name", false) X(AnimationFillMode, "animation-fill-mode", false)                     \
+    X(AnimationIterationCount, "animation-iteration-count", false)
 
 // Shorthands: X(Id, "name")
 #define WEBKIT_SHORTHANDS(X)                                                                                           \
@@ -90,7 +92,7 @@ namespace webkit::css {
     X(Grid, "grid") X(MarginInline, "margin-inline") X(MarginBlock, "margin-block")                                 \
     X(PaddingInline, "padding-inline") X(PaddingBlock, "padding-block") X(InsetInline, "inset-inline")              \
     X(InsetBlock, "inset-block") X(BorderInline, "border-inline") X(BorderBlock, "border-block")                    \
-    X(GridGap, "grid-gap") X(WordWrap, "word-wrap") X(Container, "container")
+    X(GridGap, "grid-gap") X(WordWrap, "word-wrap") X(Container, "container") X(Animation, "animation")
 
 enum class PropertyId : std::uint16_t
 {

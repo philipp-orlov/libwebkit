@@ -371,6 +371,10 @@ struct ComputedStyle
     bool hasFilterOrClip = false;
     ContainerType containerType = ContainerType::Normal;
     const char* containerName = nullptr;  ///< the names, each between spaces (" a b "); null: none
+    // The animations, as comma lists ("a,none"); null: the initial value. Only their end states are used.
+    const char* animationName = nullptr;
+    const char* animationFillMode = nullptr;
+    const char* animationIterationCount = nullptr;
 
     // Filled by layout: the font of this style.
     mutable platform::Font* font = nullptr;

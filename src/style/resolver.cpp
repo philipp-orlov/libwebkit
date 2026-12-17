@@ -1694,6 +1694,47 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
             return false;
         s.objectFit = ObjectFit(k);
         return true;
+    case P::AnimationName:
+    case P::AnimationFillMode:
+    case P::AnimationIterationCount: {
+        // A comma list of one token each.
+        std::string list;
+        bool item = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (isWs(t[i]))
+                continue;
+            if (t[i].type == TokenType::Comma) {
+                if (!item)
+                    return false;
+                list += ',';
+                item = false;
+                continue;
+            }
+            if (item)
+                return false;
+            if (id == P::AnimationName) {
+                if ((t[i].type != TokenType::Ident && t[i].type != TokenType::String) || (t[i].type == TokenType::Ident && isCssWide(t + i, 1)))
+                    return false;
+                list += t[i].text;
+            } else if (id == P::AnimationFillMode) {
+                if (keyword(t + i, 1, {"none", "forwards", "backwards", "both"}) < 0)
+                    return false;
+                list += asciiLower(t[i].text);
+            } else if (isIdent(t[i], "infinite")) {
+                list += "infinite";
+            } else if (t[i].type == TokenType::Number && t[i].number >= 0) {
+                list += formatNumber(t[i].number);
+            } else {
+                return false;
+            }
+            item = true;
+        }
+        if (!item)
+            return false;
+        (id == P::AnimationName ? s.animationName : id == P::AnimationFillMode ? s.animationFillMode : s.animationIterationCount) =
+            arenaString(c.arena, list);
+        return true;
+    }
     case P::ContainerType:
         k = keyword(t, n, {"normal", "size", "inline-size"});
         if (k < 0)
@@ -2003,6 +2044,9 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::ObjectFit: d.objectFit = s.objectFit; break;
     case P::ContainerType: d.containerType = s.containerType; break;
     case P::ContainerName: d.containerName = s.containerName; break;
+    case P::AnimationName: d.animationName = s.animationName; break;
+    case P::AnimationFillMode: d.animationFillMode = s.animationFillMode; break;
+    case P::AnimationIterationCount: d.animationIterationCount = s.animationIterationCount; break;
     case P::AspectRatio: d.aspectRatio = s.aspectRatio; break;
     case P::Direction: d.rtl = s.rtl; break;
     case P::UserSelect: d.userSelectNone = s.userSelectNone; break;
@@ -2433,6 +2477,8 @@ struct StyleResolver::Impl
     std::vector<LayerNode> layers{1};
     std::vector<std::uint32_t> layerRank{0};  ///< by node: a higher rank wins for normal declarations
     bool usesContainers = false;
+    /// The end keyframe declarations of each @keyframes name (the last rule of a name wins).
+    std::unordered_map<std::string, std::vector<Applied>> keyframes;
     float rootFontSize = 16;
     Url documentUrl;
 
@@ -2441,6 +2487,7 @@ struct StyleResolver::Impl
     std::vector<const RuleRef*> before, after, placeholder;
     std::vector<Applied> applied;
     std::vector<const RuleRef*> importantRules;
+    std::size_t normalEnd = 0;  ///< where the important declarations start in `applied`
     std::vector<Token> substituted;
 
     Impl(Document& d, const StyleEnvironment& e, mem::Arena& a) : doc(d), env(e), arena(a) {}
@@ -2526,6 +2573,19 @@ struct StyleResolver::Impl
             rankLayers();
         if (sheet.containerQueries.size() > 1)
             usesContainers = true;
+        for (const css::KeyframesRule& kf : sheet.keyframes) {
+            bool ok = true;
+            for (const auto& list : sheet.conditions[kf.condition])
+                ok = ok && css::evaluate(list, env.media);
+            if (!ok)
+                continue;
+            std::vector<Applied>& decls = keyframes[kf.name];
+            decls.clear();
+            for (const auto& range : kf.end)
+                for (std::uint32_t k = range.first; k < range.first + range.second; ++k)
+                    if (!sheet.decls[k].important)
+                        decls.push_back(Applied{&sheet.decls[k], sheet.tokens.data(), &sheet.baseUrl, 0xFFFF});
+        }
         std::vector<BucketKey> keys;
         sheets.push_back(SheetEntry{&sheet, std::vector<std::int8_t>(sheet.conditions.size(), -1)});
         sheets.back().conditions[0] = 1;
@@ -2776,6 +2836,7 @@ struct StyleResolver::Impl
             if (!r->userAgent)
                 addRule(r, false);
         addBlock(inlineStyle, false);
+        normalEnd = applied.size();
         // Important: the page with its layers in reverse order (no layer loses), the style attribute, the browser.
         importantRules.clear();
         for (const RuleRef* r : rules)
@@ -3007,7 +3068,6 @@ struct StyleResolver::Impl
 
         // The winner of each longhand.
         static thread_local std::vector<const Applied*> winner;
-        winner.assign(css::kLonghandCount, nullptr);
         // Shorthands with var(): expanded once each, here.
         struct Expanded
         {
@@ -3017,51 +3077,56 @@ struct StyleResolver::Impl
         };
         std::vector<Expanded> expanded;
         static thread_local std::vector<Applied> shorthandApplied;
-        shorthandApplied.clear();
-        shorthandApplied.reserve(applied.size());
-        for (const Applied& a : applied) {
-            const PropertyId id = a.decl->id;
-            if (css::isLonghand(id)) {
-                winner[std::size_t(id)] = &a;
-            } else if (css::isShorthand(id)) {
-                Expanded ex;
-                const bool ok = substitute(a.tokens + a.decl->begin, a.decl->count, s->vars, ex.tokens, 0);
-                if (ok) {
-                    // Trim the ends.
-                    while (!ex.tokens.empty() && isWs(ex.tokens.back()))
-                        ex.tokens.pop_back();
-                    std::size_t lead = 0;
-                    while (lead < ex.tokens.size() && isWs(ex.tokens[lead]))
-                        ++lead;
-                    ex.tokens.erase(ex.tokens.begin(), ex.tokens.begin() + std::ptrdiff_t(lead));
-                    ex.tokens.reserve(ex.tokens.size() + 16);
-                    ex.valid = !ex.tokens.empty() &&
-                               css::expandShorthand(id, ex.tokens, 0, std::uint32_t(ex.tokens.size()),
-                                                    [&](PropertyId p, std::uint32_t b, std::uint32_t c) {
-                                                        ex.parts.push_back({p, {b, c}});
-                                                    });
+        auto pick = [&] {
+            winner.assign(css::kLonghandCount, nullptr);
+            expanded.clear();
+            shorthandApplied.clear();
+            shorthandApplied.reserve(applied.size());
+            for (const Applied& a : applied) {
+                const PropertyId id = a.decl->id;
+                if (css::isLonghand(id)) {
+                    winner[std::size_t(id)] = &a;
+                } else if (css::isShorthand(id)) {
+                    Expanded ex;
+                    const bool ok = substitute(a.tokens + a.decl->begin, a.decl->count, s->vars, ex.tokens, 0);
+                    if (ok) {
+                        // Trim the ends.
+                        while (!ex.tokens.empty() && isWs(ex.tokens.back()))
+                            ex.tokens.pop_back();
+                        std::size_t lead = 0;
+                        while (lead < ex.tokens.size() && isWs(ex.tokens[lead]))
+                            ++lead;
+                        ex.tokens.erase(ex.tokens.begin(), ex.tokens.begin() + std::ptrdiff_t(lead));
+                        ex.tokens.reserve(ex.tokens.size() + 16);
+                        ex.valid = !ex.tokens.empty() &&
+                                   css::expandShorthand(id, ex.tokens, 0, std::uint32_t(ex.tokens.size()),
+                                                        [&](PropertyId p, std::uint32_t b, std::uint32_t c) {
+                                                            ex.parts.push_back({p, {b, c}});
+                                                        });
+                    }
+                    if (!ex.valid) {
+                        // Invalid at computed-value time: its longhands are unset.
+                        Token unset;
+                        unset.type = TokenType::Ident;
+                        unset.text = "unset";
+                        ex.tokens.assign(1, unset);
+                        ex.parts.clear();
+                        std::vector<Token> probe(1, unset);
+                        css::expandShorthand(id, probe, 0, 1, [&](PropertyId p, std::uint32_t, std::uint32_t) {
+                            ex.parts.push_back({p, {0, 1}});
+                        });
+                    }
+                    const std::uint16_t slot = std::uint16_t(expanded.size());
+                    expanded.push_back(std::move(ex));
+                    Applied copy = a;
+                    copy.shorthandSlot = slot;
+                    shorthandApplied.push_back(copy);
+                    for (const auto& part : expanded.back().parts)
+                        winner[std::size_t(part.first)] = &shorthandApplied.back();
                 }
-                if (!ex.valid) {
-                    // Invalid at computed-value time: its longhands are unset.
-                    Token unset;
-                    unset.type = TokenType::Ident;
-                    unset.text = "unset";
-                    ex.tokens.assign(1, unset);
-                    ex.parts.clear();
-                    std::vector<Token> probe(1, unset);
-                    css::expandShorthand(id, probe, 0, 1, [&](PropertyId p, std::uint32_t, std::uint32_t) {
-                        ex.parts.push_back({p, {0, 1}});
-                    });
-                }
-                const std::uint16_t slot = std::uint16_t(expanded.size());
-                expanded.push_back(std::move(ex));
-                Applied copy = a;
-                copy.shorthandSlot = slot;
-                shorthandApplied.push_back(copy);
-                for (const auto& part : expanded.back().parts)
-                    winner[std::size_t(part.first)] = &shorthandApplied.back();
             }
-        }
+        };
+        pick();
 
         Ctx c{*s, parent, arena, &documentUrl, css::LengthContext(), &element};
         c.lc.rootFontSize = rootFontSize;
@@ -3130,6 +3195,39 @@ struct StyleResolver::Impl
                     s->textDecorationColorCurrent = true;
             }
         };
+
+        // Animations: none runs; each that keeps its end state (fill mode forwards or both, finite) adds the
+        // declarations of its end keyframe after the normal ones (CSS Animations 1, 3).
+        if (!keyframes.empty() && winner[std::size_t(PropertyId::AnimationName)]) {
+            run(PropertyId::AnimationName);
+            run(PropertyId::AnimationFillMode);
+            run(PropertyId::AnimationIterationCount);
+            auto split = [](const char* list, const char* initial) {
+                std::vector<std::string_view> out;
+                std::string_view v = list ? list : initial;
+                for (std::size_t at; (at = v.find(',')) != std::string_view::npos; v.remove_prefix(at + 1))
+                    out.push_back(v.substr(0, at));
+                out.push_back(v);
+                return out;
+            };
+            const auto names = split(s->animationName, "none");
+            const auto fills = split(s->animationFillMode, "none");
+            const auto counts = split(s->animationIterationCount, "1");
+            std::vector<Applied> ends;
+            for (std::size_t i = 0; i < names.size(); ++i) {
+                const std::string_view fill = fills[i % fills.size()], count = counts[i % counts.size()];
+                if ((fill != "forwards" && fill != "both") || count == "infinite" || count == "0")
+                    continue;
+                auto it = keyframes.find(std::string(names[i]));
+                if (it != keyframes.end())
+                    ends.insert(ends.end(), it->second.begin(), it->second.end());
+            }
+            if (!ends.empty()) {
+                applied.insert(applied.begin() + std::ptrdiff_t(normalEnd), ends.begin(), ends.end());
+                pick();
+                specified.reset();
+            }
+        }
 
         // Font size first (em of the other properties), then the font, the color, and the rest.
         c.lc.fontSize = parent.fontSize;
@@ -3478,6 +3576,15 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
         return n[int(s.containerType)];
     }
     case P::ContainerName: return s.containerName ? std::string(trimSpace(s.containerName)) : "none";
+    case P::AnimationName:
+    case P::AnimationFillMode:
+    case P::AnimationIterationCount: {
+        const char* v = id == P::AnimationName ? s.animationName : id == P::AnimationFillMode ? s.animationFillMode : s.animationIterationCount;
+        std::string out = v ? v : id == P::AnimationIterationCount ? "1" : "none";
+        for (std::size_t at = out.find(','); at != std::string::npos; at = out.find(',', at + 2))
+            out.insert(at + 1, " ");
+        return out;
+    }
     case P::Opacity: return formatNumber(s.opacity);
     case P::Top: return lengthText(s.top);
     case P::Right: return lengthText(s.right);

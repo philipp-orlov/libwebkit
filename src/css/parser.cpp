@@ -364,6 +364,8 @@ private:
         } else if (name == "supports") {
             if (supports(preludeBegin, preludeEnd))
                 inner(condition);
+        } else if ((name == "keyframes" || name == "-webkit-keyframes") && !parentSelector) {
+            keyframes(preludeBegin, preludeEnd, k + 1, close, condition);
         } else if (name == "container") {
             // [name] <condition>: the condition reads as a media query, on the size of the container.
             ContainerQuery query;
@@ -390,8 +392,53 @@ private:
         } else if (name == "font-face") {
             fontFace(k + 1, close);
         }
-        // @keyframes, @page, @property, @counter-style, @starting-style: skipped.
+        // @page, @property, @counter-style, @starting-style: skipped.
         return close + 1;
+    }
+
+    /// @keyframes: the name, then blocks of keyframe selectors (from, to, percentages).
+    void keyframes(std::size_t pb, std::size_t pe, std::size_t b, std::size_t e, std::uint32_t condition)
+    {
+        const std::size_t n = skipSpace(t(), pb, pe);
+        if (n >= pe || (t()[n].type != TokenType::Ident && t()[n].type != TokenType::String))
+            return;
+        KeyframesRule rule;
+        rule.name = t()[n].text;
+        rule.condition = condition;
+        DeclarationReader reader(t(), s_.decls, atoms_);
+        std::size_t k = b;
+        while (true) {
+            k = skipSpace(t(), k, e);
+            if (k >= e)
+                break;
+            std::size_t open = k;
+            bool isEnd = false;
+            for (; open < e && t()[open].type != TokenType::LeftBrace; ++open)
+                isEnd = isEnd || (t()[open].type == TokenType::Ident && equalsIgnoringCase(t()[open].text, "to")) ||
+                        (t()[open].type == TokenType::Percentage && t()[open].number == 100);
+            if (open >= e)
+                break;
+            const std::size_t close = matching(t(), open, e);
+            if (isEnd) {
+                const std::size_t first = s_.decls.size();
+                std::size_t d = open + 1;
+                while (d < close) {
+                    std::size_t j = d;
+                    while (j < close && t()[j].type != TokenType::Semicolon) {
+                        if (t()[j].type == TokenType::Function || t()[j].type == TokenType::LeftParen ||
+                            t()[j].type == TokenType::LeftBracket || t()[j].type == TokenType::LeftBrace)
+                            j = matching(t(), j, close);
+                        ++j;
+                    }
+                    reader.declaration(d, j);
+                    d = j + 1;
+                }
+                if (s_.decls.size() > first)
+                    rule.end.emplace_back(std::uint32_t(first), std::uint32_t(s_.decls.size() - first));
+            }
+            k = close + 1;
+        }
+        s_.keyframes.push_back(std::move(rule));
     }
 
     void importRule(std::size_t b, std::size_t e, std::uint32_t condition)

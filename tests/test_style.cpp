@@ -250,6 +250,21 @@ int main()
         CHECK_EQ(wide.value("span", "color"), "rgb(0, 255, 0)");
     }
     {
+        // Animations do not run: one that keeps its end state (forwards or both, finite) shows its end keyframe,
+        // above the normal declarations and below the important ones.
+        Page p("<p id=a>x</p><p id=b>x</p><p id=c>x</p><p id=d>x</p><p id=e>x</p>",
+               "@keyframes show { from { opacity: 0 } 50% { opacity: .5 } to { opacity: 1; color: red } }"
+               " p { opacity: 0 } #a { animation: show 1s ease-out forwards } #b { animation: show 1s }"
+               " #c { animation: show 1s infinite both } @keyframes s2 { 100% { opacity: .25 } }"
+               " #d { animation-name: x, show; animation-fill-mode: both; opacity: .5 !important }"
+               " #e { animation: .2s cubic-bezier(.5, 0, 1, 1) s2 both, 1s none }");
+        CHECK_EQ(p.value("#a", "opacity") + " " + p.value("#a", "color"), "1 rgb(255, 0, 0)");
+        CHECK_EQ(p.value("#b", "opacity") + " " + p.value("#c", "opacity"), "0 0");
+        CHECK_EQ(p.value("#d", "opacity") + " " + p.value("#d", "color"), "0.5 rgb(255, 0, 0)");
+        CHECK_EQ(p.value("#e", "opacity") + " " + p.value("#e", "animation-name") + "|" + p.value("#e", "animation-fill-mode"),
+                 "0.25 s2, none|both, none");
+    }
+    {
         // An id after a class or a tag is in the same compound selector.
         Page d("<i id=e class=c></i><i id=f></i>", ".c#e { width: 1px } i#f { width: 2px }");
         CHECK_EQ(d.value("#e", "width"), "1px");

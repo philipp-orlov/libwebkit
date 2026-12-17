@@ -755,6 +755,81 @@ bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, 
         return pair(t, begin, count, P::AlignContent, P::JustifyContent, emit);
     case P::PlaceSelf:
         return pair(t, begin, count, P::AlignSelf, P::JustifySelf, emit);
+    case P::Animation: {
+        // Each animation of the list: its name, fill mode and iteration count are kept; times, timing functions,
+        // directions and play states are read and dropped. The longhands get new comma lists at the end of `t`.
+        struct One
+        {
+            Token name, fill, count;
+        };
+        std::vector<One> list;
+        // The values of each animation, split at the commas of the top level.
+        std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> groups(1);
+        for (const auto& v : values(t, begin, count)) {
+            if (t[v.first].type == TokenType::Comma)
+                groups.emplace_back();
+            else
+                groups.back().push_back(v);
+        }
+        for (const auto& group : groups) {
+            One one;
+            one.name.type = one.fill.type = TokenType::Ident;
+            one.name.text = one.fill.text = "none";
+            one.count.type = TokenType::Number;
+            one.count.number = 1;
+            one.count.isInteger = true;
+            bool haveName = false, haveFill = false, haveCount = false, haveTiming = false, haveDirection = false,
+                 havePlay = false;
+            int times = 0;
+            for (const auto& v : group) {
+                const Token& x = t[v.first];
+                if (v.second - v.first != 1 && x.type != TokenType::Function)
+                    return false;
+                if (x.type == TokenType::Dimension && (x.unit == Unit::S || x.unit == Unit::Ms) && times < 2) {
+                    ++times;
+                } else if (!haveTiming && (x.type == TokenType::Function ||
+                                           isKeyword(x, {"ease", "ease-in", "ease-out", "ease-in-out", "linear",
+                                                         "step-start", "step-end"}))) {
+                    if (x.type == TokenType::Function && !equalsIgnoringCase(x.text, "cubic-bezier") &&
+                        !equalsIgnoringCase(x.text, "steps") && !equalsIgnoringCase(x.text, "linear"))
+                        return false;
+                    haveTiming = true;
+                } else if (!haveCount && ((x.type == TokenType::Number && x.number >= 0) || isKeyword(x, {"infinite"}))) {
+                    one.count = x;
+                    haveCount = true;
+                } else if (!haveDirection && isKeyword(x, {"normal", "reverse", "alternate", "alternate-reverse"})) {
+                    haveDirection = true;
+                } else if (!haveFill && isKeyword(x, {"none", "forwards", "backwards", "both"})) {
+                    one.fill = x;
+                    haveFill = true;
+                } else if (!havePlay && isKeyword(x, {"running", "paused"})) {
+                    havePlay = true;
+                } else if (!haveName && (x.type == TokenType::Ident || x.type == TokenType::String) &&
+                           !isKeyword(x, {"initial", "inherit", "unset", "revert", "revert-layer", "default"})) {
+                    one.name = x;
+                    haveName = true;
+                } else {
+                    return false;
+                }
+            }
+            list.push_back(one);
+        }
+        Token comma;
+        comma.type = TokenType::Comma;
+        auto emitList = [&](PropertyId p, Token One::*field) {
+            const std::uint32_t first = std::uint32_t(t.size());
+            for (std::size_t i = 0; i < list.size(); ++i) {
+                if (i)
+                    t.push_back(comma);
+                t.push_back(list[i].*field);
+            }
+            emit(p, first, std::uint32_t(t.size()) - first);
+        };
+        emitList(P::AnimationName, &One::name);
+        emitList(P::AnimationFillMode, &One::fill);
+        emitList(P::AnimationIterationCount, &One::count);
+        return true;
+    }
     case P::Container: {
         // <name> [ / <type> ]: the type is normal when it is not given.
         auto v = values(t, begin, count);
