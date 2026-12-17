@@ -4362,6 +4362,14 @@ define('DOMStringList', DOMStringList);
     });
 }
 
+// ------------------------------------------------------------------------------------------------ WebAssembly ---
+// libwasm's WebAssembly object (wasm::js), made at its first use.
+{
+    const make = global.__webAssembly;
+    delete global.__webAssembly;
+    lazy(['WebAssembly'], () => define('WebAssembly', make()));
+}
+
 // --------------------------------------------------------------------------------------------- DOM lists ---
 // The lists of the DOM are arrays inside (their indexes are fast), but no arrays to scripts, as in the browsers:
 // Array.isArray says false (scripts tell a list from an array so).

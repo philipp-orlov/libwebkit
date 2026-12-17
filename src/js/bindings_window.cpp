@@ -20,6 +20,7 @@
 #include "hash/digests.hpp"
 #include "js/bindings_internal.hpp"
 #include "net/loader.hpp"
+#include "wasm/js.hpp"
 #include "webkit/platform.hpp"
 
 namespace webkit {
@@ -554,6 +555,8 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             std::memcpy(buffer.bytes().data, out, n);
             return buffer;
         }, 2);
+        // The WebAssembly object, libwasm's (the prelude makes it at its first use).
+        method(g, "__webAssembly", [this](CallInfo&) { return wasm::js::makeWebAssembly(ctx); });
     }
 
     // performance

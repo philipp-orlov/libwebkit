@@ -201,6 +201,24 @@ int main()
                  "true a b a b [object SVGAnimatedString] true|svg http://www.w3.org/2000/svg 0 0 4 4 path true");
     }
     {
+        // WebAssembly (libwasm's wasm::js), made at its first use: a module with add(a, b) and a memory, compiled,
+        // instantiated, from a Response, a memory that grows, and a module that does not compile.
+        Host h("<p>x</p>");
+        CHECK_EQ(h.run("const lazy = typeof Object.getOwnPropertyDescriptor(globalThis, 'WebAssembly').get;"
+                       " const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 7, 1, 0x60, 2, 0x7f, 0x7f, 1, 0x7f, 3, 2, 1, 0,"
+                       " 5, 3, 1, 0, 1, 7, 13, 2, 3, 0x61, 0x64, 0x64, 0, 0, 3, 0x6d, 0x65, 0x6d, 2, 0,"
+                       " 10, 9, 1, 7, 0, 0x20, 0, 0x20, 1, 0x6a, 0x0b]);"
+                       " const m = new WebAssembly.Module(bytes), i = new WebAssembly.Instance(m), mem = i.exports.mem;"
+                       " const before = mem.buffer.byteLength; mem.grow(1);"
+                       " try { new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 2, 0, 0, 0])); }"
+                       " catch (e) { console.log(e instanceof WebAssembly.CompileError, e.name); }"
+                       " WebAssembly.instantiateStreaming(new Response(bytes)).then(({ instance }) => console.log(lazy,"
+                       " WebAssembly.validate(bytes), WebAssembly.validate(new Uint8Array([1, 2])), i.exports.add(2, 40),"
+                       " WebAssembly.Module.exports(m).map((e) => e.name + ':' + e.kind).join(), before, mem.buffer.byteLength,"
+                       " instance.exports.add(-1, 1), String(WebAssembly)))"),
+                 "true CompileError|function true false 42 add:function,mem:memory 65536 131072 0 [object WebAssembly]");
+    }
+    {
         // The event handler properties: of an element, the document and the window; a value that is no function is null;
         // elements, SVG elements and the document share the accessors; the helpers that make them are gone.
         Host h("<p>x</p>");

@@ -7,3 +7,6 @@
 [submodule "deps/libscript"]
 	path = deps/libscript
 	url = https://github.com/philipp-orlov/libscript.git
+[submodule "deps/libwasm"]
+	path = deps/libwasm
+	url = https://github.com/philipp-orlov/libwasm.git
