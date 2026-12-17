@@ -702,6 +702,22 @@ bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, 
             }
             return true;
         }
+        if (first.size() >= 3) {
+            // "right 10px bottom 4px", "right 10px top": an edge keyword takes the length after it as its offset.
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> groups;
+            for (std::size_t k = 0; k < first.size(); ++k) {
+                const bool edge = isKeyword(t[first[k].first], {"left", "right", "top", "bottom"});
+                if (edge && k + 1 < first.size() && !isKeyword(t[first[k + 1].first], {"left", "right", "top", "bottom", "center"})) {
+                    groups.push_back({first[k].first, first[k + 1].second});
+                    ++k;
+                } else {
+                    groups.push_back(first[k]);
+                }
+            }
+            if (groups.size() != 2)
+                return false;
+            first = std::move(groups);
+        }
         const bool swap = isKeyword(t[first[0].first], {"top", "bottom"}) || isKeyword(t[first[1].first], {"left", "right"});
         const auto& x = swap ? first[1] : first[0];
         const auto& y = swap ? first[0] : first[1];

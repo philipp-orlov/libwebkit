@@ -191,7 +191,7 @@ int main()
         CHECK_EQ(p.value(".v", "padding-left"), "12px");
         CHECK_EQ(p.value(".v", "color"), "rgb(1, 2, 3)");
         CHECK_EQ(p.value("p", "margin-right"), "5px");
-        CHECK_EQ(p.value("p", "width"), "calc(50% + -10px)");
+        CHECK_EQ(p.value("p", "width"), "calc(50% - 10px)");
         CHECK_EQ(p.value("p", "background-color"), "rgb(1, 2, 3)");
         CHECK_EQ(p.value("p", "background-image"), "url(\"http://h/a.png\")");
         CHECK_EQ(p.value("p", "--gap"), "12px");
@@ -213,6 +213,28 @@ int main()
         CHECK_EQ(p.value("#a", "background-image"), "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 40%)");
         CHECK_EQ(p.value("#b", "background-image"), "radial-gradient(rgb(255, 255, 255), rgb(0, 0, 0))");
         CHECK_EQ(p.value("#c", "background-image"), "repeating-linear-gradient(45deg, rgb(255, 0, 0) 0%, rgb(0, 255, 0) 10%)");
+    }
+    {
+        // The computed position, repeat and size of a background.
+        Page p("<i id=a></i><i id=b></i><i id=c></i>",
+               "#a { background: url(a.png) no-repeat right 5px / cover } "
+               "#b { background-position: 10% 20px; background-repeat: repeat-x; background-size: 30px } "
+               "#c { background-size: 1px 50% }");
+        CHECK_EQ(p.value("#a", "background-position"), "100% 5px");
+        CHECK_EQ(p.value("#a", "background-repeat"), "no-repeat");
+        CHECK_EQ(p.value("#a", "background-size"), "cover");
+        CHECK_EQ(p.value("#b", "background-position"), "10% 20px");
+        CHECK_EQ(p.value("#b", "background-position-x"), "10%");
+        CHECK_EQ(p.value("#b", "background-position-y"), "20px");
+        CHECK_EQ(p.value("#b", "background-repeat"), "repeat-x");
+        CHECK_EQ(p.value("#b", "background-size"), "30px");
+        CHECK_EQ(p.value("#c", "background-size"), "1px 50%");
+        CHECK_EQ(p.value("#c", "background-position"), "0% 0%");
+        Page q("<i id=a></i>", "#a { background-position: right 10px bottom 4px }");
+        CHECK_EQ(q.value("#a", "background-position"), "calc(100% - 10px) calc(100% - 4px)");
+        Page r("<i id=a></i><i id=b></i>", "#a { background-position: bottom 4px right } #b { background-position: center top 25% }");
+        CHECK_EQ(r.value("#a", "background-position"), "100% calc(100% - 4px)");
+        CHECK_EQ(r.value("#b", "background-position"), "50% 25%");
     }
     {
         const char* css = "p { color: red } @media (max-width: 600px) { p { color: blue } } "

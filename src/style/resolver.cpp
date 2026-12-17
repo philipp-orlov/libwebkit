@@ -3228,7 +3228,10 @@ std::string lengthText(const Length& l, const char* autoText = "auto")
     switch (l.kind) {
     case Length::Fixed: return px(l.px);
     case Length::Percent: return formatNumber(l.percent) + "%";
-    case Length::Calc: return "calc(" + formatNumber(l.percent) + "% + " + px(l.px) + ")";
+    case Length::Calc:
+        if (l.px == 0)
+            return formatNumber(l.percent) + "%";
+        return "calc(" + formatNumber(l.percent) + (l.px < 0 ? "% - " : "% + ") + px(std::fabs(l.px)) + ")";
     case Length::None: return "none";
     case Length::MinContent: return "min-content";
     case Length::MaxContent: return "max-content";
@@ -3369,6 +3372,18 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
         if (s.backgroundImage.url)
             return "url(\"" + std::string(s.backgroundImage.url) + "\")";
         return s.backgroundImage.gradient ? gradientText(*s.backgroundImage.gradient) : "none";
+    case P::BackgroundPositionX: return lengthText(s.backgroundPositionX);
+    case P::BackgroundPositionY: return lengthText(s.backgroundPositionY);
+    case P::BackgroundPosition: return lengthText(s.backgroundPositionX) + " " + lengthText(s.backgroundPositionY);
+    case P::BackgroundRepeat: {
+        static const char* n[] = {"repeat", "repeat-x", "repeat-y", "no-repeat"};
+        return n[int(s.backgroundRepeat)];
+    }
+    case P::BackgroundSize:
+        if (s.backgroundSizeKind != BackgroundSizeKind::Lengths)
+            return s.backgroundSizeKind == BackgroundSizeKind::Cover ? "cover" : "contain";
+        return lengthText(s.backgroundSizeW) +
+               (s.backgroundSizeH.kind == Length::Auto ? std::string() : " " + lengthText(s.backgroundSizeH));
     case P::FontFamily: return s.fontFamily;
     case P::FontSize: return px(s.fontSize);
     case P::FontWeight: return std::to_string(s.fontWeight);
