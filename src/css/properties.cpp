@@ -70,6 +70,8 @@ const std::unordered_map<std::string_view, PropertyId>& nameMap()
             {"-webkit-box-sizing", PropertyId::BoxSizing}, {"-moz-box-sizing", PropertyId::BoxSizing},
             {"-webkit-order", PropertyId::Order}, {"-webkit-filter", PropertyId::Filter},
             {"-webkit-clip-path", PropertyId::ClipPath}, {"-webkit-hyphens", PropertyId::Hyphens},
+            // Only whether there is a mask matters (see ComputedStyle::masked): the shorthands stand for it.
+            {"-webkit-mask-image", PropertyId::MaskImage}, {"mask", PropertyId::MaskImage}, {"-webkit-mask", PropertyId::MaskImage},
             {"text-decoration-thickness", PropertyId::Unknown}, {"text-wrap", PropertyId::Unknown},
         };
         for (const auto& a : aliases)
@@ -693,7 +695,8 @@ bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, 
         return pair(t, begin, count, P::RowGap, P::ColumnGap, emit);
     case P::ListStyle:
         return anyOrder(t, begin, count,
-                        {{P::ListStylePosition, isListPosition}, {P::ListStyleImage, isImage}, {P::ListStyleType, isListType}},
+                        // The type first: a lone "none" is the type's (and the image's initial value is none too).
+                        {{P::ListStylePosition, isListPosition}, {P::ListStyleType, isListType}, {P::ListStyleImage, isImage}},
                         emit);
     case P::Overflow:
         return pair(t, begin, count, P::OverflowX, P::OverflowY, emit);

@@ -85,7 +85,8 @@ table { border-color: gray; }
 td, th { border-color: gray; }
 thead, tbody, tfoot, tr { border-color: inherit; }
 table[border] { border-style: outset; border-width: 1px; }
-table[border] td, table[border] th { border-style: inset; border-width: 1px; }
+table[border]:not([border="0"]) > tr > td, table[border]:not([border="0"]) > tr > th,
+table[border]:not([border="0"]) > * > tr > td, table[border]:not([border="0"]) > * > tr > th { border-style: inset; border-width: 1px; }
 
 input, select, button, textarea { font-family: system-ui; font-size: 13.333px; letter-spacing: normal; word-spacing: normal;
   line-height: normal; text-transform: none; text-indent: 0; text-shadow: none; display: inline-block; text-align: start;

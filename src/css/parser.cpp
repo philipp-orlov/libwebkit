@@ -949,6 +949,19 @@ const StyleSheet& userAgentStyleSheet()
     return *sheet;
 }
 
+const StyleSheet& quirksStyleSheet()
+{
+    // Tables do not inherit these in quirks mode (as the quirks.css of browsers).
+    static std::shared_ptr<StyleSheet> sheet = [] {
+        auto s = parseStyleSheet("table { font-weight: initial; font-style: initial; font-variant: initial; font-size: initial;"
+                                 " line-height: initial; white-space: initial; text-align: initial; }",
+                                 Url::parse("about:blank"), staticAtoms());
+        s->userAgent = true;
+        return s;
+    }();
+    return *sheet;
+}
+
 // --------------------------------------------------------------------------------------- declaration blocks ---
 
 DeclarationBlock* parseDeclarationBlock(std::string_view text, Document& doc)

@@ -229,6 +229,8 @@ int main()
         CHECK_EQ(h.run("localStorage.setItem('k', 'v'); localStorage.other = 5; console.log(localStorage.getItem('k'), localStorage.other, localStorage.length, Object.keys(localStorage).join())"),
                  "v 5 2 k,other");
         CHECK_EQ(h.run("sessionStorage.k = 1; console.log(sessionStorage.k, localStorage.k)"), "1 v");
+        // The prelude ran to its end: the natives it uses are gone.
+        CHECK_EQ(h.run("console.log(typeof __localStorage, typeof __sessionStorage)"), "undefined undefined");
         CHECK_EQ(h.run("const u = new URL('../a/b?x=1&y=2#h', location.href); u.searchParams.append('z', 'a b');"
                        "console.log(u.href, u.searchParams.get('y'), [...u.searchParams.keys()].join())"),
                  "http://example.test/a/b?x=1&y=2&z=a+b#h 2 x,y,z");

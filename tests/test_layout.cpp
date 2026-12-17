@@ -143,6 +143,27 @@ int main()
         CHECK_EQ(p.rect("#x"), "0,0 10x10");
     }
     {
+        // A minmax(0, 1fr) track does not grow for wide content; a 1fr track does.
+        Page p("<style>body{margin:0} .g{display:grid;width:300px} .w{width:500px;height:1px}</style>"
+               "<div class=g id=a style='grid-template-columns:100px minmax(0,1fr)'><i></i><div id=c><div class=w></div></div></div>"
+               "<div class=g id=b style='grid-template-columns:100px 1fr'><i></i><div id=d><div class=w></div></div></div>");
+        CHECK_EQ(p.rect("#c"), "100,0 200x1");
+        CHECK_EQ(p.rect("#d"), "100,1 500x1");
+        // A minmax(0, fixed) track grows only into the free space.
+        Page q("<style>body{margin:0}</style><div style='display:grid;width:300px;column-gap:10px;"
+               "grid-template-columns:minmax(0,500px) min-content'><div id=e>x</div><div style='width:40px'>y</div></div>");
+        CHECK_EQ(q.rect("#e"), "0,0 250x16");
+    }
+    {
+        // An absolute box in a flex item, which flex lays out more than once.
+        Page p("<style>body{margin:0}</style><div style='position:relative'><div style='display:flex'>"
+               "<div>x<b id=a style='position:absolute;left:5px;top:6px;width:7px;height:8px'></b>"
+               "<i id=b style='position:absolute;left:1px;top:2px;width:3px;height:4px'></i></div>"
+               "<div style='height:50px;flex:1'>y</div></div></div>");
+        CHECK_EQ(p.rect("#a"), "5,6 7x8");
+        CHECK_EQ(p.rect("#b"), "1,2 3x4");
+    }
+    {
         // An absolute or floating box with no width shrinks to its text.
         Page p("<style>body{margin:0} p{position:absolute;left:0;top:60px;margin:0;font:20px serif}</style><p>Text</p>");
         CHECK_EQ(p.rect("p"), "0,60 40x20");

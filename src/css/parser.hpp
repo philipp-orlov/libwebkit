@@ -174,6 +174,8 @@ std::shared_ptr<StyleSheet> parseStyleSheet(std::string text, const Url& baseUrl
 
 /// The style sheet of the browser (src/css/html.css), parsed once.
 const StyleSheet& userAgentStyleSheet();
+/// The rules that the user agent adds in quirks mode.
+const StyleSheet& quirksStyleSheet();
 
 /// Set by the style module: is this value valid for this longhand? Declarations that are not valid are dropped
 /// when the sheet is parsed, so an earlier fallback stays in force.

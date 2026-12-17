@@ -63,6 +63,48 @@ int main()
         CHECK_EQ(p.value("pre", "font-family"), "monospace");
     }
     {
+        // list-style: "none" is both the type and the image.
+        Page p("<ul id=a><li id=b></ul><ul id=c><li></ul><ul id=d></ul>",
+               "ul { list-style-image: url(b.png) } #a { list-style: none } #c { list-style: square inside } "
+               "#d { list-style: circle url(x.png) }");
+        CHECK_EQ(p.value("#b", "list-style-type"), "none");
+        CHECK_EQ(p.value("#b", "list-style-image"), "none");
+        CHECK_EQ(p.value("#c", "list-style-type"), "square");
+        CHECK_EQ(p.value("#c", "list-style-position"), "inside");
+        CHECK_EQ(p.value("#d", "list-style-type"), "circle");
+        CHECK(p.value("#d", "list-style-image").find("x.png") != std::string::npos);
+    }
+    {
+        // mask-image, and the shorthands that stand for it; it is not inherited.
+        Page p("<div id=a><i id=b></i></div><p id=c></p><p id=d></p><p id=e></p>",
+               "#a { -webkit-mask-image: url(x.svg) } #c { mask: url(y.svg) no-repeat center / contain } "
+               "#d { mask-image: none } #e { -webkit-mask: linear-gradient(red, blue) }");
+        CHECK_EQ(p.value("#a", "mask-image"), "url()");
+        CHECK_EQ(p.value("#b", "mask-image"), "none");
+        CHECK_EQ(p.value("#c", "mask-image"), "url()");
+        CHECK_EQ(p.value("#d", "mask-image"), "none");
+        CHECK_EQ(p.value("#e", "mask-image"), "url()");
+    }
+    {
+        // Cell borders: only of a table whose border is not zero, and not of the tables in its cells.
+        Page p("<!doctype html><table border=1><tr><td id=a><table border=0><tr><td id=b></table></table>"
+               "<table border=0><tr><td id=c></table>");
+        CHECK_EQ(p.value("#a", "border-top-style"), "inset");
+        CHECK_EQ(p.value("#b", "border-top-style"), "none");
+        CHECK_EQ(p.value("#c", "border-top-style"), "none");
+    }
+    {
+        // In quirks mode a table does not inherit text-align and the font size; in standards mode it does.
+        Page q("<center style='font-size:20px'><table><tr><td id=t>x</table></center>");
+        CHECK(q.doc->quirksMode);
+        CHECK_EQ(q.value("#t", "text-align"), "start");
+        CHECK_EQ(q.value("#t", "font-size"), "16px");
+        Page s("<!doctype html><center style='font-size:20px'><table><tr><td id=t>x</table></center>");
+        CHECK(!s.doc->quirksMode);
+        CHECK(s.value("#t", "text-align") != "start");
+        CHECK_EQ(s.value("#t", "font-size"), "20px");
+    }
+    {
         Page p("<div id=a class=c><span>s</span><em style='color: green !important'>e</em></div>",
                "div { color: red; padding: 1px 2px 3px; border: 2px solid } "
                "#a { color: blue } .c { color: yellow !important } "

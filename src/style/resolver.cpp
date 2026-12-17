@@ -1508,6 +1508,9 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
             return false;
         s.pointerEventsNone = isIdent(*t, "none");
         return true;
+    case P::MaskImage:
+        s.masked = !(n == 1 && t->type == TokenType::Ident && isIdent(*t, "none"));
+        return true;
     case P::BoxShadow:
         return shadow(c, t, n, s.boxShadow, true);
     case P::TextShadow:
@@ -1750,6 +1753,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s)
     case P::Content: d.content = s.content, d.contentImage = s.contentImage; break;
     case P::Cursor: d.cursor = s.cursor; break;
     case P::PointerEvents: d.pointerEventsNone = s.pointerEventsNone; break;
+    case P::MaskImage: d.masked = s.masked; break;
     case P::BoxShadow: d.boxShadow = s.boxShadow; break;
     case P::TextShadow: d.textShadow = s.textShadow; break;
     case P::Transform: d.transform = s.transform; break;
@@ -2570,6 +2574,8 @@ StyleResolver::StyleResolver(Document& doc, const StyleEnvironment& env, mem::Ar
     impl_->documentUrl = doc.baseUrl();
     impl_->rootFontSize = env.rootFontSize;
     impl_->addSheet(css::userAgentStyleSheet(), true, 0);
+    if (doc.quirksMode)
+        impl_->addSheet(css::quirksStyleSheet(), true, 0);
     for (const auto& sheet : sheets)
         if (sheet)
             impl_->addSheet(*sheet, false, 0);
@@ -2853,6 +2859,7 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
         return n[int(s.cursor)];
     }
     case P::PointerEvents: return s.pointerEventsNone ? "none" : "auto";
+    case P::MaskImage: return s.masked ? "url()" : "none";
     case P::Transform: return s.transform ? "matrix()" : "none";
     case P::Direction: return s.rtl ? "rtl" : "ltr";
     case P::ListStyleType: {
@@ -2861,6 +2868,8 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
                                   "disclosure-closed", "string"};
         return n[int(s.listStyleType)];
     }
+    case P::ListStylePosition: return s.listStyleInside ? "inside" : "outside";
+    case P::ListStyleImage: return s.listStyleImage ? "url(\"" + std::string(s.listStyleImage) + "\")" : "none";
     case P::VerticalAlign: {
         static const char* n[] = {"baseline", "sub", "super", "top", "text-top", "middle", "bottom", "text-bottom"};
         return s.verticalAlign == VerticalAlign::Length ? lengthText(s.verticalAlignLength) : n[int(s.verticalAlign)];

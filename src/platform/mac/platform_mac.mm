@@ -342,13 +342,24 @@ private:
 class MacRunLoop final : public RunLoop
 {
 public:
+    // Tasks and timers run in the default mode and while AppKit tracks the mouse (live resize, scrolling), but not
+    // in the mode of a modal panel: an alert() panel blocks the script of its page, which must not run meanwhile.
+    static CFArrayRef modes()
+    {
+        static CFArrayRef list = [] {
+            const void* m[] = {kCFRunLoopDefaultMode, CFSTR("NSEventTrackingRunLoopMode")};
+            return CFArrayCreate(nullptr, m, 2, &kCFTypeArrayCallBacks);
+        }();
+        return list;
+    }
+
     void post(std::function<void()> task) override
     {
-        auto* t = new std::function<void()>(std::move(task));
-        dispatch_async_f(dispatch_get_main_queue(), t, [](void* p) {
-            std::unique_ptr<std::function<void()>> f(static_cast<std::function<void()>*>(p));
-            (*f)();
+        auto shared = std::make_shared<std::function<void()>>(std::move(task));
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), modes(), ^{
+            (*shared)();
         });
+        CFRunLoopWakeUp(CFRunLoopGetMain());
     }
 
     std::uint64_t addTimer(double milliseconds, std::function<void()> task) override
@@ -367,7 +378,8 @@ public:
                 CFRelease(self);
             });
         timers_[id] = timer;
-        CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
+        for (CFIndex i = 0; i < CFArrayGetCount(modes()); ++i)
+            CFRunLoopAddTimer(CFRunLoopGetMain(), timer, static_cast<CFStringRef>(CFArrayGetValueAtIndex(modes(), i)));
         return id;
     }
 

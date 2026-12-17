@@ -333,7 +333,11 @@ std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::v
     for (std::size_t i = 0; i < n; ++i) {
         const GridTrack& t = tracks[i];
         const float fixed = trackFixed(t, available);
-        if (fixed >= 0) {
+        if (fixed >= 0 && t.hasMin) {
+            // minmax(min, fixed): from the minimum (a fixed one, or the content's below) up to the maximum.
+            size[i] = std::max(0.f, trackFixed(GridTrack{t.minKind, t.minValue}, available));
+            growLimit[i] = std::max(size[i], fixed);
+        } else if (fixed >= 0) {
             size[i] = growLimit[i] = fixed;
         } else if (t.kind == GridTrack::Fr) {
             frTotal += t.value;
@@ -350,8 +354,13 @@ std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::v
         if (span != 1)
             continue;
         const GridTrack& t = tracks[std::size_t(start)];
-        if (trackFixed(t, available) >= 0)
+        if (trackFixed(t, available) >= 0) {
+            if (t.hasMin && trackFixed(GridTrack{t.minKind, t.minValue}, available) < 0) {
+                size[std::size_t(start)] = std::max(size[std::size_t(start)], content(p, t.minKind != GridTrack::MaxContent));
+                growLimit[std::size_t(start)] = std::max(growLimit[std::size_t(start)], size[std::size_t(start)]);
+            }
             continue;
+        }
         const bool minOnly = t.kind == GridTrack::MinContent || (t.kind == GridTrack::Fr && !t.hasMin);
         if (t.kind == GridTrack::Fr) {
             // fr tracks have a minimum of their items' min-content (minmax(auto, 1fr)).
@@ -385,6 +394,22 @@ std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::v
         used += v;
     if (available >= 0) {
         float free = available - used;
+        // minmax() tracks with a fixed maximum grow first, equally, up to their maximum.
+        for (int round = 0; round < 8 && free > 0.01f; ++round) {
+            std::size_t growing = 0;
+            for (std::size_t i = 0; i < n; ++i)
+                growing += tracks[i].hasMin && trackFixed(tracks[i], available) >= 0 && size[i] < growLimit[i];
+            if (!growing)
+                break;
+            const float share = free / float(growing);
+            for (std::size_t i = 0; i < n; ++i) {
+                if (!tracks[i].hasMin || trackFixed(tracks[i], available) < 0 || size[i] >= growLimit[i])
+                    continue;
+                const float add = std::min(share, growLimit[i] - size[i]);
+                size[i] += add;
+                free -= add;
+            }
+        }
         if (frTotal > 0 && free > 0) {
             // fr: the leftover space by flex factor (tracks below their minimum keep it).
             float frSpace = free;

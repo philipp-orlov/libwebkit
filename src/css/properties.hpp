@@ -68,7 +68,8 @@ namespace webkit::css {
     X(ColumnCount, "column-count", false) X(Filter, "filter", false) X(ClipPath, "clip-path", false)                 \
     X(Isolation, "isolation", false) X(Contain, "contain", false) X(ContentVisibility, "content-visibility", false)   \
     X(WebkitLineClamp, "-webkit-line-clamp", false) X(TabSize, "tab-size", true) X(ColorScheme, "color-scheme", true) \
-    X(AccentColor, "accent-color", true) X(CaretColor, "caret-color", true) X(Hyphens, "hyphens", true)
+    X(AccentColor, "accent-color", true) X(CaretColor, "caret-color", true) X(Hyphens, "hyphens", true)              \
+    X(MaskImage, "mask-image", false)
 
 // Shorthands: X(Id, "name")
 #define WEBKIT_SHORTHANDS(X)                                                                                           \

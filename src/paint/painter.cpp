@@ -263,7 +263,8 @@ private:
     {
         if (s.boxShadow && !s.boxShadow->inset)
             shadow(*s.boxShadow, x, y, w, h, r);
-        if (!canvasPainted) {
+        // A mask (not drawn) would show only parts of the background: icons are a background color under an image mask.
+        if (!canvasPainted && !s.masked) {
             if (!s.backgroundColor.transparent()) {
                 DisplayItem item;
                 item.kind = DisplayItem::Kind::Rect;

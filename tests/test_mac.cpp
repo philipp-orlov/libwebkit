@@ -77,7 +77,9 @@ int main()
                         "<div style='width:50px;height:50px;background:rgb(255,0,0)'></div>"
                         "<div style='position:absolute;left:100px;top:0;width:50px;height:50px;border-radius:25px;"
                         "background:linear-gradient(to right, rgb(0,0,255), rgb(0,0,255))'></div>"
-                        "<p style='position:absolute;left:0;top:60px;margin:0;font:20px Helvetica;color:#000'>Text</p>",
+                        "<p style='position:absolute;left:0;top:60px;margin:0;font:20px Helvetica;color:#000'>Text</p>"
+                        "<i style='position:absolute;left:160px;top:0;width:30px;height:30px;background:red;"
+                        "-webkit-mask-image:url(icon.svg)'></i>",
                         "about:blank");
     runUntil(mac.runLoop(), [&] { return done.finished; });
     CHECK(done.finished);
@@ -97,6 +99,7 @@ int main()
         CHECK_EQ(pixel(shot, 150, 50), "255,255,255"); // beside it
         CHECK_EQ(pixel(shot, 250, 50), "0,0,255");     // the middle of the circle
         CHECK_EQ(pixel(shot, 202, 2), "255,255,255");  // its rounded corner
+        CHECK_EQ(pixel(shot, 350, 30), "255,255,255"); // a masked box: no mask is drawn, so no background either
         // Some dark pixels where the text is.
         int dark = 0;
         for (int y = 120; y < 170; ++y)

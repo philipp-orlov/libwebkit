@@ -705,8 +705,8 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             storage.setPrototype(proto);
             return storage;
         };
-        g.defineProperty("__localStorage", make(false), script::PropertyFlags::None);
-        g.defineProperty("__sessionStorage", make(true), script::PropertyFlags::None);
+        g.defineProperty("__localStorage", make(false), script::PropertyFlags::Hidden);
+        g.defineProperty("__sessionStorage", make(true), script::PropertyFlags::Hidden);
     }
 
     // URL

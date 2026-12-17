@@ -478,11 +478,12 @@ void addPositioned(LayoutContext& ctx, LayoutBox* box)
             }
         }
     }
-    box->nextPositioned = nullptr;
-    // Append, to keep tree order.
+    // Append, to keep tree order. A box that is laid out again (flex, grid and tables do that) is in the list already.
     LayoutBox** tail = &cb->positioned;
-    while (*tail)
-        tail = &(*tail)->nextPositioned;
+    for (; *tail; tail = &(*tail)->nextPositioned)
+        if (*tail == box)
+            return;
+    box->nextPositioned = nullptr;
     *tail = box;
 }
 

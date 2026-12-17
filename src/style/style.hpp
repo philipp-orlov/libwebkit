@@ -200,6 +200,7 @@ struct ComputedStyle
     const char* listStyleImage = nullptr;
     Cursor cursor = Cursor::Auto;
     bool pointerEventsNone = false;
+    bool masked = false;  ///< mask-image is not none: the engine draws no masks, so it leaves out the background
     WordBreak wordBreak = WordBreak::Normal;
     bool overflowWrapAnywhere = false;
     bool borderCollapse = false;
