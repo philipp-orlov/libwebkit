@@ -178,7 +178,7 @@ private:
 
     // Subresources.
     std::uint64_t loadResource(const Url& url, std::function<void(ResourceResponse&&)> done, bool counts = true);
-    void loadStyleSheet(Element& link);
+    void loadStyleSheet(Element& link);  ///< also the fetch of a <link rel=preload>, which fires load or error
     void loadImports(const std::shared_ptr<css::StyleSheet>& sheet, std::function<void()> done);
     void loadFonts(const std::shared_ptr<css::StyleSheet>& sheet);
     void loadImage(Element& img);

@@ -927,7 +927,8 @@ std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResp
 void Page::loadStyleSheet(Element& link)
 {
     const std::string_view rel = link.attribute(names::rel);
-    if (!hasToken(rel, "stylesheet") || hasToken(rel, "alternate"))
+    const bool preload = hasToken(rel, "preload") && !trimSpace(link.attribute(names::as)).empty();
+    if (!preload && (!hasToken(rel, "stylesheet") || hasToken(rel, "alternate")))
         return;
     const std::string_view href = trimSpace(link.attribute(names::href));
     if (href.empty())
@@ -935,6 +936,12 @@ void Page::loadStyleSheet(Element& link)
     const Url url = doc_->completeUrl(href);
     if (!url.valid)
         return;
+    if (preload) {
+        // (Pages wait for it to make the link a stylesheet: <link rel=preload as=style onload="this.rel='stylesheet'">.)
+        Ref<Element> keep(&link);
+        loadResource(url, [this, keep](ResourceResponse&& r) { fireSimpleEvent(*keep, r.status == 0 || r.status >= 400 ? "error" : "load"); });
+        return;
+    }
     ElementRare& rare = link.rare();
     if (rare.sheet && rare.sheet->baseUrl.href() == url.href())
         return;

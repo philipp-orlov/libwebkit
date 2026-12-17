@@ -109,6 +109,7 @@ int main()
                "text/html; charset=utf-8");
     });
     server.onGet("/style.css", [](http::HttpContext& c) { c.text("#p { color: rgb(1, 2, 3); width: 120px }", "text/css"); });
+    server.onGet("/late.css", [](http::HttpContext& c) { c.text("#p { background-color: rgb(4, 5, 6) }", "text/css"); });
     std::atomic<int> mediaLoads{0};
     server.onGet("/media.css", [&mediaLoads](http::HttpContext& c) {
         ++mediaLoads;
@@ -221,6 +222,14 @@ int main()
                             "sh.ownerNode.localName, sh.cssRules.length, sh.cssRules[0].selectorText].join()"),
                  std::string("\"1,true,link,1,#p\""));
         CHECK_EQ(eval(view, "userEarly"), std::string("\"loading\""));
+        // A preloaded style sheet: load, then the page makes it a stylesheet; a preload with no `as` is not fetched.
+        eval(view, "window.pre = []; const pl = document.createElement('link'); pl.rel = 'preload'; pl.as = 'style'; pl.href = '/late.css';"
+                   " pl.onload = () => { pre.push('load'); pl.onload = null; pl.rel = 'stylesheet'; };"
+                   " const pn = document.createElement('link'); pn.rel = 'preload'; pn.href = '/late.css'; pn.onload = () => pre.push('no as');"
+                   " document.head.append(pl, pn); 0");
+        runUntil([&] { return eval(view, "getComputedStyle(document.getElementById('p')).backgroundColor") == "\"rgb(4, 5, 6)\""; }, 2000);
+        CHECK_EQ(eval(view, "pre.join() + ' ' + getComputedStyle(document.getElementById('p')).backgroundColor"),
+                 std::string("\"load rgb(4, 5, 6)\""));
         CHECK(runUntil([&] { return !messages.bodies.empty(); }));
         CHECK_EQ(messages.bodies[0], std::string("{\"loaded\":true}"));
         CHECK_EQ(d.events.size() >= 3 ? d.events[0] + " " + d.events[1] + " " + d.events[2] : std::string(), std::string("start commit finish"));
