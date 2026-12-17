@@ -312,6 +312,7 @@ private:
             k = j + 1;
         }
         if (rule && s_.decls.size() > declStart) {
+            rule->layer = layer_;
             rule->declBegin = std::uint32_t(declStart);
             rule->declCount = std::uint32_t(s_.decls.size() - declStart);
             s_.rules.push_back(std::move(*rule));
@@ -339,6 +340,9 @@ private:
         if (k >= e || t()[k].type == TokenType::Semicolon) {
             if (name == "import" && !parentSelector)
                 importRule(preludeBegin, preludeEnd, condition);
+            else if (name == "layer")
+                for (const std::string& n : layerNames(preludeBegin, preludeEnd))
+                    layer(n);  // "@layer a, b;" gives the layers their order
             return k + 1;
         }
         const std::size_t close = matching(t(), k, e);
@@ -359,7 +363,13 @@ private:
         } else if (name == "supports") {
             if (supports(preludeBegin, preludeEnd))
                 inner(condition);
-        } else if (name == "layer" || name == "scope" || name == "-moz-document") {
+        } else if (name == "layer") {
+            const std::vector<std::string> names = layerNames(preludeBegin, preludeEnd);
+            const std::uint32_t outer = layer_;
+            layer_ = layer(names.empty() ? std::string_view() : std::string_view(names[0]));
+            inner(condition);
+            layer_ = outer;
+        } else if (name == "scope" || name == "-moz-document") {
             inner(condition);
         } else if (name == "font-face") {
             fontFace(k + 1, close);
@@ -517,8 +527,46 @@ private:
         return !scratch.empty() || id == PropertyId::Custom;
     }
 
+    /// The index in StyleSheet::layers of the layer "name" in the current layer; registered when it is new. An
+    /// empty name makes an anonymous layer, which no other rule can name.
+    std::uint32_t layer(std::string_view name)
+    {
+        std::string full = s_.layers[layer_];
+        if (!full.empty())
+            full += '.';
+        if (name.empty())
+            full += "\x01" + std::to_string(anonymousLayers_++);
+        else
+            full += name;
+        auto it = std::find(s_.layers.begin(), s_.layers.end(), full);
+        if (it != s_.layers.end())
+            return std::uint32_t(it - s_.layers.begin());
+        s_.layers.push_back(std::move(full));
+        return std::uint32_t(s_.layers.size() - 1);
+    }
+
+    /// The names of an @layer prelude ("a, b.c"), as written.
+    std::vector<std::string> layerNames(std::size_t b, std::size_t e)
+    {
+        std::vector<std::string> names(1);
+        for (std::size_t k = b; k < e; ++k) {
+            const Token& tok = t()[k];
+            if (tok.type == TokenType::Comma)
+                names.emplace_back();
+            else if (tok.type == TokenType::Ident)
+                names.back() += tok.text;
+            else if (tok.type == TokenType::Delim && tok.delim == '.')
+                names.back() += '.';
+        }
+        if (names.size() == 1 && names[0].empty())
+            names.clear();
+        return names;
+    }
+
     StyleSheet& s_;
     AtomTable& atoms_;
+    std::uint32_t layer_ = 0;  ///< the layer of the rules being read: an index into StyleSheet::layers
+    std::uint32_t anonymousLayers_ = 0;
 };
 
 // --------------------------------------------------------------------------------------------------- media ---

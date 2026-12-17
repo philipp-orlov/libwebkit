@@ -2273,6 +2273,7 @@ struct RuleRef
     bool userAgent;
     bool inner = false;  ///< from a shadow tree, for its host (:host) or the elements in its slots: below outer rules
     bool multi = false;  ///< in more than one bucket (the keys of :is() or :where()): an element can meet it twice
+    std::uint16_t layer = 0;  ///< its cascade layer: an index into Impl::layers; 0: none
 };
 
 /// The rules of one tree, by the key of their subject compound.
@@ -2397,6 +2398,14 @@ struct StyleResolver::Impl
     std::unordered_map<const Node*, RuleSet*> scopes;  ///< the shadow trees: their rules
     std::map<std::vector<const css::StyleSheet*>, std::unique_ptr<RuleSet>> scopeSets;  ///< by their sheets
     std::uint32_t order = 0;
+    /// The cascade layers of all sheets, as a tree; node 0 is the root, the rules of no layer.
+    struct LayerNode
+    {
+        std::string name;
+        std::vector<std::uint16_t> children;
+    };
+    std::vector<LayerNode> layers{1};
+    std::vector<std::uint32_t> layerRank{0};  ///< by node: a higher rank wins for normal declarations
     float rootFontSize = 16;
     Url documentUrl;
 
@@ -2404,6 +2413,7 @@ struct StyleResolver::Impl
     std::vector<const RuleRef*> matched;
     std::vector<const RuleRef*> before, after, placeholder;
     std::vector<Applied> applied;
+    std::vector<const RuleRef*> importantRules;
     std::vector<Token> substituted;
 
     Impl(Document& d, const StyleEnvironment& e, mem::Arena& a) : doc(d), env(e), arena(a) {}
@@ -2425,6 +2435,44 @@ struct StyleResolver::Impl
         addSheet(sheet, userAgent, depth, userAgent ? ua : author);
     }
 
+    /// The node of a layer by its full name ("a.b"), made when it is new.
+    std::uint16_t layerNode(std::string_view full)
+    {
+        std::uint16_t node = 0;
+        while (!full.empty()) {
+            const std::size_t dot = full.find('.');
+            const std::string_view part = full.substr(0, dot);
+            full = dot == std::string_view::npos ? std::string_view() : full.substr(dot + 1);
+            auto& kids = layers[node].children;
+            auto it = std::find_if(kids.begin(), kids.end(), [&](std::uint16_t k) { return layers[k].name == part; });
+            if (it != kids.end()) {
+                node = *it;
+                continue;
+            }
+            if (layers.size() >= 0xFFFF)
+                return node;
+            layers.push_back(LayerNode{std::string(part), {}});
+            const std::uint16_t made = std::uint16_t(layers.size() - 1);
+            layers[node].children.push_back(made);
+            node = made;
+        }
+        return node;
+    }
+
+    /// The ranks of the layers: earlier layers lose to later ones, a layer's sublayers lose to its own rules, and
+    /// the rules of no layer win (CSS Cascade 5, 6.4).
+    void rankLayers()
+    {
+        layerRank.assign(layers.size(), 0);
+        std::uint32_t next = 0;
+        auto visit = [&](auto& self, std::uint16_t node) -> void {
+            for (std::uint16_t k : layers[node].children)
+                self(self, k);
+            layerRank[node] = next++;
+        };
+        visit(visit, 0);
+    }
+
     void addSheet(const css::StyleSheet& sheet, bool userAgent, int depth, RuleSet& into)
     {
         if (depth > 8 || !css::evaluate(sheet.media, env.media))
@@ -2439,12 +2487,23 @@ struct StyleResolver::Impl
                 addSheet(*imp.sheet, userAgent, depth + 1, into);
         }
         const std::uint16_t index = std::uint16_t(sheets.size());
+        // The sheet's layers in the tree; an anonymous layer is its sheet's own.
+        std::vector<std::uint16_t> layerIds(sheet.layers.size(), 0);
+        for (std::size_t i = 1; i < sheet.layers.size(); ++i) {
+            std::string full = sheet.layers[i];
+            for (std::size_t at = full.find('\x01'); at != std::string::npos; at = full.find('\x01', at + 1))
+                full.insert(at + 1, std::to_string(index) + "-");
+            layerIds[i] = layerNode(full);
+        }
+        if (sheet.layers.size() > 1)
+            rankLayers();
         std::vector<BucketKey> keys;
         sheets.push_back(SheetEntry{&sheet, std::vector<std::int8_t>(sheet.conditions.size(), -1)});
         sheets.back().conditions[0] = 1;
         for (const css::StyleRule& rule : sheet.rules) {
             for (const css::Selector& sel : rule.selectors) {
                 RuleRef ref{&sel, &rule, order++, index, userAgent};
+                ref.layer = layerIds[rule.layer];
                 if (sel.pseudoElement == css::Pseudo::Slotted) {
                     ref.inner = true;
                     into.slotted.push_back(ref);
@@ -2603,13 +2662,15 @@ struct StyleResolver::Impl
         }
     }
 
-    static void sortRules(std::vector<const RuleRef*>& list)
+    void sortRules(std::vector<const RuleRef*>& list)
     {
-        std::sort(list.begin(), list.end(), [](const RuleRef* a, const RuleRef* b) {
+        std::sort(list.begin(), list.end(), [this](const RuleRef* a, const RuleRef* b) {
             if (a->userAgent != b->userAgent)
                 return a->userAgent;
             if (a->inner != b->inner)
                 return a->inner;
+            if (a->layer != b->layer)
+                return layerRank[a->layer] < layerRank[b->layer];
             if (a->selector->specificity != b->selector->specificity)
                 return a->selector->specificity < b->selector->specificity;
             return a->order < b->order;
@@ -2645,10 +2706,16 @@ struct StyleResolver::Impl
             if (!r->userAgent)
                 addRule(r, false);
         addBlock(inlineStyle, false);
-        // Important: the page, the style attribute, then the browser.
+        // Important: the page with its layers in reverse order (no layer loses), the style attribute, the browser.
+        importantRules.clear();
         for (const RuleRef* r : rules)
             if (!r->userAgent)
-                addRule(r, true);
+                importantRules.push_back(r);
+        std::stable_sort(importantRules.begin(), importantRules.end(), [this](const RuleRef* a, const RuleRef* b) {
+            return layerRank[a->layer] > layerRank[b->layer];
+        });
+        for (const RuleRef* r : importantRules)
+            addRule(r, true);
         addBlock(inlineStyle, true);
         for (const RuleRef* r : rules)
             if (r->userAgent)
@@ -3115,7 +3182,7 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
 {
     Impl& m = *impl_;
     m.collect(element);
-    Impl::sortRules(m.matched);
+    m.sortRules(m.matched);
     std::unique_ptr<css::DeclarationBlock, void (*)(css::DeclarationBlock*)> hints(nullptr, css::destroyDeclarationBlock);
     std::string hintText = hintsFor(element);
     if (!hintText.empty())
@@ -3132,7 +3199,7 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
     auto pseudo = [&](std::vector<const RuleRef*>& rules) -> const ComputedStyle* {
         if (rules.empty())
             return nullptr;
-        Impl::sortRules(rules);
+        m.sortRules(rules);
         // The rule lists are reused by compute: copy them first.
         std::vector<const RuleRef*> copy = rules;
         ComputedStyle* ps = m.compute(element, style, copy, nullptr, nullptr, true);
@@ -3145,7 +3212,7 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
     element.afterStyle = pseudo(after);
     if (!m.placeholder.empty() && element.hasAttribute(names::placeholder)) {
         std::vector<const RuleRef*> rules = m.placeholder;
-        Impl::sortRules(rules);
+        m.sortRules(rules);
         element.rare().placeholderStyle = m.compute(element, style, rules, nullptr, nullptr, true);
     }
     return style;

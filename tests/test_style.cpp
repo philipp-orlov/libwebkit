@@ -256,6 +256,21 @@ int main()
         CHECK_EQ(d.value("#f", "width"), "2px");
     }
     {
+        // Cascade layers: the order of "@layer a, b" counts, not specificity or source order; sublayers lose to the
+        // rules of their layer, the rules of no layer win; !important turns the order around.
+        Page p("<p id=p class=c>x</p><i id=i class=c></i><b id=b class=c></b>",
+               "@layer base, theme; p { color: blue } i { width: 9px !important }"
+               "@layer theme { #p.c { color: red } i.c { width: 1px !important } b { width: 5px } }"
+               "@layer base { #p.c#p { color: green } i#i.c { width: 2px !important } b { width: 6px; height: 1px }"
+               " @layer inner { b.c#b { width: 7px; height: 2px } } }"
+               "@layer { #p { background-color: red } } #p { background-color: lime }");
+        CHECK_EQ(p.value("#p", "color"), "rgb(0, 0, 255)");
+        CHECK_EQ(p.value("#i", "width"), "2px");
+        CHECK_EQ(p.value("#b", "width"), "5px");
+        CHECK_EQ(p.value("#b", "height"), "1px");
+        CHECK_EQ(p.value("#p", "background-color"), "rgb(0, 255, 0)");
+    }
+    {
         Page p("<div style='display:flex'><span>a</span></div><span style='float:left'>f</span>"
                "<table width=50% bgcolor=#ff0000><tr><td align=center>1</td></tr></table><font size=5 color=red>f</font>");
         CHECK_EQ(p.value("div > span", "display"), "block");

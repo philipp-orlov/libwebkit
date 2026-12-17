@@ -137,6 +137,7 @@ struct StyleRule
     std::uint32_t declBegin = 0;
     std::uint32_t declCount = 0;
     std::uint32_t condition = 0;  ///< index into StyleSheet::conditions; 0: none
+    std::uint32_t layer = 0;      ///< index into StyleSheet::layers; 0: no layer
 };
 
 struct ImportRule
@@ -164,6 +165,8 @@ struct StyleSheet
     std::vector<Declaration> decls;
     std::vector<StyleRule> rules;
     std::vector<std::vector<MediaQueryList>> conditions{1};  ///< all lists of an entry must match
+    /// The cascade layers by their full names ("a.b"), in the order they first come; entry 0 is "", no layer.
+    std::vector<std::string> layers{1};
     std::vector<ImportRule> imports;
     std::vector<FontFaceRule> fontFaces;
     MediaQueryList media;  ///< from the media attribute of <link> or <style>
