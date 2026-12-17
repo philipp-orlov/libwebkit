@@ -353,11 +353,32 @@ ResourceResponse Loader::loadNow(ResourceRequest request)
     return done.get();
 }
 
-ResourceResponse Loader::localResponse(const Url& url)
+void Loader::addBlob(const std::string& url, std::string type, std::string bytes)
+{
+    blobs_[url] = {std::move(type), std::move(bytes)};
+}
+
+void Loader::removeBlob(const std::string& url) { blobs_.erase(url); }
+
+ResourceResponse Loader::localResponse(const Url& url) const
 {
     ResourceResponse r;
     if (url.scheme == "data") {
         r = dataUrl(url);
+    } else if (url.scheme == "blob") {
+        r.url = url;
+        auto it = blobs_.find(url.withoutFragment());
+        if (it == blobs_.end()) {
+            r.error = "no blob at this URL";
+        } else {
+            r.status = 200;
+            r.statusText = "OK";
+            splitContentType(it->second.first, r.mimeType, r.charset);
+            r.body = it->second.second;
+            if (!it->second.first.empty())
+                r.headers.emplace_back("Content-Type", it->second.first);
+            r.headers.emplace_back("Content-Length", std::to_string(r.body.size()));
+        }
     } else if (url.scheme == "file") {
         r = fileUrl(url);
     } else if (url.scheme == "about") {

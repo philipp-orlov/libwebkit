@@ -742,6 +742,14 @@ int main()
         CHECK(out == "fetch hi there|xhr 200 3" || out == "xhr 200 3|fetch hi there");
         if (out != "fetch hi there|xhr 200 3" && out != "xhr 200 3|fetch hi there")
             std::fprintf(stderr, "  fetch/xhr: %s\n", out.c_str());
+        // A blob: URL of the page's origin serves the bytes of its Blob until it is revoked.
+        Host hb("<body>");
+        hb.run("window.bu = URL.createObjectURL(new Blob(['h\u00e9'], { type: 'text/plain;charset=utf-8' }));"
+               " window.bo = [/^blob:http:\\/\\/example\\.test\\/[0-9a-f-]{36}$/.test(bu)];"
+               " fetch(bu).then(r => r.text().then(t => { bo.push(r.headers.get('content-type'), t);"
+               "   URL.revokeObjectURL(bu); return fetch(bu); })).catch(e => bo.push(e.name));");
+        hb.spin(100);
+        CHECK_EQ(hb.run("console.log(bo.join())"), "true,text/plain;charset=utf-8,h\u00e9,TypeError");
     }
     return check::finish("js");
 }

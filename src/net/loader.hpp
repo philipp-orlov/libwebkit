@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -69,11 +70,16 @@ public:
     /// Load and wait for the response (importScripts of workers). The caller's thread waits for the network.
     ResourceResponse loadNow(ResourceRequest request);
 
+    /// The bytes of a Blob under its blob: URL (URL.createObjectURL), until removeBlob or clearBlobs (a new document).
+    void addBlob(const std::string& url, std::string type, std::string bytes);
+    void removeBlob(const std::string& url);
+    void clearBlobs() { blobs_.clear(); }
+
     struct Network;
 
 private:
     /// The response of a URL that is not http or https, made in place.
-    static ResourceResponse localResponse(const Url& url);
+    ResourceResponse localResponse(const Url& url) const;
     /// Send an http request on the network thread; `done` runs there.
     void send(std::uint64_t id, ResourceRequest request, std::function<void(ResourceResponse&&)> done);
 
@@ -84,6 +90,7 @@ private:
     std::shared_ptr<bool> alive_;
     std::shared_ptr<std::unordered_set<std::uint64_t>> pending_;  ///< loads whose `done` has not run
     std::uint64_t nextId_ = 0;
+    std::unordered_map<std::string, std::pair<std::string, std::string>> blobs_;  ///< URL → type, bytes
 };
 
 /// The text of a resource as UTF-8: the byte order mark, then `charset`, then (for HTML) a <meta charset> in the first

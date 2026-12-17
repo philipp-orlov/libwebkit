@@ -214,7 +214,10 @@ struct Bindings::Impl::Worker final : ScriptHost
     void historyPush(const Url&, const std::string&, bool) override {}
     std::string historyState() override { return std::string(); }
     std::vector<std::pair<std::string, std::string>>& storage(const std::string&, bool) override { return noStorage; }
-    std::vector<std::pair<std::string, std::string>>& databases(const std::string&) override { return noStorage; }
+    std::vector<std::pair<std::string, std::string>>& databases(const std::string& origin) override
+    {
+        return owner.host.databases(origin);
+    }
     void consoleMessage(ConsoleLevel level, std::string_view text) override { owner.host.consoleMessage(level, text); }
     void alert(const std::string&) override {}
     bool confirm(const std::string&) override { return false; }

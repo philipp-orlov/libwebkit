@@ -461,6 +461,7 @@ void Page::tearDown()
     styleArena_.reset();
     displayList_.clear();
     images_.clear();
+    loader_.clearBlobs();
     ++generation_;
 }
 

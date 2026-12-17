@@ -365,6 +365,16 @@ int main()
         runUntil([&] { return eval(view, "we.length") == "6"; }, 5000);
         CHECK_EQ(eval(view, "we.slice().sort().join()"),
                  std::string("\"7,DataCloneError,Event,Uncaught Error: boom,module,var imported = 42;|var imported = 42;\""));
+        // A worker from a blob has the page's origin and IndexedDB: the page reads what it wrote.
+        eval(view, "window.wi = []; const iw = new Worker(URL.createObjectURL(new Blob([\"const r = indexedDB.open('wdb', 1);"
+                   " r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onsuccess = () => { const t = r.result.transaction('s', 'readwrite');"
+                   " t.objectStore('s').put('v', 'k'); t.oncomplete = () => postMessage(location.protocol + (self.origin === origin)); };\"])));"
+                   " iw.onmessage = (e) => { wi.push(e.data);"
+                   "   const r = indexedDB.open('wdb'); r.onupgradeneeded = () => wi.push('upgrade'); r.onerror = () => wi.push(r.error.name);"
+                   "   r.onsuccess = () => { try { const g = r.result.transaction('s').objectStore('s').get('k');"
+                   "   g.onsuccess = () => wi.push(g.result); } catch (x) { wi.push(x.name); } }; }; 0");
+        runUntil([&] { return eval(view, "wi.length") == "2"; }, 5000);
+        CHECK_EQ(eval(view, "wi.join()"), std::string("\"blob:true,v\""));
         // After close() and terminate() no message comes (the worker answers 'close' before it closes).
         eval(view, "ww.postMessage('close'); ww.postMessage('after'); window.wt = new Worker('/worker.js'); wt.onmessage = (e) => wk.push(e.data);"
                    " wt.terminate(); wt.postMessage('x'); 0");

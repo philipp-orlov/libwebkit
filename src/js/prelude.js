@@ -680,16 +680,14 @@ hidden(HTMLCanvasElement.prototype, 'toBlob', function toBlob(callback, type, qu
 define('File', File);
 define('FileReader', FileReader);
 define('FormData', FormData);
-const blobUrls = new Map();
+const blobUuid = crypto.randomUUID.bind(crypto);
 URL.createObjectURL = (blob) => {
-    let s = '';
-    const b = blob.__bytes;
-    for (let i = 0; i < b.length; ++i) s += String.fromCharCode(b[i]);
-    const url = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + btoa(s);
+    if (!(blob instanceof Blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': parameter 1 is not of type 'Blob'.");
+    const url = 'blob:' + location.origin + '/' + blobUuid();
+    global.__blobAdd(url, blob.type, blob.__bytes);
     return url;
 };
-URL.revokeObjectURL = () => {};
-void blobUrls;
+URL.revokeObjectURL = (url) => global.__blobRemove(String(url));
 
 // ---------------------------------------------------------------------------------------- Headers, fetch ---
 const normalizeName = (name) => {
@@ -2536,7 +2534,7 @@ hidden(global, '__setUpWorker', (name) => {
         'print', 'open', 'localStorage', 'sessionStorage', 'customElements', 'history', 'visualViewport', 'getComputedStyle',
         'getSelection', 'matchMedia', 'requestAnimationFrame', 'cancelAnimationFrame', 'Image', 'Audio', 'Option', 'webkit',
         'scrollTo', 'scroll', 'scrollBy', 'innerWidth', 'innerHeight', 'outerWidth', 'outerHeight', 'scrollX', 'scrollY',
-        'pageXOffset', 'pageYOffset', 'screen', 'devicePixelRatio', 'focus', 'blur', 'stop', 'indexedDB'])
+        'pageXOffset', 'pageYOffset', 'screen', 'devicePixelRatio', 'focus', 'blur', 'stop'])
         Reflect.deleteProperty(global, n);
     // No elements by name: the named properties object goes from under Window.prototype.
     Object.setPrototypeOf(Window.prototype, Object.getPrototypeOf(Object.getPrototypeOf(Window.prototype)));
@@ -3133,7 +3131,7 @@ define('DOMStringList', DOMStringList);
         return db;
     };
     // A committed change writes its database a second later (the writes of many transactions go as one), or when the
-    // page goes.
+    // page goes. A worker (no document) writes it after the task: the page and other workers read it from there.
     const saving = new Set();
     let saveTimer = 0;
     const flush = () => {
@@ -3144,7 +3142,7 @@ define('DOMStringList', DOMStringList);
     };
     const save = (name) => {
         saving.add(name);
-        if (!saveTimer) saveTimer = setTimeout(flush, 1000);
+        if (!saveTimer) saveTimer = setTimeout(flush, Reflect.has(global, 'document') ? 1000 : 0);
     };
     addEventListener('pagehide', flush);
     const write = (name) => {

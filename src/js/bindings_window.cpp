@@ -1167,6 +1167,16 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             });
             return Value(double(id));
         }, 6);
+        // The bytes of a Blob under its URL (URL.createObjectURL): __blobAdd(url, type, bytes), __blobRemove(url).
+        method(g, "__blobAdd", [this](CallInfo& c) {
+            const Value::Bytes b = c.arg(2).bytes();
+            host.loader().addBlob(c.arg(0).toString(), c.arg(1).toString(), std::string(reinterpret_cast<const char*>(b.data), b.size));
+            return Value::undefined();
+        }, 3);
+        method(g, "__blobRemove", [this](CallInfo& c) {
+            host.loader().removeBlob(c.arg(0).toString());
+            return Value::undefined();
+        }, 1);
         method(g, "__abort", [this](CallInfo& c) {
             host.loader().cancel(std::uint64_t(c.arg(0).toDouble()));
             return Value::undefined();
