@@ -796,10 +796,51 @@ bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, 
                 slash = k;
                 break;
             }
-        // Only "rows / columns" (no areas, no auto-flow forms).
-        for (std::uint32_t k = begin; k < end; ++k)
-            if (t[k].type == TokenType::String || isKeyword(t[k], {"auto-flow"}))
+        // "rows / columns", or areas: [ <line-names>? <string> <track-size>? <line-names>? ]+ [ / <track-list> ]?.
+        // (No auto-flow forms.)
+        bool areas = false;
+        for (std::uint32_t k = begin; k < end; ++k) {
+            if (isKeyword(t[k], {"auto-flow"}))
                 return false;
+            areas = areas || t[k].type == TokenType::String;
+        }
+        if (areas) {
+            // The strings, and the rows (auto for a string without a size), each as tokens of their own at the end.
+            const std::uint32_t names = std::uint32_t(t.size());
+            for (std::uint32_t k = begin; k < slash; ++k)
+                if (t[k].type == TokenType::String) {
+                    const Token copy = t[k];
+                    t.push_back(copy);
+                }
+            const std::uint32_t rows = std::uint32_t(t.size());
+            Token space;
+            space.type = TokenType::Whitespace;
+            bool sizeDue = false;  // a string came, and no size after it yet
+            for (std::uint32_t k = begin; k < slash; ++k) {
+                if (t[k].type == TokenType::Whitespace)
+                    continue;
+                if (sizeDue && (t[k].type == TokenType::String || t[k].type == TokenType::LeftBracket)) {
+                    identToken(t, "auto");
+                    t.push_back(space);
+                }
+                sizeDue = t[k].type == TokenType::String;
+                if (sizeDue)
+                    continue;
+                const Token copy = t[k];
+                t.push_back(copy);
+                t.push_back(space);
+            }
+            if (sizeDue)
+                identToken(t, "auto");
+            emit(P::GridTemplateAreas, names, rows - names);
+            emit(P::GridTemplateRows, rows, std::uint32_t(t.size()) - rows);
+            if (slash < end)
+                emit(P::GridTemplateColumns, slash + 1, end - slash - 1);
+            else
+                emit(P::GridTemplateColumns, identToken(t, "none"), 1);
+            return true;
+        }
+        emit(P::GridTemplateAreas, identToken(t, "none"), 1);
         emit(P::GridTemplateRows, begin, slash - begin);
         if (slash < end)
             emit(P::GridTemplateColumns, slash + 1, end - slash - 1);

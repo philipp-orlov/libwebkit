@@ -195,6 +195,19 @@ int main()
         CHECK_EQ(p.rect("#full"), "0,900 800x400");
     }
     {
+        // The grid-template shorthand with areas: a row size after a string, auto for the others, columns after the
+        // slash. Minified CSS has no space between the strings.
+        for (const char* gt : {"\"t t t\"\"l m r\"1fr\"b b b\"/auto 1fr", "\"t t t\" \"l m r\" 1fr [x] \"b b b\" / auto 1fr"}) {
+            Page p(std::string("<style>body{margin:0} #g{display:grid;width:600px;height:300px;grid-template:") + gt + "}"
+                   " #t{grid-area:t;height:10px} #l{grid-area:l;width:100px} #m{grid-area:m} #b{grid-area:b;height:20px}</style>"
+                   "<div id=g><div id=t></div><div id=l></div><div id=m></div><div id=b></div></div>");
+            CHECK_EQ(p.rect("#t"), "0,0 600x10");
+            CHECK_EQ(p.rect("#l"), "0,10 100x270");
+            CHECK_EQ(p.rect("#m"), "100,10 500x270");
+            CHECK_EQ(p.rect("#b"), "0,280 600x20");
+        }
+    }
+    {
         // Tracks of calc(), min() and max() of a length and a percent.
         Page p("<style>body{margin:0;--s:20px} .g{display:grid;width:1000px;column-gap:20px} .g>*{height:10px}"
                "#a{grid-template-columns:minmax(0,1fr)max(340px,calc(33.33% - (var(--s)/2)))}"
