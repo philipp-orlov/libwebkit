@@ -132,6 +132,7 @@ struct Shadow
     float x = 0, y = 0, blur = 0, spread = 0;
     Color color;
     bool inset = false;
+    const Shadow* next = nullptr;  ///< the next shadow of the list (under this one)
 };
 
 /// The functions of a transform as one 2D matrix [a c e; b d f], in their order. A translation by a percentage moves by a

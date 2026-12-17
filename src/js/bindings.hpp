@@ -76,6 +76,10 @@ public:
     virtual void elementScrolled(Element& element) = 0;
     virtual void focusElement(Element* element) = 0;  ///< null: blur
     virtual Element* focusedElement() = 0;
+    /// The element that gets the pointer and mouse events until the button is released (setPointerCapture); null
+    /// releases it.
+    virtual void setPointerCapture(Element*) {}
+    virtual Element* pointerCapture() { return nullptr; }
 
     /// A frame is wanted (requestAnimationFrame): call `Bindings::animationFrame` before the next paint.
     virtual void scheduleAnimationFrame() = 0;

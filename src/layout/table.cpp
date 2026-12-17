@@ -6,8 +6,11 @@
 // takes the widths of the first row.
 
 #include <algorithm>
+#include <cstdlib>
+#include <string>
 #include <vector>
 
+#include "dom/document.hpp"
 #include "layout/layout.hpp"
 
 namespace webkit {
@@ -157,6 +160,35 @@ void shiftContent(LayoutBox* b, float dy)
 
 }  // namespace
 
+/// The widths that <col> elements give to the columns (px; -1 for none). A <col> counts for `span` columns, as a
+/// <colgroup> without a <col> does.
+void colElementWidths(const LayoutBox* table, std::vector<float>& widths)
+{
+    std::size_t k = 0;
+    auto add = [&](const LayoutBox* col) {
+        long span = 1;
+        if (col->element)
+            if (const std::string_view text = col->element->attribute(names::span); !text.empty())
+                span = std::clamp(std::strtol(std::string(text).c_str(), nullptr, 10), 1L, 1000L);
+        const Length& w = col->style->width;
+        for (long i = 0; i < span && k < widths.size(); ++i, ++k)
+            if (w.kind == Length::Fixed)
+                widths[k] = w.px;
+    };
+    for (const LayoutBox* c = table->first; c; c = c->next) {
+        if (c->kind != BoxKind::TableColumn || !c->style)
+            continue;
+        bool any = false;
+        for (const LayoutBox* col = c->first; col; col = col->next)
+            if (col->kind == BoxKind::TableColumn && col->style) {
+                add(col);
+                any = true;
+            }
+        if (!any)
+            add(c);
+    }
+}
+
 void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
 {
     const ComputedStyle& s = *b->style;
@@ -164,6 +196,17 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
     const float hs = spacingH(s), vs = spacingV(s);
     std::vector<float> mins, maxs, fixedWidths;
     columnWidths(ctx, g, mins, maxs, fixedWidths);
+    // The width of a <col>: the column is at least that wide, and has that width in a fixed layout (where it wins
+    // over the width of a cell).
+    std::vector<float> colWidths(std::size_t(g.cols), -1);
+    colElementWidths(b, colWidths);
+    for (std::size_t k = 0; k < colWidths.size(); ++k) {
+        if (colWidths[k] < 0)
+            continue;
+        fixedWidths[k] = s.tableLayoutFixed ? colWidths[k] : std::max(fixedWidths[k], colWidths[k]);
+        mins[k] = std::max(mins[k], colWidths[k]);
+        maxs[k] = std::max(maxs[k], colWidths[k]);
+    }
     const int n = g.cols;
     float sumMin = 0, sumMax = 0;
     for (int k = 0; k < n; ++k) {
@@ -191,7 +234,15 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
         b->w = std::min(std::max(b->minContent, available), b->maxContent);
     } else {
         computeWidth(ctx, b, space);
-        b->w = std::max(b->w, sumMin + spacing + extras);
+        if (s.tableLayoutFixed) {
+            // A fixed layout does not look at the content: the table is as wide as it says, or as its columns say.
+            float set = 0;
+            for (int k = 0; k < n; ++k)
+                set += std::max(0.f, fixedWidths[std::size_t(k)]);
+            b->w = std::max(b->w, set + spacing + extras);
+        } else {
+            b->w = std::max(b->w, sumMin + spacing + extras);
+        }
     }
     // Auto margins center the table.
     if (autoWidth && s.margin[1].isAuto() && s.margin[3].isAuto() && b->inFlow())

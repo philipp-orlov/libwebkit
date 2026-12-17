@@ -87,6 +87,7 @@ struct TabHost final : NavigationDelegate, UIDelegate, WebViewHost
 @property(nonatomic, strong) NSImage* icon;
 @property(nonatomic, copy) NSString* hoverURL;    ///< the link under the pointer
 @property(nonatomic, copy) NSString* pendingURL;  ///< the address asked for, shown until the page commits
+@property(nonatomic, copy) NSString* httpFallback;  ///< the http address to try when a typed address fails with https
 @property(nonatomic) BOOL madePage;               ///< the load in progress is a page of the browser, with its content
 @property(nonatomic) BOOL errorLoading;           ///< the load in progress is the page of an error
 @property(nonatomic) BOOL showsError;             ///< the page is the page of an error: it is no visit
@@ -698,6 +699,7 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
         return;
     const bool dark = isDark(self.window.effectiveAppearance);
     tab.pendingURL = nil;
+    tab.httpFallback = nil;
     if (url == kStartURL || url == kHistoryURL) {
         tab.madePage = YES;
         tab.webView.loadHTMLString(url == kStartURL ? startPageHtml(dark, _private) : historyPageHtml(dark), url);
@@ -805,6 +807,10 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
 - (void)tab:(BrowserTab*)tab failed:(const Error&)error
 {
     tab.pendingURL = nil;
+    if (NSString* fallback = tab.httpFallback; fallback && (error.code == ErrorNetwork || error.code == ErrorTimedOut)) {
+        [self openURL:str(fallback) inTab:tab];
+        return;
+    }
     if (error.code != ErrorCanceled && error.code != ErrorFrameLoadInterrupted) {
         // The page's URL is the one that failed: Reload tries it again.
         tab.errorLoading = YES;
@@ -926,7 +932,16 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
         [self goForward:sender];
 }
 
-- (void)addressField:(AddressField*)field didEnter:(NSString*)text { [self openURL:urlForInput(str(text))]; }
+- (void)addressField:(AddressField*)field didEnter:(NSString*)text
+{
+    const std::string url = urlForInput(str(text));
+    BrowserTab* tab = self.tab;
+    [self openURL:url];
+    // An address typed without a scheme gets https; a site that has only http is tried next.
+    NSString* typed = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (url == "https://" + str(typed))
+        tab.httpFallback = ns("http://" + str(typed));
+}
 
 - (void)addressFieldDidCancel:(AddressField*)field
 {

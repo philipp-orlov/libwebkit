@@ -4,6 +4,7 @@
 #include "layout/layout.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 
@@ -831,10 +832,76 @@ bool elementRect(const Element& element, Rect& out)
 
 namespace {
 
-bool hitBox(LayoutBox* b, float ox, float oy, float x, float y, HitResult& out, platform::Platform& platform)
+// The stacking order, as the painter has it. A box that makes a stacking context is painted after the flow of the
+// context that holds it, by its z-index. A positioned box with z-index auto is "flat": its descendants with a z-index
+// other than 0 are in the order of the context that holds it.
+bool stacks(const LayoutBox* c)
+{
+    if (!c->style || c->anonymous || c->kind == BoxKind::Text)
+        return false;
+    const ComputedStyle& s = *c->style;
+    const bool item = c->parent && (c->parent->kind == BoxKind::Flex || c->parent->kind == BoxKind::Grid);
+    return c->isOutOfFlow() || s.position == Position::Relative || s.position == Position::Sticky || s.opacity < 1 ||
+           s.transformed() || s.hasFilterOrClip || s.masked || (!s.zIndexAuto && item);
+}
+
+bool flatContext(const LayoutBox* b)
+{
+    const ComputedStyle& s = *b->style;
+    return b->parent && !b->topLayer && s.zIndexAuto && (s.position == Position::Absolute || s.position == Position::Relative) &&
+           !(s.opacity < 1 || s.transformed() || s.hasFilterOrClip || s.masked);
+}
+
+int zOf(const LayoutBox* c) { return c->topLayer ? INT_MAX : c->style->zIndexAuto ? 0 : c->style->zIndex; }
+
+struct Stacked
+{
+    LayoutBox* box;
+    float ox, oy;  // the frame of its parent
+    int z;
+};
+
+// The boxes under b (whose frame is at ox, oy) that are in the stacking order of the context that holds b, in paint
+// order: with `hoisting`, b is in a flat context, and only those with a z-index other than 0 count.
+void collectStacked(LayoutBox* b, float ox, float oy, float x, float y, bool hoisting, std::vector<Stacked>& out)
+{
+    ox += b->x;
+    oy += b->y;
+    const bool inlineish = b->kind == BoxKind::Inline || b->kind == BoxKind::Text;
+    // (Outside the clip of a scroll container nothing inside counts.)
+    if (!inlineish && b->scrolls() && b->parent && (x < ox || y < oy || x >= ox + b->w || y >= oy + b->h))
+        return;
+    float sx, sy;
+    scrollOf(b, sx, sy);
+    const float cx = inlineish ? ox : ox - sx, cy = inlineish ? oy : oy - sy;
+    for (LayoutBox* c = b->first; c; c = c->next) {
+        if (!c->style)
+            continue;
+        if (!stacks(c)) {
+            collectStacked(c, cx, cy, x, y, hoisting, out);
+            continue;
+        }
+        const int z = zOf(c);
+        if (!hoisting || z != 0)
+            out.push_back(Stacked{c, cx, cy, z});
+        if (z == 0 && flatContext(c))
+            collectStacked(c, cx, cy, x, y, true, out);
+    }
+}
+
+// `flow`: b is in the flow of a stacking context, which tests the boxes of its stacking order itself.
+bool hitBox(LayoutBox* b, float ox, float oy, float x, float y, HitResult& out, platform::Platform& platform, bool flow = false)
 {
     if (!b->style || b->style->display == Display::None)
         return false;
+    std::vector<Stacked> stacked;
+    if (!flow) {
+        collectStacked(b, ox, oy, x, y, false, stacked);
+        // (Those with a z-index other than 0 under a flat context are in the order of the context that holds it.)
+        if (flatContext(b))
+            stacked.erase(std::remove_if(stacked.begin(), stacked.end(), [](const Stacked& s) { return s.z != 0; }), stacked.end());
+        std::stable_sort(stacked.begin(), stacked.end(), [](const Stacked& p, const Stacked& q) { return p.z < q.z; });
+    }
     ox += b->x;
     oy += b->y;
     const bool inlineish = b->kind == BoxKind::Inline || b->kind == BoxKind::Text;
@@ -845,16 +912,17 @@ bool hitBox(LayoutBox* b, float ox, float oy, float x, float y, HitResult& out, 
     }
     float sx, sy;
     scrollOf(b, sx, sy);
-    // Children, the last painted first: positioned ones, then the flow.
-    for (int pass = 0; pass < 2; ++pass) {
-        for (LayoutBox* c = b->last; c; c = c->prev) {
-            const bool positioned = c->style && !c->anonymous && c->style->isPositioned();
-            if ((pass == 0) != positioned)
-                continue;
-            if (hitBox(c, inlineish ? ox : ox - sx, inlineish ? oy : oy - sy, x, y, out, platform))
-                return true;
-        }
-    }
+    // The last painted first: the stacking order from the highest z-index down to 0, then the flow, then the boxes
+    // with a negative z-index.
+    for (auto it = stacked.rbegin(); it != stacked.rend(); ++it)
+        if (it->z >= 0 && hitBox(it->box, it->ox, it->oy, x, y, out, platform))
+            return true;
+    for (LayoutBox* c = b->last; c; c = c->prev)
+        if (!stacks(c) && hitBox(c, inlineish ? ox : ox - sx, inlineish ? oy : oy - sy, x, y, out, platform, true))
+            return true;
+    for (auto it = stacked.rbegin(); it != stacked.rend(); ++it)
+        if (it->z < 0 && hitBox(it->box, it->ox, it->oy, x, y, out, platform))
+            return true;
     const bool visible = b->style->visibility == Visibility::Visible && !b->style->pointerEventsNone;
     if (inlineish) {
         for (std::uint32_t i = 0; i < b->fragmentCount; ++i) {

@@ -95,6 +95,20 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
         const Length& basis = cs.flexBasis;
         const Length& mainProp = row ? cs.width : cs.height;
         float base = -1;
+        // The height of the item's content at its width in a column (the measure of a base size from the content).
+        auto contentMain = [&] {
+            Space cs2;
+            cs2.width = inner.width;
+            cs2.height = -1;
+            FloatContext floats;
+            cs2.floats = &floats;
+            if (selfAlign(c, s) != Align::Stretch || (!c->anonymous && cs.width.isSpecified()))
+                cs2.shrinkToFit = true;
+            else
+                cs2.forcedWidth = std::max(0.f, inner.width - c->margin[1] - c->margin[3]);
+            return measureItem(ctx, c, cs2);
+        };
+        float measured = -1;
         if (!c->anonymous && basis.isSpecified() && !(basis.hasPercent() && mainSize < 0)) {
             base = basis.resolve(std::max(0.f, mainSize), 0) + (contentBox ? mainExtras : 0);
         } else if (!c->anonymous && !cs.flexBasisContent && mainProp.isSpecified() && !(mainProp.hasPercent() && mainSize < 0)) {
@@ -112,16 +126,7 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
                     base = c->w;
                 }
             } else {
-                Space cs2;
-                cs2.width = inner.width;
-                cs2.height = -1;
-                FloatContext floats;
-                cs2.floats = &floats;
-                if (selfAlign(c, s) != Align::Stretch || (!c->anonymous && cs.width.isSpecified()))
-                    cs2.shrinkToFit = true;
-                else
-                    cs2.forcedWidth = std::max(0.f, inner.width - c->margin[1] - c->margin[3]);
-                base = measureItem(ctx, c, cs2);
+                base = measured = contentMain();
             }
         }
         it.base = base;
@@ -140,6 +145,15 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             if (!c->anonymous && cs.width.isSpecified() && !(cs.width.hasPercent() && mainSize < 0))
                 it.minMain = std::min(it.minMain, cs.width.resolve(std::max(0.f, mainSize), 0) + (contentBox ? mainExtras : 0));
             it.minMain = std::min(it.minMain, it.maxMain);
+        } else if (!minSet && !row && minL.isAuto() && !cs.scrolls() && c->kind != BoxKind::Replaced) {
+            // min-height: auto of an item in a column: the height of its content, but no more than its specified
+            // height or its max-height. (An item is shrunk only when the column has a height to fit.)
+            if (mainSize >= 0) {
+                it.minMain = measured >= 0 ? measured : contentMain();
+                if (!c->anonymous && cs.height.isSpecified() && !cs.height.hasPercent())
+                    it.minMain = std::min(it.minMain, cs.height.resolve(0, 0) + (contentBox ? mainExtras : 0));
+                it.minMain = std::min(it.minMain, it.maxMain);
+            }
         }
         it.minMain = std::max(it.minMain, mainExtras);
         it.hypothetical = std::max(it.minMain, std::min(it.base, it.maxMain));

@@ -4,6 +4,7 @@
 #include "paint/painter.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <vector>
 
@@ -110,7 +111,8 @@ private:
         return b->parent && (b->parent->kind == BoxKind::Flex || b->parent->kind == BoxKind::Grid);
     }
 
-    static int zOf(const LayoutBox* b) { return b->style->zIndexAuto ? 0 : b->style->zIndex; }
+    // (A box of the top layer is above every z-index of the page.)
+    static int zOf(const LayoutBox* b) { return b->topLayer ? INT_MAX : b->style->zIndexAuto ? 0 : b->style->zIndex; }
 
     // A positioned box with z-index auto makes no stacking context: its descendants with a z-index other than 0 go in
     // the order of the context that holds it (they are painted from there, not from the box).
@@ -382,8 +384,7 @@ private:
     void boxDecorations(const ComputedStyle& s, float x, float y, float w, float h, const float* r, const float* border,
                         bool leftEdge, bool rightEdge, bool canvasPainted)
     {
-        if (s.boxShadow && !s.boxShadow->inset)
-            shadow(*s.boxShadow, x, y, w, h, r);
+        outerShadows(s.boxShadow, x, y, w, h, r);
         // A mask shows only parts of the background. A gradient mask (a fade) is left out; for an image mask only
         // an SVG over a color can be drawn (icons are so), else the background is left out.
         const bool gradientMask = s.masked && s.mask && s.mask->image.gradient;
@@ -416,8 +417,9 @@ private:
             if (!s.backgroundImage.none())
                 backgroundImage(backgroundLayer(s), x, y, w, h, r, border);
         }
-        if (s.boxShadow && s.boxShadow->inset)
-            shadow(*s.boxShadow, x, y, w, h, r);
+        for (const Shadow* sh = s.boxShadow; sh; sh = sh->next)
+            if (sh->inset)
+                shadow(*sh, x, y, w, h, r);
         borders(s, x, y, w, h, r, border, leftEdge, rightEdge);
         if (s.outlineStyle != BorderStyle::None && s.outlineStyle != BorderStyle::Hidden && s.outlineWidth > 0) {
             const float o = s.outlineOffset + s.outlineWidth;
@@ -466,6 +468,16 @@ private:
         }
         if (any)
             out_.items.push_back(item);
+    }
+
+    /// The outer shadows of a list: the first is on top, so the last is painted first.
+    void outerShadows(const Shadow* sh, float x, float y, float w, float h, const float* r)
+    {
+        if (!sh)
+            return;
+        outerShadows(sh->next, x, y, w, h, r);
+        if (!sh->inset)
+            shadow(*sh, x, y, w, h, r);
     }
 
     void shadow(const Shadow& sh, float x, float y, float w, float h, const float* r)

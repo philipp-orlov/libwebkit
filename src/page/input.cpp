@@ -482,10 +482,12 @@ void Page::mouseMove(float x, float y, int modifiers)
         return;
     }
     const int buttons = pressed_ ? 1 : 0;
-    dispatchMouse(e, "pointermove", cx, cy, -1, buttons, 0, modifiers);
+    // An element with the pointer capture gets the moves wherever the pointer is.
+    Ref<Element> target(capture_ && capture_->isConnected() ? capture_.get() : e);
+    dispatchMouse(target.get(), "pointermove", cx, cy, -1, buttons, 0, modifiers);
     if (gen != generation_)
         return;
-    dispatchMouse(e, "mousemove", cx, cy, 0, buttons, 0, modifiers);
+    dispatchMouse(target.get(), "mousemove", cx, cy, 0, buttons, 0, modifiers);
     if (gen != generation_)
         return;
     lastX_ = cx;
@@ -660,9 +662,12 @@ void Page::mouseUp(float x, float y, MouseButton button, int clickCount, int mod
     const std::uint64_t gen = generation_;
     userGesture_ = true;
     const int b = int(button);
-    dispatchMouse(e.get(), "pointerup", cx, cy, b, 0, 0, modifiers);
+    // The release goes to the element with the pointer capture, and ends the capture.
+    Ref<Element> released(capture_ && capture_->isConnected() ? capture_.get() : e.get());
+    capture_ = nullptr;
+    dispatchMouse(released.get(), "pointerup", cx, cy, b, 0, 0, modifiers);
     if (gen == generation_)
-        dispatchMouse(e.get(), "mouseup", cx, cy, b, 0, clickCount, modifiers);
+        dispatchMouse(released.get(), "mouseup", cx, cy, b, 0, clickCount, modifiers);
     if (gen != generation_) {
         userGesture_ = false;
         return;

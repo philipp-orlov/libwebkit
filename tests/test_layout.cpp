@@ -675,5 +675,57 @@ int main()
         CHECK_EQ(p.rect("#rl"), "16,53 20x5");
         CHECK(p.result.boxLayouts < 200);
     }
+    {
+        // A fixed table layout: the <col> widths are the column widths, whatever the cells hold; a <col> without a
+        // width takes the rest, which can be nothing.
+        Page p("<style>body{margin:0} table{table-layout:fixed;border-collapse:collapse;width:max(100%, 300px)} td{padding:0 12px;white-space:nowrap}</style>"
+               "<div style='width:200px'><table id=t><colgroup><col style='width:100px'><col style='width:200px'><col></colgroup>"
+               "<tr><td id=a>a long text that does not fit in the column</td><td id=b>b</td><td id=c></td></tr></table></div>");
+        CHECK_EQ(p.rect("#t"), "0,0 300x16");
+        CHECK_EQ(p.rect("#a"), "0,0 100x16");
+        CHECK_EQ(p.rect("#b"), "100,0 200x16");
+    }
+    {
+        // An item of a column flex box with a set height does not shrink below its content (min-height: auto).
+        Page p("<style>body{margin:0} #f{display:flex;flex-direction:column;height:50px} i{display:block;height:40px}</style>"
+               "<div id=f><div id=a><i></i></div><div id=b style='flex:1;min-height:0'><i></i></div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 800x40");
+        CHECK_EQ(p.rect("#b"), "0,40 800x10");
+    }
+    {
+        // The hit test follows the paint order: a flex item with a z-index is over a positioned box after it, and a
+        // box with a z-index in a positioned box without one is over a later positioned box.
+        Page p("<style>body{margin:0} #w{display:flex;position:fixed;left:0;top:0;width:100px;height:100px} #back{position:absolute;inset:0}"
+               " #pane{z-index:5;width:50px;height:50px} #pos{position:relative;width:100px;height:20px;margin-top:200px}"
+               " #sash{position:absolute;z-index:5;top:0;right:-3px;width:6px;height:20px} #late{position:relative;width:100px;height:20px;margin:-20px 0 0 100px}</style>"
+               "<div id=w><div id=pane></div><div id=back></div></div><div id=pos><div id=sash></div></div><div id=late></div>");
+        auto at = [&](float x, float y) {
+            const HitResult hit = hitTest(p.result.root, x, y, platform::headlessPlatform());
+            return hit.box && hit.box->element ? std::string(hit.box->element->attribute(names::id)) : std::string();
+        };
+        CHECK_EQ(at(10, 10), "pane");
+        CHECK_EQ(at(80, 80), "back");
+        CHECK_EQ(at(98, 210), "sash");
+        CHECK_EQ(at(101, 210), "sash");
+        CHECK_EQ(at(110, 210), "late");
+    }
+    {
+        // A list of shadows: the first is on top, so it is the last in the display list. A partial rounded border.
+        Page p("<style>body{margin:0} div{width:50px;height:50px;box-shadow:0 1px 2px red, 0 2px 4px 1px blue}</style><div></div>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string shadows;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Shadow)
+                shadows += std::to_string(int(item.blur)) + (item.color.r ? "r " : "b ");
+        CHECK_EQ(shadows, "4b 2r ");
+    }
+    {
+        // The body's background is the canvas's.
+        Page p("<body style='margin:10px;background:#102030'>x");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        CHECK(list.background.r == 16);
+    }
     return check::finish("layout");
 }

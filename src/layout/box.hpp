@@ -76,6 +76,7 @@ struct LayoutBox
     bool bfcRoot = false;
     bool listMarkerOutside = false;
     bool placeholder = false;     ///< the text is a placeholder
+    bool topLayer = false;        ///< an open popover: a child of the root box, above every other box
     const ComputedStyle* style = nullptr;
     Element* element = nullptr;
     Node* node = nullptr;  ///< the text node of a text box

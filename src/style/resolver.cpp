@@ -665,7 +665,7 @@ bool shadow(Ctx& c, const Token* t, std::size_t n, const Shadow*& out, bool allo
         out = nullptr;
         return true;
     }
-    // The first shadow.
+    // The first shadow; those after the comma follow it in the list.
     std::size_t end = 0;
     int depth = 0;
     for (; end < n; ++end) {
@@ -706,6 +706,8 @@ bool shadow(Ctx& c, const Token* t, std::size_t n, const Shadow*& out, bool allo
     s.y = lengths[1];
     s.blur = nl > 2 ? std::max(0.f, lengths[2]) : 0;
     s.spread = nl > 3 ? lengths[3] : 0;
+    if (end < n && !shadow(c, t + end + 1, n - end - 1, s.next, allowSpread))
+        return false;
     out = c.arena.create<Shadow>(s);
     return true;
 }

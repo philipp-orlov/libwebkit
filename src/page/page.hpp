@@ -108,6 +108,8 @@ public:
     void scrollTo(float x, float y) override;
     void elementScrolled(Element& element) override;
     void focusElement(Element* element) override;
+    void setPointerCapture(Element* element) override { capture_ = element; }
+    Element* pointerCapture() override { return capture_.get(); }
     Element* focusedElement() override { return focused_.get(); }
     void scheduleAnimationFrame() override { scheduleFrame(); }
     void canvasChanged() override { invalidate(); }
@@ -336,6 +338,7 @@ private:
     Ref<Element> focused_;
     Ref<Element> hover_;
     Ref<Element> pressed_;
+    Ref<Element> capture_;  ///< the element with the pointer capture
     bool viewFocused_ = true;
     bool caretOn_ = true;
     std::uint64_t caretTimer_ = 0;

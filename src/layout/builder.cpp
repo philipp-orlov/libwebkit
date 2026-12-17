@@ -243,6 +243,17 @@ public:
         if (!box)
             return nullptr;
         children(*root, box);
+        // The top layer: its boxes are the last children of the root, so that no box of the page clips or covers them.
+        // (An element of the top layer can hold another one: the list grows here.)
+        for (std::size_t i = 0; i < topLayer_.size(); ++i) {
+            Element& e = *topLayer_[i];
+            if (LayoutBox* b = boxFor(e)) {
+                b->topLayer = true;
+                e.box = b;
+                box->append(b);
+                children(e, b);
+            }
+        }
         fixup(box);
         return box;
     }
@@ -586,6 +597,11 @@ private:
             children(*e, parent);
             return;
         }
+        // An open popover that is out of the flow (as the style of the browser makes it) is in the top layer.
+        if ((e->state() & StatePopoverOpen) && e->hasAttribute(names::popover) && s->isOutOfFlow()) {
+            topLayer_.push_back(e);
+            return;
+        }
         LayoutBox* b = boxFor(*e);
         if (!b)
             return;
@@ -842,6 +858,7 @@ private:
     }
 
     LayoutContext& ctx_;
+    std::vector<Element*> topLayer_;
 };
 
 }  // namespace

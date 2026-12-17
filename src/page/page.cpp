@@ -477,6 +477,7 @@ void Page::tearDown()
     focused_.reset();
     hover_.reset();
     pressed_.reset();
+    capture_.reset();
     // The loads the scripts started (a fetch of the unload handlers too): their callbacks hold values of the context.
     loader_.cancelAll(provisional_);
     // The bindings go before the document: their wrappers hold its nodes.
@@ -1290,6 +1291,7 @@ void Page::nodeRemoved(Node& node, Node& oldParent)
         hover_.reset();
     if (pressed_ && (pressed_.get() == &node || node.contains(pressed_.get())))
         pressed_.reset();
+    capture_.reset();
     if (!frames_.empty())
         dropFrames(false);
     if (bindings_)

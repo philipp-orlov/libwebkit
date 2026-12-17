@@ -990,6 +990,66 @@ void drawBorder(CGContextRef context, const DisplayItem& it)
     }
     // Four trapezoids: the sides may differ in width and color.
     const CGFloat x0 = it.x, y0 = it.y, x1 = it.x + it.w, y1 = it.y + it.h;
+    bool round = rounded(it.radii);
+    if (round) {
+        // Solid sides of one width and color, where each rounded corner has both of its sides: one stroke along the
+        // middle of the sides that are there (a field outline in parts is so).
+        const auto on = [&](int s) { return wd[s] > 0 && it.colors[s].a > 0; };
+        int first = -1, ref = -1;
+        bool plain = true;
+        for (int s = 0; s < 4; ++s) {
+            const int prev = (s + 3) % 4;
+            if (!on(s)) {
+                first = (s + 1) % 4;
+                continue;
+            }
+            if (ref < 0)
+                ref = s;
+            plain = plain && it.styles[s] == LineStyle::Solid && wd[s] == wd[ref] && std::memcmp(&it.colors[s], &it.colors[ref], 4) == 0;
+            // (Corner s is where side s starts and the side before it ends.)
+            if (!on(prev) && it.radii[s] > 0)
+                plain = false;
+            if (!on((s + 1) % 4) && it.radii[(s + 1) % 4] > 0)
+                plain = false;
+        }
+        if (plain && ref >= 0 && first >= 0) {
+            const CGFloat half = wd[ref] / 2;
+            const CGFloat l = x0 + (on(3) ? half : 0), t = y0 + (on(0) ? half : 0), r = x1 - (on(1) ? half : 0), b = y1 - (on(2) ? half : 0);
+            const CGPoint corner[4] = {{l, t}, {r, t}, {r, b}, {l, b}};
+            const CGPoint dir[4] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+            const CGFloat limit = std::min(r - l, b - t) / 2;
+            const auto radius = [&](int c) { return std::clamp<CGFloat>(it.radii[c] - half, 0, std::max<CGFloat>(0, limit)); };
+            CF<CGMutablePathRef> path(CGPathCreateMutable());
+            for (int k = 0; k < 4; ++k) {
+                const int s = (first + k) % 4, next = (s + 1) % 4;
+                if (!on(s))
+                    continue;
+                const CGFloat ra = on((s + 3) % 4) ? radius(s) : 0, rb = on(next) ? radius(next) : 0;
+                const CGPoint a = {corner[s].x + dir[s].x * ra, corner[s].y + dir[s].y * ra};
+                const CGPoint e = {corner[next].x - dir[s].x * rb, corner[next].y - dir[s].y * rb};
+                if (k > 0 && on((s + 3) % 4))
+                    CGPathAddArcToPoint(path, nullptr, corner[s].x, corner[s].y, a.x, a.y, ra);
+                else
+                    CGPathMoveToPoint(path, nullptr, a.x, a.y);
+                CGPathAddLineToPoint(path, nullptr, e.x, e.y);
+            }
+            CGContextSaveGState(context);
+            setStroke(context, it.colors[ref]);
+            CGContextSetLineWidth(context, wd[ref]);
+            CGContextAddPath(context, path);
+            CGContextStrokePath(context);
+            CGContextRestoreGState(context);
+            return;
+        }
+        // Rounded corners: only the ring between the outer and the inner rounded edge shows.
+        CF<CGMutablePathRef> ring(CGPathCreateMutable());
+        addRoundedRect(ring, it.x, it.y, it.w, it.h, it.radii);
+        addRoundedRect(ring, it.x + wd[3], it.y + wd[0], std::max(0.f, it.w - wd[1] - wd[3]), std::max(0.f, it.h - wd[0] - wd[2]), it.radii,
+                       std::max(std::max(wd[0], wd[1]), std::max(wd[2], wd[3])));
+        CGContextSaveGState(context);
+        CGContextAddPath(context, ring);
+        CGContextEOClip(context);
+    }
     const CGPoint outer[4] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
     const CGPoint inner[4] = {{x0 + wd[3], y0 + wd[0]}, {x1 - wd[1], y0 + wd[0]}, {x1 - wd[1], y1 - wd[2]}, {x0 + wd[3], y1 - wd[2]}};
     for (int side = 0; side < 4; ++side) {
@@ -1016,6 +1076,8 @@ void drawBorder(CGContextRef context, const DisplayItem& it)
         CGContextClosePath(context);
         CGContextFillPath(context);
     }
+    if (round)
+        CGContextRestoreGState(context);
 }
 
 void drawText(CGContextRef context, const DisplayList& list, const DisplayItem& it)
@@ -1194,7 +1256,9 @@ void drawShadow(CGContextRef context, const DisplayItem& it)
     const CGFloat far = 100000;
     CGContextSaveGState(context);
     const CGAffineTransform ctm = CGContextGetCTM(context);
-    const CGSize offset = CGSizeApplyAffineTransform(CGSizeMake(far + it.dx, it.dy), ctm);
+    // (The offset of the shadow is only the way back: the shadow's own offset is in the place of the shape, so that it
+    // does not depend on which way up the base space of the context is.)
+    const CGSize offset = CGSizeApplyAffineTransform(CGSizeMake(far, 0), ctm);
     const CGFloat scale = std::sqrt(std::abs(ctm.a * ctm.d - ctm.b * ctm.c));
     CF<CGColorRef> color(makeColor(it.color));
     CF<CGMutablePathRef> box(CGPathCreateMutable());
@@ -1211,9 +1275,10 @@ void drawShadow(CGContextRef context, const DisplayItem& it)
         float r[4];
         for (int i = 0; i < 4; ++i)
             r[i] = it.radii[i] > 0 ? it.radii[i] + it.spread : 0;
-        addRoundedRect(shape, it.x - it.spread - far, it.y - it.spread, it.w + 2 * it.spread, it.h + 2 * it.spread, r);
+        addRoundedRect(shape, it.x + it.dx - it.spread - far, it.y + it.dy - it.spread, it.w + 2 * it.spread, it.h + 2 * it.spread, r);
         CGContextAddPath(context, shape);
-        setFill(context, it.color);
+        // (An opaque shape: the alpha is that of the shadow color, and must not count twice.)
+        CGContextSetRGBFillColor(context, 0, 0, 0, 1);
         CGContextFillPath(context);
     } else {
         CGContextAddPath(context, box);
@@ -1224,9 +1289,9 @@ void drawShadow(CGContextRef context, const DisplayItem& it)
         float r[4];
         for (int i = 0; i < 4; ++i)
             r[i] = std::max(0.f, it.radii[i] - it.spread);
-        addRoundedRect(frame, it.x + it.spread - far, it.y + it.spread, it.w - 2 * it.spread, it.h - 2 * it.spread, r);
+        addRoundedRect(frame, it.x + it.dx + it.spread - far, it.y + it.dy + it.spread, it.w - 2 * it.spread, it.h - 2 * it.spread, r);
         CGContextAddPath(context, frame);
-        setFill(context, it.color);
+        CGContextSetRGBFillColor(context, 0, 0, 0, 1);
         CGContextEOFillPath(context);
     }
     CGContextRestoreGState(context);

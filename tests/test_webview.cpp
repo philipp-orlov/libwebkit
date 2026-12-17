@@ -736,6 +736,27 @@ int main()
     }
     std::filesystem::remove_all(dataDir);
 
+    {
+        // The pointer capture: the element that has it gets the moves and the release, wherever the pointer is.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<body style='margin:0'><div id=s style='width:10px;height:10px'></div><script>window.log = [];"
+                                " s.onpointerdown = e => { s.setPointerCapture(e.pointerId); log.push('down ' + s.hasPointerCapture(e.pointerId)); };"
+                                " s.onpointermove = e => log.push('move ' + e.clientX); s.onpointerup = e => log.push('up ' + e.clientX);</script>",
+                                base + "/capture");
+        });
+        view.mouseDown(5, 5);
+        view.mouseMove(300, 200, 0);
+        view.mouseUp(400, 200);
+        view.mouseMove(410, 200, 0);
+        CHECK_EQ(eval(view, "log.join() + ' ' + s.hasPointerCapture(1)"), std::string("\"down true,move 300,up 400 false\""));
+    }
+
     server.stop();
     serverThread.join();
     return check::finish("webview");

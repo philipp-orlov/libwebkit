@@ -273,26 +273,59 @@ bool parseColor(const Token* t, std::size_t n, Color& out, bool* currentColor, b
         double p[2] = {-1, -1};
         for (int k = 0; k < 2; ++k) {
             std::size_t b = parts[k + 1].first, e = parts[k + 1].second;
-            for (std::size_t j = b; j < e; ++j)
-                if (t[j].type == TokenType::Percentage) {
-                    p[k] = t[j].number / 100;
-                    e = j;
-                    break;
+            while (b < e && t[b].type == TokenType::Whitespace)
+                ++b;
+            while (e > b && t[e - 1].type == TokenType::Whitespace)
+                --e;
+            // The percentage, a token or a calc(), is before the color or after it.
+            auto percentage = [&](std::size_t from, std::size_t to) {
+                Length l;
+                if (to <= from || !parseLength(t + from, to - from, LengthContext(), l) || l.kind != Length::Percent)
+                    return false;
+                p[k] = std::max(0.0, double(l.percent) / 100);
+                return true;
+            };
+            if (e > b && t[b].type == TokenType::Percentage && percentage(b, b + 1)) {
+                ++b;
+            } else if (e > b && t[e - 1].type == TokenType::Percentage && percentage(e - 1, e)) {
+                --e;
+            } else if (e > b && t[b].type == TokenType::Function && asciiLower(t[b].text) == "calc") {
+                std::size_t close = b + 1;
+                for (int level = 1; close < e && level > 0; ++close)
+                    level += t[close].type == TokenType::Function || t[close].type == TokenType::LeftParen ? 1 : t[close].type == TokenType::RightParen ? -1 : 0;
+                if (!percentage(b, close))
+                    return false;
+                b = close;
+            } else if (e > b && t[e - 1].type == TokenType::RightParen) {
+                // (A calc() at the end: the function that the last parenthesis closes.)
+                std::size_t open = e - 1;
+                for (int level = 1; open > b && level > 0;) {
+                    --open;
+                    level += t[open].type == TokenType::RightParen ? 1 : t[open].type == TokenType::Function || t[open].type == TokenType::LeftParen ? -1 : 0;
                 }
+                if (open > b && t[open].type == TokenType::Function && asciiLower(t[open].text) == "calc") {
+                    if (!percentage(open, e))
+                        return false;
+                    e = open;
+                }
+            }
             if (!parseColor(t + b, e - b, c[k], nullptr, dark))
                 return false;
         }
         if (p[0] < 0 && p[1] < 0)
             p[0] = p[1] = 0.5;
         else if (p[0] < 0)
-            p[0] = 1 - p[1];
+            p[0] = std::max(0.0, 1 - p[1]);
         else if (p[1] < 0)
-            p[1] = 1 - p[0];
+            p[1] = std::max(0.0, 1 - p[0]);
         const double sum = p[0] + p[1];
         if (sum <= 0)
             return false;
-        auto mix = [&](std::uint8_t x, std::uint8_t y) { return clampByte((x * p[0] + y * p[1]) / sum); };
-        out = Color::rgb(mix(c[0].r, c[1].r), mix(c[0].g, c[1].g), mix(c[0].b, c[1].b), mix(c[0].a, c[1].a));
+        // The colors mix with their alpha multiplied in; percentages that sum to less than 100% lower the alpha.
+        const double w0 = p[0] / sum, w1 = p[1] / sum;
+        const double a = c[0].a * w0 + c[1].a * w1;
+        auto mix = [&](std::uint8_t x, std::uint8_t y) { return a > 0 ? clampByte((x * c[0].a * w0 + y * c[1].a * w1) / a) : std::uint8_t(0); };
+        out = Color::rgb(mix(c[0].r, c[1].r), mix(c[0].g, c[1].g), mix(c[0].b, c[1].b), clampByte(a * std::min(1.0, sum)));
         return true;
     }
     // color(<space> c1 c2 c3 [/ alpha]): the space comes first.

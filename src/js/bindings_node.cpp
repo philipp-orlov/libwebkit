@@ -1009,9 +1009,17 @@ void Bindings::Impl::installNodes()
         }, 2);
         method(p, "getAnimations", [this](CallInfo&) { return ctx.array(); });
         method(p, "requestFullscreen", [this](CallInfo&) { return ctx.rejectedPromise(str("Fullscreen is not supported")); });
-        method(p, "setPointerCapture", [](CallInfo&) { return Value::undefined(); }, 1);
-        method(p, "releasePointerCapture", [](CallInfo&) { return Value::undefined(); }, 1);
-        method(p, "hasPointerCapture", [](CallInfo&) { return Value(false); }, 1);
+        // The mouse is the one pointer; the capture ends when its button is released.
+        method(p, "setPointerCapture", [this, elementThis](CallInfo& c) {
+            host.setPointerCapture(&elementThis(c));
+            return Value::undefined();
+        }, 1);
+        method(p, "releasePointerCapture", [this, elementThis](CallInfo& c) {
+            if (host.pointerCapture() == &elementThis(c))
+                host.setPointerCapture(nullptr);
+            return Value::undefined();
+        }, 1);
+        method(p, "hasPointerCapture", [this, elementThis](CallInfo& c) { return Value(host.pointerCapture() == &elementThis(c)); }, 1);
         // classList.
         auto tokenList = [this](Element& e, Atom attribute) {
             auto* ref = new TokenListRef{Ref<Node>(&e), attribute};

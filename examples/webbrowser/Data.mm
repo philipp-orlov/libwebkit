@@ -76,7 +76,9 @@ std::string urlForInput(std::string text)
         if (text[0] == '/' || text[0] == '~')
             return "file://" + str([ns(text) stringByExpandingTildeInPath]);
         const bool word = text.find(' ') == std::string::npos;
-        if (word && (text.rfind("localhost", 0) == 0 || text.rfind("127.", 0) == 0))
+        // A host by its IPv4 address, and this computer: local servers, which have http as a rule.
+        const std::string host = text.substr(0, text.find_first_of(":/"));
+        if (word && (host == "localhost" || (host.find('.') != std::string::npos && host.find_first_not_of("0123456789.") == std::string::npos)))
             return "http://" + text;
         if (word && text.find('.') != std::string::npos)
             return "https://" + text;
