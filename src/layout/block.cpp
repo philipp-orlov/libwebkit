@@ -53,8 +53,10 @@ void placeFloat(LayoutContext&, LayoutBox* c, FloatContext& floats, float contai
     const float mw = c->w + c->margin[1] + c->margin[3];
     const float mh = c->h + c->margin[0] + c->margin[2];
     float fx, fy;
-    floats.place(c->style->floating == FloatType::Left, mw, mh, containerBfcY + top, containerBfcX,
-                 containerBfcX + containerWidth, fx, fy);
+    // A float that clears goes below the floats it clears.
+    const float y = c->style->clear != Clear::None ? std::max(containerBfcY + top, floats.clearance(c->style->clear))
+                                                   : containerBfcY + top;
+    floats.place(c->style->floating == FloatType::Left, mw, mh, y, containerBfcX, containerBfcX + containerWidth, fx, fy);
     outX = fx - containerBfcX;
     outY = fy - containerBfcY;
 }

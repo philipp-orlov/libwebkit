@@ -443,11 +443,7 @@ void intrinsicWidths(LayoutContext& ctx, LayoutBox* b)
     float mn = 0, mx = 0;
     if (!b->anonymous && s.width.kind == Length::Fixed && b->kind != BoxKind::TableCell) {
         mn = mx = s.width.px + (s.boxSizing == BoxSizing::ContentBox ? extras : 0);
-        b->minContent = mn;
-        b->maxContent = mx;
-        return;
-    }
-    switch (b->kind) {
+    } else switch (b->kind) {
     case BoxKind::Replaced: {
         // The max-content width: percentages act as auto (CSS Sizing 3, 5.2.2).
         Space space;

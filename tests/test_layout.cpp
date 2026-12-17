@@ -242,6 +242,21 @@ int main()
         CHECK_EQ(p.rect("#c"), "0,30 5x5");
     }
     {
+        // A float that clears goes below the floats it clears.
+        Page p("<style>body{margin:0} b{float:left;width:50px;height:10px} i{float:right;width:50px;height:20px}</style>"
+               "<b></b><i></i><b id=a style='clear:left'></b><b id=c style='clear:right'></b><b id=d style='clear:both'></b>");
+        CHECK_EQ(p.rect("#a"), "0,10 50x10");
+        CHECK_EQ(p.rect("#c"), "0,20 50x10");
+        CHECK_EQ(p.rect("#d"), "0,30 50x10");
+    }
+    {
+        // The intrinsic width of a box of a fixed width keeps to its min-width and max-width.
+        Page p("<style>body{margin:0} .s{float:left;clear:left}</style><div id=f class=s><div style='width:400px;max-width:350px;height:10px'>"
+               "</div></div><div id=g class=s><div style='width:100px;min-width:150px;height:10px'></div></div>");
+        CHECK_EQ(p.rect("#f"), "0,0 350x10");
+        CHECK_EQ(p.rect("#g"), "0,10 150x10");
+    }
+    {
         // A flex item of a fixed width shrinks to the min-content width of its content; max-width limits it.
         Page p("<style>body{margin:0} .f{display:flex;width:300px} .f>div{width:400px} i{display:block;width:50px;height:10px}</style>"
                "<div class=f style='justify-content:center'><div id=a style='display:flex'><i></i></div></div>"
