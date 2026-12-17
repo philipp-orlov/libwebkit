@@ -9,6 +9,20 @@
 const hidden = (object, name, value) =>
     Object.defineProperty(object, name, { value, writable: true, configurable: true, enumerable: false });
 const define = (name, value) => hidden(global, name, value);
+// An event at a target that a script of the prelude makes (a FileReader, a Worker): its handler property, then its
+// listeners. The handler sees the target; `origin` is the target of an event that goes on from it (IndexedDB).
+const fireAt = (target, event, origin = target) => {
+    const own = (name, value) => Object.defineProperty(event, name, { value, configurable: true });
+    const handler = target['on' + event.type];
+    own('target', origin);
+    if (typeof handler === 'function') {
+        own('currentTarget', target);
+        try { handler.call(target, event); } catch (e) { setTimeout(() => { throw e; }, 0); }
+        delete event.currentTarget;
+    }
+    if (origin === target) delete event.target;
+    target.dispatchEvent(event);
+};
 
 // ---------------------------------------------------------------------------------------------- DOMException ---
 const exceptionCodes = {
@@ -577,9 +591,7 @@ class FileReader extends EventTarget {
             this.result = convert(blob.__bytes, blob);
             this.readyState = 2;
             for (const type of ['load', 'loadend']) {
-                const e = new ProgressEvent(type, { lengthComputable: true, loaded: blob.size, total: blob.size });
-                if (typeof this['on' + type] === 'function') this['on' + type](e);
-                this.dispatchEvent(e);
+                fireAt(this, new ProgressEvent(type, { lengthComputable: true, loaded: blob.size, total: blob.size }));
             }
         }, 0);
     }
@@ -1295,9 +1307,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     get withCredentials() { return this.__withCredentials; }
     set withCredentials(v) { this.__withCredentials = !!v; }
     __fire(type, progress) {
-        const e = progress ? new ProgressEvent(type, progress) : new Event(type);
-        if (typeof this['on' + type] === 'function') this['on' + type].call(this, e);
-        this.dispatchEvent(e);
+        fireAt(this, progress ? new ProgressEvent(type, progress) : new Event(type));
     }
     __setState(s) { this.__state = s; this.__fire('readystatechange'); }
     open(method, url, async = true) {
@@ -2297,11 +2307,7 @@ let makePort;
                 to.__remote(...encodeMessage(data, transfer, to.__remote));
                 return;
             }
-            setTimeout(() => {
-                const e = new MessageEvent('message', { data });
-                if (typeof to.onmessage === 'function') to.onmessage(e);
-                to.dispatchEvent(e);
-            }, 0);
+            setTimeout(() => fireAt(to, new MessageEvent('message', { data })), 0);
         }
         start() {}
         close() {}
@@ -2342,9 +2348,7 @@ const toPort = (json, buffers, back) => {
         port.__remote(json.slice(nl + 1), buffers, []);
         return;
     }
-    const e = messageFrom(json.slice(nl + 1), buffers, back);
-    if (typeof port.onmessage === 'function') port.onmessage(e);
-    port.dispatchEvent(e);
+    fireAt(port, messageFrom(json.slice(nl + 1), buffers, back));
 };
 function encodeMessage(value, transfer, via) {
     const list = transfer === undefined ? [] : Array.isArray(transfer) ? transfer : [...(transfer?.transfer ?? [])];
@@ -2461,12 +2465,6 @@ function decodeMessage(json, buffers, back, ports = []) {
     };
     return read(JSON.parse(json));
 }
-// An event at a Worker object: its handler property, then its listeners.
-const fireAt = (target, event) => {
-    const handler = target['on' + event.type];
-    if (typeof handler === 'function') handler.call(target, event);
-    target.dispatchEvent(event);
-};
 const messageFrom = (json, buffers, back) => {
     try {
         const ports = [];
@@ -2535,13 +2533,10 @@ define('WebSocket', class WebSocket extends EventTarget {
         this.url = String(url); this.readyState = 3; this.bufferedAmount = 0; this.protocol = ''; this.extensions = '';
         this.binaryType = 'blob';
         setTimeout(() => {
-            const e = new Event('error');
-            if (typeof this.onerror === 'function') this.onerror(e);
-            this.dispatchEvent(e);
+            fireAt(this, new Event('error'));
             const c = new Event('close');
             Object.defineProperty(c, 'code', { value: 1006 });
-            if (typeof this.onclose === 'function') this.onclose(c);
-            this.dispatchEvent(c);
+            fireAt(this, c);
         }, 0);
     }
     send() { throw new DOMException('The connection is closed.', 'InvalidStateError'); }
@@ -3145,24 +3140,12 @@ define('DOMStringList', DOMStringList);
         return { version: db.version, stores, all: !scope };
     };
 
-    // Events: a handler property, then the listeners; error and abort go on to the transaction and the database (their
-    // target stays the request or the transaction).
-    const fire = (target, event, origin = target) => {
-        const own = (name, value) => Object.defineProperty(event, name, { value, configurable: true });
-        const handler = target['on' + event.type];
-        own('target', origin);
-        if (typeof handler === 'function') {
-            own('currentTarget', target);
-            try { handler.call(target, event); } catch (e) { setTimeout(() => { throw e; }, 0); }
-            delete event.currentTarget;
-        }
-        if (origin === target) delete event.target;
-        target.dispatchEvent(event);
-    };
+    // Events: error and abort go on to the transaction and the database (their target stays the request or the
+    // transaction).
     const fireUp = (targets, event) => {
         for (const t of targets) {
             if (event.cancelBubble) break;
-            fire(t, event, targets[0]);
+            fireAt(t, event, targets[0]);
         }
     };
 
@@ -3202,7 +3185,7 @@ define('DOMStringList', DOMStringList);
     define('IDBOpenDBRequest', IDBOpenDBRequest);
     const succeed = (request, result) => {
         Object.assign(request.__state, { done: true, result, error: null });
-        fire(request, new Event('success'));
+        fireAt(request, new Event('success'));
     };
 
     // The transactions, opens and deletions of each database name, in the order they run: each starts when the one
@@ -3229,7 +3212,7 @@ define('DOMStringList', DOMStringList);
         if (!r) {
             t.state = 'finished';
             if (t.mode !== 'readonly') save(t.db.name);
-            fire(tx, new Event('complete'));
+            fireAt(tx, new Event('complete'));
             t.done?.(true);
             next(t.db.name);
             return;
@@ -3248,7 +3231,7 @@ define('DOMStringList', DOMStringList);
         }
         if (r.cursor) {
             Object.assign(r.request.__state, { done: true, result: result ? r.cursor : null, error: null });
-            fire(r.request, new Event('success'));
+            fireAt(r.request, new Event('success'));
         } else {
             succeed(r.request, result);
         }
@@ -3658,7 +3641,7 @@ define('DOMStringList', DOMStringList);
     const tellOthers = (name, oldVersion, newVersion) => {
         for (const db of [...connections])
             if (db.__db.name === name && !db.__db.closed)
-                fire(db, new IDBVersionChangeEvent('versionchange', { oldVersion, newVersion }));
+                fireAt(db, new IDBVersionChangeEvent('versionchange', { oldVersion, newVersion }));
     };
 
     const checkOrigin = () => {
@@ -3683,7 +3666,7 @@ define('DOMStringList', DOMStringList);
                 const newVersion = version ?? (fresh ? 1 : data.version);
                 if (newVersion < data.version) {
                     Object.assign(r.__state, { done: true, error: error('VersionError', `The requested version (${newVersion}) is less than the existing version (${data.version}).`) });
-                    fire(r, new Event('error', { bubbles: true, cancelable: true }));
+                    fireAt(r, new Event('error', { bubbles: true, cancelable: true }));
                     return next(name);
                 }
                 if (fresh) databases.set(name, data);
@@ -3710,11 +3693,11 @@ define('DOMStringList', DOMStringList);
                         db.__db.closed = true;
                         connections.delete(db);
                         Object.assign(r.__state, { done: true, result: undefined, error: error('AbortError', 'The version change transaction was aborted.') });
-                        fire(r, new Event('error', { bubbles: true, cancelable: true }));
+                        fireAt(r, new Event('error', { bubbles: true, cancelable: true }));
                     }
                 };
                 Object.assign(r.__state, { done: true, result: db, error: null });
-                fire(r, new IDBVersionChangeEvent('upgradeneeded', { oldVersion, newVersion }));
+                fireAt(r, new IDBVersionChangeEvent('upgradeneeded', { oldVersion, newVersion }));
                 task(() => step(tx));
             });
             return r;
@@ -3732,7 +3715,7 @@ define('DOMStringList', DOMStringList);
                 saving.delete(name);
                 natives.write(name, null);
                 Object.assign(r.__state, { done: true, result: undefined, error: null });
-                fire(r, new IDBVersionChangeEvent('success', { oldVersion, newVersion: null }));
+                fireAt(r, new IDBVersionChangeEvent('success', { oldVersion, newVersion: null }));
                 next(name);
             });
             return r;

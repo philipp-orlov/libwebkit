@@ -323,6 +323,12 @@ int main()
                        " 'WebkitTransitionTimingFunction', 'webkitTransitionDuration', 'backfaceVisibility', 'WebkitBackfaceVisibility',"
                        " 'perspective', 'transformOrigin', 'animationName'].map((n) => n in st).join())"),
                  "true,true,true,true,true,true,true,true,true");
+        // The handler properties of FileReader and MessagePort see the target of the event.
+        h.run("const fr = new FileReader(); fr.onload = (e) => console.log(e.target === fr, e.currentTarget === fr, e.target.result);"
+              " fr.readAsText(new Blob(['abc'])); const mc = new MessageChannel();"
+              " mc.port2.onmessage = (e) => console.log(e.target === mc.port2, e.data); mc.port1.postMessage('m');");
+        h.spin(30);
+        CHECK_EQ(h.joined(), "true true abc|true m");
         // A media element has empty time ranges; PublicKeyCredential says that no authenticator is there.
         CHECK_EQ(h.run("const vd = document.createElement('video'); let pk = []; PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()"
                        ".then((v) => pk.push(v)); PublicKeyCredential.getClientCapabilities().then((v) => pk.push(JSON.stringify(v)));"
