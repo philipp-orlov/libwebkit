@@ -108,6 +108,8 @@ ComputedStyle* anonymousStyle(LayoutContext& ctx, const ComputedStyle& parent, D
 void layoutBox(LayoutContext& ctx, LayoutBox* box, const Space& space);
 void resolveBoxModel(LayoutContext& ctx, LayoutBox* box, float containingWidth);
 void computeWidth(LayoutContext& ctx, LayoutBox* box, const Space& space);
+/// In a parent with text-align: -webkit-center, center an in-flow block whose margins are not auto.
+void centerInAlignedParent(LayoutBox* box, float available);
 float clampHeight(const LayoutBox* box, float borderBoxHeight, float containingHeight);
 /// The used border-box height from the style, or -1 for auto.
 float specifiedHeight(const LayoutBox* box, float containingHeight);

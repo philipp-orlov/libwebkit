@@ -267,6 +267,22 @@ void computeWidth(LayoutContext& ctx, LayoutBox* b, const Space& space)
         } else {
             b->margin[1] = std::max(0.f, free);
         }
+    } else if (!space.shrinkToFit && b->kind != BoxKind::Table) {
+        centerInAlignedParent(b, space.width);  // (a table does it once its width is known)
+    }
+}
+
+void centerInAlignedParent(LayoutBox* b, float available)
+{
+    // In a box with text-align: -webkit-center, a block whose margins are not auto is centered with its margins.
+    const ComputedStyle& s = *b->style;
+    if (b->anonymous || !b->inFlow() || !b->parent || !b->parent->style || !b->parent->style->alignBlocks ||
+        s.margin[1].isAuto() || s.margin[3].isAuto())
+        return;
+    const float free = available - b->w - b->margin[1] - b->margin[3];
+    if (free > 0) {
+        b->margin[3] += free / 2;
+        b->margin[1] += free / 2;
     }
 }
 

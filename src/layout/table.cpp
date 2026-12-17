@@ -196,6 +196,8 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
     // Auto margins center the table.
     if (autoWidth && s.margin[1].isAuto() && s.margin[3].isAuto() && b->inFlow())
         b->margin[1] = b->margin[3] = std::max(0.f, (space.width - b->w) / 2);
+    else
+        centerInAlignedParent(b, space.width);
     const float inner = b->w - extras;
     const float avail = std::max(0.f, inner - spacing);
 

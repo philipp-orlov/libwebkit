@@ -263,6 +263,7 @@ struct ComputedStyle
     float lineHeight = -1;        ///< px; -1: normal
     float lineHeightFactor = 0;   ///< a number value (inherited as the number)
     TextAlign textAlign = TextAlign::Start;
+    bool alignBlocks = false;  ///< text-align: -webkit-center (<center>, align=center): it centers block children too
     WhiteSpace whiteSpace = WhiteSpace::Normal;
     TextTransform textTransform = TextTransform::None;
     Length textIndent = Length::fixed(0);

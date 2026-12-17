@@ -1341,6 +1341,7 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
                            "-webkit-left", "-webkit-right", "match-parent", "-webkit-auto", "-moz-center"});
         if (k < 0)
             return false;
+        s.alignBlocks = k == 6 || k == 7 || k == 12 || (k == 10 && c.parent.alignBlocks);
         if (k <= 5)
             s.textAlign = TextAlign(k);
         else if (k == 6 || k == 7 || k == 12)
@@ -1900,7 +1901,10 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::FontStyle: d.italic = s.italic; break;
     case P::FontVariant: d.smallCaps = s.smallCaps; break;
     case P::LineHeight: d.lineHeight = s.lineHeight, d.lineHeightFactor = s.lineHeightFactor; break;
-    case P::TextAlign: d.textAlign = s.textAlign; break;
+    case P::TextAlign:
+        d.textAlign = s.textAlign;
+        d.alignBlocks = s.alignBlocks;
+        break;
     case P::TextDecorationLine: d.textDecorationLine = s.textDecorationLine; break;
     case P::TextDecorationColor:
         d.textDecorationColor = s.textDecorationColor, d.textDecorationColorCurrent = s.textDecorationColorCurrent;
@@ -1984,6 +1988,7 @@ void inheritFrom(ComputedStyle& d, const ComputedStyle& p)
     d.lineHeight = p.lineHeight;
     d.lineHeightFactor = p.lineHeightFactor;
     d.textAlign = p.textAlign;
+    d.alignBlocks = p.alignBlocks;
     d.whiteSpace = p.whiteSpace;
     d.textTransform = p.textTransform;
     d.textIndent = p.textIndent;

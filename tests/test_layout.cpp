@@ -119,6 +119,16 @@ int main()
                "hhh iii jjj kkk lll mmm nnn ooo ppp</div>", 400);
         CHECK(p.result.documentWidth == 400);
         CHECK_EQ(p.rect("#f"), "0,0 200x48");
+        // <center> and align=center center a block or table whose margins are not auto (with its margins), and not
+        // one in a box that sets text-align again.
+        Page c("<style>body{margin:0} i{display:block;width:100px;height:10px}</style><center style='width:400px'>"
+               "<table id=t width=200 cellspacing=0><tr><td></table><i id=a></i><i id=m style='margin-left:20px'></i>"
+               "<div style='text-align:left'><i id=l></i></div></center><div align=center style='width:300px'><i id=b></i></div>");
+        CHECK_EQ(c.rect("#t").substr(0, c.rect("#t").find(' ')), "100,0");
+        CHECK_EQ(c.rect("#a").substr(0, c.rect("#a").find(' ')), "150,2");
+        CHECK_EQ(c.rect("#m").substr(0, c.rect("#m").find(' ')), "160,12");
+        CHECK_EQ(c.rect("#l").substr(0, c.rect("#l").find(' ')), "0,22");
+        CHECK_EQ(c.rect("#b").substr(0, c.rect("#b").find(' ')), "100,32");
         // A <button> with display:flex lays out its children as flex items.
         Page b("<style>body{margin:0} button{display:flex;padding:0;border:0;margin:0;font-size:16px}</style>"
                "<button><span>ab</span><i id=i style='display:block;width:20px;height:10px'></i></button>");
