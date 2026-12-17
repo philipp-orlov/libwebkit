@@ -113,6 +113,9 @@ public:
     void runScript(std::string_view source, std::string_view url, Element* currentScript = nullptr);
     /// Run a module script: its imports load through the loader first. `done` runs after the module ran (or failed).
     void runModule(std::string source, const Url& url, std::function<void()> done);
+    /// Add the text of a <script type="importmap"> (resolved against `base`). Entries of earlier maps stay. False
+    /// when the text is not an import map.
+    bool addImportMap(std::string_view json, const Url& base);
     /// For WebView::evaluateJavaScript: the result as JSON, or an error message.
     bool evaluate(std::string_view source, std::string& json, std::string& error);
 

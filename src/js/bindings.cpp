@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <array>
 
+#include <json/json.hpp>
+
 #include "base/string.hpp"
 #include "js/bindings_internal.hpp"
 #include "net/loader.hpp"
@@ -730,6 +732,93 @@ bool Bindings::evaluate(std::string_view source, std::string& json, std::string&
 
 void Bindings::runMicrotasks() { impl_->microtaskCheckpoint(); }
 
+namespace {
+
+/// The specifier as a URL when it is one ("https:...", "/x", "./x", "../x"); invalid for a bare specifier ("react").
+Url urlLikeSpecifier(const std::string& specifier, const Url& base)
+{
+    if (specifier.rfind("/", 0) == 0 || specifier.rfind("./", 0) == 0 || specifier.rfind("../", 0) == 0)
+        return Url::parse(specifier, &base);
+    Url absolute = Url::parse(specifier);
+    return absolute.valid ? absolute : Url();
+}
+
+/// The entry of `map` for `specifier`: an exact key, or the longest key that ends in "/" and starts it.
+bool matchSpecifier(const Bindings::Impl::SpecifierMap& map, const std::string& specifier, Url& out)
+{
+    for (const auto& [key, value] : map) {
+        if (key == specifier) {
+            out = Url::parse(value);
+            return true;
+        }
+        if (!key.empty() && key.back() == '/' && specifier.size() > key.size() && specifier.compare(0, key.size(), key) == 0) {
+            out = Url::parse(value + specifier.substr(key.size()));
+            return true;
+        }
+    }
+    return false;
+}
+
+void addSpecifierMap(const json::Json& object, const Url& base, Bindings::Impl::SpecifierMap& map)
+{
+    for (const auto& [key, value] : object.asObject()) {
+        if (!value.isString() || key.empty())
+            continue;
+        const Url keyUrl = urlLikeSpecifier(key, base);
+        const std::string normalized = keyUrl.valid ? keyUrl.href() : key;
+        const Url target = urlLikeSpecifier(value.asString(), base);
+        if (!target.valid || (normalized.back() == '/' && target.href().back() != '/'))
+            continue;
+        if (std::any_of(map.begin(), map.end(), [&](const auto& e) { return e.first == normalized; }))
+            continue;  // (an earlier map has it)
+        map.emplace_back(normalized, target.href());
+    }
+    std::stable_sort(map.begin(), map.end(), [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
+}
+
+}  // namespace
+
+Url Bindings::Impl::resolveSpecifier(const std::string& specifier, const Url& base) const
+{
+    const Url asUrl = urlLikeSpecifier(specifier, base);
+    const std::string normalized = asUrl.valid ? asUrl.href() : specifier;
+    const std::string from = base.href();
+    Url out;
+    for (const auto& [prefix, map] : scopes)
+        if ((from == prefix || (prefix.back() == '/' && from.compare(0, prefix.size(), prefix) == 0)) &&
+            matchSpecifier(map, normalized, out))
+            return out;
+    if (matchSpecifier(imports, normalized, out))
+        return out;
+    return asUrl;
+}
+
+bool Bindings::addImportMap(std::string_view text, const Url& base)
+{
+    json::Json map;
+    std::string error;
+    if (!json::Json::parse(text, map, error) || !map.isObject()) {
+        impl_->reportError("The import map is not a JSON object" + (error.empty() ? std::string() : ": " + error));
+        return false;
+    }
+    if (const json::Json* imports = map.find("imports"); imports && imports->isObject())
+        addSpecifierMap(*imports, base, impl_->imports);
+    if (const json::Json* scopes = map.find("scopes"); scopes && scopes->isObject()) {
+        for (const auto& [prefix, entries] : scopes->asObject()) {
+            const Url scope = Url::parse(prefix, &base);
+            if (!scope.valid || !entries.isObject())
+                continue;
+            auto it = std::find_if(impl_->scopes.begin(), impl_->scopes.end(), [&](const auto& e) { return e.first == scope.href(); });
+            if (it == impl_->scopes.end())
+                it = impl_->scopes.insert(impl_->scopes.end(), {scope.href(), {}});
+            addSpecifierMap(entries, base, it->second);
+        }
+        // The most specific scope first.
+        std::stable_sort(impl_->scopes.begin(), impl_->scopes.end(), [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
+    }
+    return true;
+}
+
 Bindings::Impl::Module* Bindings::Impl::module(const Url& url)
 {
     // The module map is keyed by the whole URL, the fragment included (an inline module of the page has one).
@@ -780,7 +869,7 @@ void Bindings::Impl::loadGraph(Module* root, std::function<void(bool ok)> done)
             return;
         m->requests.clear();
         for (const auto& r : m->info.requests) {
-            Url u = Url::parse(r.specifier, &m->url);
+            Url u = resolveSpecifier(r.specifier, m->url);
             if (!u.valid) {
                 reportError("Cannot resolve module " + r.specifier + " from " + m->url.href());
                 m->failed = true;
@@ -919,7 +1008,7 @@ bool Bindings::Impl::evaluateModule(Module& m)
 Value Bindings::Impl::importModule(const std::string& specifier, const Url& base)
 {
     Value promise = ctx.newPromise();
-    Url u = Url::parse(specifier, &base);
+    Url u = resolveSpecifier(specifier, base);
     if (!u.valid) {
         ctx.rejectPromise(promise, ctx.makeException(script::ErrorCode::TypeError, "Cannot resolve module " + specifier));
         return promise;

@@ -140,6 +140,13 @@ struct Bindings::Impl
     bool evaluateModule(Module& m);
     Value importModule(const std::string& specifier, const Url& base);
 
+    // The import map (<script type="importmap">): specifier keys to URLs. A key that ends in "/" maps a prefix.
+    using SpecifierMap = std::vector<std::pair<std::string, std::string>>;  ///< longest key first
+    SpecifierMap imports;
+    std::vector<std::pair<std::string, SpecifierMap>> scopes;  ///< by the URL prefix of the importing module
+    /// A module specifier as a URL, through the import map; invalid when it cannot be resolved.
+    Url resolveSpecifier(const std::string& specifier, const Url& base) const;
+
     // Wrappers.
     Value wrap(Node* node);
     Value wrap(EventTarget* target);

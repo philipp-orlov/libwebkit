@@ -678,6 +678,17 @@ void Page::prepareScript(Element& script, bool parserInserted)
         return;
     const std::string_view type = trimSpace(script.attribute(names::type));
     const bool module = equalsIgnoringCase(type, "module");
+    if (equalsIgnoringCase(type, "importmap")) {
+        // An inline map, before the modules that use it (an external one, src=, is an error in browsers too).
+        if (!bindings_ || (!parserInserted && script.textContent().empty()))
+            return;
+        rare.scriptStarted = true;
+        if (script.hasAttribute(names::src))
+            consoleMessage(ConsoleLevel::Error, "An import map with src is not supported");
+        else
+            bindings_->addImportMap(script.textContent(), doc_->baseUrl());
+        return;
+    }
     if (!module && !isJavaScriptType(type))
         return;
     if (!module && script.hasAttribute(names::nomodule))

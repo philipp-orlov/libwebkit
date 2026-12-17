@@ -132,6 +132,20 @@ int main()
         c.setCookie(o).text("<title>set</title>", "text/html");
     });
     server.onGet("/download", [](http::HttpContext& c) { c.text("PK\x03\x04", "application/zip"); });
+    server.onGet("/modules", [](http::HttpContext& c) {
+        c.text("<title>Modules</title><script type=importmap>{\"imports\": {\"lib\": \"/m/lib.js\", \"pkg/\": \"/m/pkg/\"},"
+               " \"scopes\": {\"/m/pkg/\": {\"lib\": \"/m/lib2.js\"}}}</script>"
+               "<script type=module>import { name } from 'lib'; import { inner } from 'pkg/a.js';"
+               " window.result = name + ',' + inner;"
+               " import('pkg/a.js').then(m => window.dynamic = m.inner);"
+               " import('missing').catch(e => window.bare = e.constructor.name);</script>",
+               "text/html");
+    });
+    server.onGet("/m/lib.js", [](http::HttpContext& c) { c.text("export const name = 'lib';", "text/javascript"); });
+    server.onGet("/m/lib2.js", [](http::HttpContext& c) { c.text("export const name = 'lib2';", "text/javascript"); });
+    server.onGet("/m/pkg/a.js", [](http::HttpContext& c) {
+        c.text("import { name } from 'lib'; export const inner = 'a+' + name;", "text/javascript");
+    });
     std::thread serverThread([&] { server.run(); });
     for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -235,6 +249,13 @@ int main()
         for (const HTTPCookie& c : cookies)
             server |= c.name == "server" && c.value == "yes";
         CHECK(server);
+
+        // An import map: exact and prefix keys, a scope, dynamic import(), and a bare name that nothing maps.
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/modules")); });
+        CHECK(runUntil([&] { return eval(view, "window.bare") != "null" && eval(view, "window.dynamic") != "null"; }));
+        CHECK_EQ(eval(view, "window.result"), std::string("\"lib,a+lib2\""));
+        CHECK_EQ(eval(view, "window.dynamic"), std::string("\"a+lib2\""));
+        CHECK_EQ(eval(view, "window.bare"), std::string("\"TypeError\""));
 
         // A snapshot of the headless platform fails cleanly.
         bool snapshot = false;
