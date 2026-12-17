@@ -208,6 +208,17 @@ int main()
         }
     }
     {
+        // A replaced element of percentage width gives a box that shrinks to fit the width from its height and ratio
+        // (the percentage acts as auto in the max-content width), then takes its percentage of that.
+        Page p("<style>body{margin:0} svg{display:block;height:32px}</style>"
+               "<div style='display:flex'><div id=f><svg id=s viewBox='0 0 208 42' style='width:100%'></svg></div></div>"
+               "<div id=fl style='float:left'><svg id=h viewBox='0 0 208 42' style='width:50%'></svg></div>");
+        CHECK_EQ(p.rect("#f"), "0,0 158.48x32");
+        CHECK_EQ(p.rect("#s"), "0,0 158.48x32");
+        CHECK_EQ(p.rect("#fl"), "0,32 158.48x32");
+        CHECK_EQ(p.rect("#h"), "0,32 79.24x32");
+    }
+    {
         // Auto columns of a column-flow grid keep the width of items that set one, also scroll containers: the grid
         // overflows. With no width of its own, a scroll container may shrink to its min-width.
         Page p("<style>body{margin:0} .g{display:grid;grid-auto-flow:column;width:300px} .g i{display:block;height:10px;"

@@ -314,7 +314,9 @@ float clampHeight(const LayoutBox* b, float h, float ch)
 
 void layoutReplaced(LayoutContext& ctx, LayoutBox* b, const Space& space)
 {
-    resolveBoxModel(ctx, b, space.width);
+    // A space width below 0 is indefinite (the max-content pass): percentage widths act as auto there.
+    const bool widthIndefinite = space.width < 0;
+    resolveBoxModel(ctx, b, std::max(0.f, space.width));
     const ComputedStyle& s = *b->style;
     const float hx = horizontalExtras(b), vx = verticalExtras(b);
     const bool contentBox = s.boxSizing == BoxSizing::ContentBox;
@@ -325,7 +327,7 @@ void layoutReplaced(LayoutContext& ctx, LayoutBox* b, const Space& space)
     float w = -1, h = -1;
     if (space.forcedWidth >= 0)
         w = space.forcedWidth - hx;
-    else if (s.width.isSpecified())
+    else if (s.width.isSpecified() && !(s.width.hasPercent() && widthIndefinite))
         w = s.width.resolve(space.width, 0) - (contentBox ? 0 : hx);
     if (space.forcedHeight >= 0)
         h = space.forcedHeight - vx;
@@ -344,14 +346,16 @@ void layoutReplaced(LayoutContext& ctx, LayoutBox* b, const Space& space)
         h = ratio > 0 ? w / ratio : (ih > 0 ? ih : 150);
     }
     // max-width: 100% and friends, keeping the ratio when only one side was given.
-    const float minW = s.minWidth.isSpecified() ? s.minWidth.resolve(space.width, 0) - (contentBox ? 0 : hx) : 0;
-    const float maxW = s.maxWidth.isSpecified() ? s.maxWidth.resolve(space.width, 0) - (contentBox ? 0 : hx) : 1e9f;
+    const float minW = s.minWidth.isSpecified() && !(s.minWidth.hasPercent() && widthIndefinite)
+                           ? s.minWidth.resolve(space.width, 0) - (contentBox ? 0 : hx) : 0;
+    const float maxW = s.maxWidth.isSpecified() && !(s.maxWidth.hasPercent() && widthIndefinite)
+                           ? s.maxWidth.resolve(space.width, 0) - (contentBox ? 0 : hx) : 1e9f;
     const float minH = s.minHeight.isSpecified() && !(s.minHeight.hasPercent() && space.height < 0)
                            ? s.minHeight.resolve(space.height, 0) - (contentBox ? 0 : vx) : 0;
     const float maxH = s.maxHeight.isSpecified() && !(s.maxHeight.hasPercent() && space.height < 0)
                            ? s.maxHeight.resolve(space.height, 0) - (contentBox ? 0 : vx) : 1e9f;
     const bool heightAuto = !s.height.isSpecified() && space.forcedHeight < 0;
-    const bool widthAuto = !s.width.isSpecified() && space.forcedWidth < 0;
+    const bool widthAuto = (!s.width.isSpecified() || (s.width.hasPercent() && widthIndefinite)) && space.forcedWidth < 0;
     if (w > maxW) {
         if (heightAuto && ratio > 0)
             h = maxW / ratio;
@@ -388,8 +392,9 @@ void intrinsicWidths(LayoutContext& ctx, LayoutBox* b)
     }
     switch (b->kind) {
     case BoxKind::Replaced: {
+        // The max-content width: percentages act as auto (CSS Sizing 3, 5.2.2).
         Space space;
-        space.width = 0;
+        space.width = -1;
         layoutReplaced(ctx, b, space);
         // A percentage width makes the minimum 0 (images with max-width: 100% shrink).
         mn = s.width.hasPercent() || s.maxWidth.hasPercent() ? 0 : b->w;
