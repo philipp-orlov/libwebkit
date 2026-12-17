@@ -228,6 +228,13 @@ struct Bindings::Impl
     void characterDataChanged(CharacterData& node, const std::string& oldValue);
     void queueRecord(MutationObserverState& o, const Value& record);
 
+    // Slots: a change of the nodes that one shows fires slotchange at it, in a microtask after the changes.
+    std::vector<Ref<Element>> slotsToCheck;
+    Value checkSlots;  ///< the microtask
+    bool slotCheckQueued = false;
+    void slotsMayChange(Node& parent, Node* changed);
+    void noteSlots(Node& shadowRoot);
+
     // Installation, by file.
     void installEvents();
     void installNodes();

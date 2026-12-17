@@ -12,6 +12,8 @@
 #include <json/json.hpp>
 
 #include "base/string.hpp"
+#include "dom/flat_tree.hpp"
+#include "dom/rare.hpp"
 #include "js/bindings_internal.hpp"
 #include "net/loader.hpp"
 #include "webkit/platform.hpp"
@@ -521,6 +523,10 @@ void Bindings::attributeChanged(Element& element, Atom name, const std::string* 
         }
     }
     d.attributeMutated(element, name, oldValue);
+    if (name == names::slot && element.parent())
+        d.slotsMayChange(*element.parent(), nullptr);
+    else if (name == names::name && element.hasTag(names::slot) && element.parent())
+        d.slotsMayChange(*element.parent(), &element);
     const Atom type = handlerEventType(element.document(), name.view());
     if (type.empty())
         return;
@@ -573,8 +579,10 @@ void Bindings::nodeInserted(Node& node)
     }
     if (node.isConnected())
         d.connected(node, true);
-    if (node.parent())
+    if (node.parent()) {
         d.childListChanged(*node.parent(), &node, nullptr);
+        d.slotsMayChange(*node.parent(), &node);
+    }
 }
 
 void Bindings::nodeRemoved(Node& node, Node& oldParent)
@@ -582,6 +590,42 @@ void Bindings::nodeRemoved(Node& node, Node& oldParent)
     impl_->rehome(node);
     impl_->connected(node, false);
     impl_->childListChanged(oldParent, nullptr, &node);
+    impl_->slotsMayChange(oldParent, &node);
+}
+
+void Bindings::Impl::noteSlots(Node& shadowRoot)
+{
+    for (Node* n = shadowRoot.firstChild(); n; n = n->traverseNext(&shadowRoot)) {
+        Element* e = toElement(n);
+        if (!e || !e->hasTag(names::slot))
+            continue;
+        if (std::none_of(slotsToCheck.begin(), slotsToCheck.end(), [&](const Ref<Element>& s) { return s.get() == e; }))
+            slotsToCheck.emplace_back(e);
+    }
+    if (slotsToCheck.empty() || slotCheckQueued)
+        return;
+    slotCheckQueued = true;
+    ctx.enqueueMicrotask(checkSlots);
+}
+
+void Bindings::Impl::slotsMayChange(Node& parent, Node* changed)
+{
+    // The children of a host: the slots of its shadow tree show other nodes.
+    if (Element* host = toElement(&parent); host && host->shadowRoot())
+        noteSlots(*host->shadowRoot());
+    // A slot that came into a shadow tree or left it: the first slot of a name can be another one.
+    if (!changed)
+        return;
+    Node* root = &parent;
+    while (root->parent())
+        root = root->parent();
+    if (!root->isShadowRoot())
+        return;
+    for (Node* n = changed; n; n = n->traverseNext(changed))
+        if (Element* e = toElement(n); e && e->hasTag(names::slot)) {
+            noteSlots(*root);
+            return;
+        }
 }
 
 void Bindings::characterDataChanged(CharacterData& node, const std::string& oldValue)

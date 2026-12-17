@@ -295,6 +295,17 @@ int main()
                       "const cs = getComputedStyle(document.querySelector('.s'));"
                       "[box('x1'), box('x2'), box('y'), cs.containerType, cs.containerName].join(' ')"),
                  std::string("\"20x7 10x5 30x0 size card\""));
+        // slotchange: at a slot whose nodes change, after the changes (a new slot with nodes, text in the default slot,
+        // a node that goes to another slot); none for a slot that stays the same.
+        eval(view, "window.sc = null; (async () => { const out = [], tick = () => new Promise(r => setTimeout(r));"
+                   " const host = document.createElement('div'); host.innerHTML = '<b slot=x>1</b>'; document.body.append(host);"
+                   " const root = host.attachShadow({ mode: 'open' });"
+                   " root.addEventListener('slotchange', e => out.push(e.target.name || 'default'));"
+                   " root.innerHTML = '<slot name=x></slot><slot></slot><slot name=y></slot>'; await tick(); out.push('|');"
+                   " host.append('t'); await tick(); out.push('|'); host.querySelector('b').slot = 'y'; await tick();"
+                   " sc = out.join(); })(); 0");
+        runUntil([&] { return eval(view, "sc !== null") == "true"; }, 2000);
+        CHECK_EQ(eval(view, "sc"), std::string("\"x,|,default,|,x,y\""));
         // cookieStore reads and writes the cookies of document.cookie.
         eval(view, "window.cs2 = null; (async () => { await cookieStore.set('k', 'v1'); await cookieStore.set({ name: 'm', value: '2' });"
                    " const a = (await cookieStore.get('k')).value, b = (await cookieStore.getAll()).length >= 2;"

@@ -648,6 +648,9 @@ void Bindings::Impl::installNodes()
                  });
         accessor(p, "slot", [this, elementThis](CallInfo& c) {
             return str(elementThis(c).attribute(elementThis(c).document().atoms().intern("slot")));
+        }, [elementThis](CallInfo& c) {
+            elementThis(c).setAttribute(names::slot, c.arg(0).toString());
+            return Value::undefined();
         });
         method(p, "getAttribute", [this, elementThis, findName](CallInfo& c) {
             Element& e = elementThis(c);

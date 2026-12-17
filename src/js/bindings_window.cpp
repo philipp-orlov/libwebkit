@@ -14,6 +14,8 @@
 
 #include "base/string.hpp"
 #include "css/parser.hpp"
+#include "dom/flat_tree.hpp"
+#include "dom/rare.hpp"
 #include "hash/digests.hpp"
 #include "js/bindings_internal.hpp"
 #include "net/loader.hpp"
@@ -1131,6 +1133,26 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             return Value::undefined();
         }, 2);
     }
+
+    // slotchange: each slot to check that shows other nodes than at its last check.
+    checkSlots = ctx.function("checkSlots", [this](CallInfo&) -> Value {
+        slotCheckQueued = false;
+        std::vector<Ref<Element>> list;
+        list.swap(slotsToCheck);
+        for (Ref<Element>& slot : list) {
+            std::vector<const Node*> now;
+            if (Element* host = slotHost(*slot))
+                for (Node* n = host->firstChild(); n; n = n->nextSibling())
+                    if ((n->isElement() || n->isText()) && slotNameOf(*n) == slot->attribute(names::name))
+                        now.push_back(n);
+            std::vector<const Node*>& last = slot->rare().slotted;
+            if (now == last)
+                continue;
+            last.swap(now);
+            fire(*slot, "slotchange", true);
+        }
+        return Value::undefined();
+    });
 
     // MutationObserver
     {

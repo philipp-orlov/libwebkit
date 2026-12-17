@@ -5,6 +5,7 @@
 #pragma once
 
 #include <memory>
+#include <vector>
 
 #include "dom/node.hpp"
 
@@ -37,6 +38,9 @@ struct ElementRare
 
     // A shadow host: its shadow root.
     Ref<DocumentFragment> shadowRoot;
+
+    // <slot>: the nodes it showed at its last slotchange check (only compared, never followed).
+    std::vector<const Node*> slotted;
 
     // <style> and <link rel=stylesheet>: the sheet. <img>: the picture. Owned by the page's loaders as well.
     std::shared_ptr<css::StyleSheet> sheet;
