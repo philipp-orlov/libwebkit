@@ -617,6 +617,48 @@ bool position(Ctx& c, const Token* t, std::size_t n, Length& out, bool vertical)
     return count == 1 && length(c, p.t, p.n, out);
 }
 
+// transform-origin: one or two of left, center, right, top, bottom and lengths (keywords in either order), then a z
+// that is ignored.
+bool transformOrigin(Ctx& c, const Token* t, std::size_t n, Length& x, Length& y)
+{
+    Part parts[3];
+    std::size_t count = splitValues(t, n, parts, 3);
+    if (count == 0 || count > 3)
+        return false;
+    Length z;
+    if (count == 3 && !length(c, parts[2].t, parts[2].n, z))
+        return false;
+    // Each part: 0 horizontal, 1 vertical, 2 either (center or a length).
+    Length values[2];
+    int axes[2];
+    for (std::size_t i = 0; i < std::min<std::size_t>(count, 2); ++i) {
+        const Part& p = parts[i];
+        const int k = keyword(p.t, p.n, {"left", "right", "top", "bottom", "center"});
+        if (k >= 0) {
+            values[i] = Length::pct(k == 4 ? 50 : k % 2 ? 100 : 0);
+            axes[i] = k == 4 ? 2 : k / 2;
+        } else if (length(c, p.t, p.n, values[i])) {
+            axes[i] = 2;
+        } else {
+            return false;
+        }
+    }
+    if (count == 1) {
+        x = axes[0] == 1 ? Length::pct(50) : values[0];
+        y = axes[0] == 1 ? values[0] : Length::pct(50);
+        return true;
+    }
+    if (axes[0] == 1 || axes[1] == 0) {
+        std::swap(values[0], values[1]);
+        std::swap(axes[0], axes[1]);
+    }
+    if (axes[0] == 1 || axes[1] == 0)
+        return false;
+    x = values[0];
+    y = values[1];
+    return true;
+}
+
 bool shadow(Ctx& c, const Token* t, std::size_t n, const Shadow*& out, bool allowSpread)
 {
     if (keyword(t, n, {"none"}) == 0) {
@@ -1719,6 +1761,8 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         return shadow(c, t, n, s.textShadow, false);
     case P::Transform:
         return transform(c, t, n, s.transform);
+    case P::TransformOrigin:
+        return transformOrigin(c, t, n, s.transformOriginX, s.transformOriginY);
     case P::BorderCollapse:
         k = keyword(t, n, {"separate", "collapse"});
         if (k < 0)
@@ -2101,6 +2145,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::BoxShadow: d.boxShadow = s.boxShadow; break;
     case P::TextShadow: d.textShadow = s.textShadow; break;
     case P::Transform: d.transform = s.transform; break;
+    case P::TransformOrigin: d.transformOriginX = s.transformOriginX, d.transformOriginY = s.transformOriginY; break;
     case P::BorderCollapse: d.borderCollapse = s.borderCollapse; break;
     case P::BorderSpacing: d.borderSpacingH = s.borderSpacingH, d.borderSpacingV = s.borderSpacingV; break;
     case P::TableLayout: d.tableLayoutFixed = s.tableLayoutFixed; break;
@@ -3976,6 +4021,7 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
     case P::PointerEvents: return s.pointerEventsNone ? "none" : "auto";
     case P::MaskImage: return s.masked ? "url()" : "none";
     case P::Transform: return s.transform ? transformText(*s.transform, 0, 0) : "none";
+    case P::TransformOrigin: return lengthText(s.transformOriginX) + " " + lengthText(s.transformOriginY);
     case P::Direction: return s.rtl ? "rtl" : "ltr";
     case P::ListStyleType: {
         static const char* n[] = {"none", "disc", "circle", "square", "decimal", "decimal-leading-zero", "lower-alpha",

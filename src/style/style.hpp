@@ -362,6 +362,7 @@ struct ComputedStyle
     const char* contentImage = nullptr;
     const Shadow* boxShadow = nullptr;
     const Transform* transform = nullptr;
+    Length transformOriginX = Length::pct(50), transformOriginY = Length::pct(50);  ///< in the border box
     TextOverflow textOverflow = TextOverflow::Clip;
     ObjectFit objectFit = ObjectFit::Fill;
     float aspectRatio = 0;

@@ -513,6 +513,20 @@ int main()
         CHECK_EQ(clips, "[][0+20;][20+20;]");  // (the z-index auto box goes first)
     }
     {
+        // A transform turns about its transform-origin: the center, a point by lengths or by keywords in either order.
+        Page p("<style>body{margin:0} div{width:100px;height:20px;transform:rotate(-90deg)}</style><div></div>"
+               "<div style='transform-origin:0 100%'></div><div style='transform-origin:bottom left'></div>"
+               "<div style='transform-origin:right 5px 3px'></div><div style='-webkit-transform-origin:top'></div>"
+               "<div style='transform-origin:left left'></div>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string moves;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Transform)
+                moves += std::to_string(std::lround(item.m[4])) + "," + std::to_string(std::lround(item.m[5])) + " ";
+        CHECK_EQ(moves, "40,60 -40,40 -60,60 35,165 -30,130 -60,160 ");
+    }
+    {
         // A nested <svg> clips its shapes to its viewport, unless overflow is visible.
         Page p("<style>body{margin:0}</style><svg width=100 height=100><svg x=5 y=5 width=10 height=10>"
                "<rect width=20 height=20 /></svg><svg x=50 width=10 height=10 overflow=visible><rect width=20 height=20 /></svg></svg>");

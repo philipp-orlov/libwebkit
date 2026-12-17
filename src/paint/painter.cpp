@@ -232,7 +232,7 @@ private:
         }
         if (s.transform) {
             const Transform& t = *s.transform;
-            const float cx = bx + b->w / 2, cy = by + b->h / 2;
+            const float cx = bx + s.transformOriginX.resolve(b->w, 0), cy = by + s.transformOriginY.resolve(b->h, 0);
             const float rad = t.rotate * float(M_PI) / 180;
             const float cs = std::cos(rad), sn = std::sin(rad);
             // M = T(c + translate) * R * S * T(-c)
