@@ -560,6 +560,8 @@ void Bindings::Impl::installNodes()
         });
         Value cdata;
         makeClass("CDATASection", cdata, textProto);
+        Value instruction;
+        makeClass("ProcessingInstruction", instruction, characterDataProto);
     }
 
     // ------------------------------------------------------------------------------------- DocumentType ---

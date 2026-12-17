@@ -174,6 +174,13 @@ int main()
         CHECK_EQ(h.run("document.getElementById('b').foo = 42; globalThis.gc?.(); console.log(document.getElementById('b').foo)"), "42");
     }
     {
+        // The node interfaces that polyfills patch: every one has a prototype.
+        Host h("<p></p>");
+        CHECK_EQ(h.run("console.log(['Text', 'Comment', 'CDATASection', 'ProcessingInstruction'].map(n => typeof window[n].prototype).join(),"
+                       " Object.getPrototypeOf(ProcessingInstruction.prototype) === CharacterData.prototype)"),
+                 "object,object,object,object true");
+    }
+    {
         // The old Navigation Timing interfaces.
         Host h("<p></p>");
         CHECK_EQ(h.run("console.log(performance.navigation.type === PerformanceNavigation.TYPE_NAVIGATE, PerformanceNavigation.TYPE_RELOAD,"
