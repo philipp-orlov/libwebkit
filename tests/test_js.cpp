@@ -322,6 +322,9 @@ int main()
                        " 'WebkitTransitionTimingFunction', 'webkitTransitionDuration', 'backfaceVisibility', 'WebkitBackfaceVisibility',"
                        " 'perspective', 'transformOrigin', 'animationName'].map((n) => n in st).join())"),
                  "true,true,true,true,true,true,true,true,true");
+        // The tokens of a token list by index.
+        CHECK_EQ(h.run("const tl = document.createElement('p'); tl.className = 'a b'; console.log([tl.classList[0], tl.classList[1], tl.classList[2]].join())"),
+                 "a,b,");
         // The lists of the DOM are no arrays to scripts; they keep their indexes and iteration.
         CHECK_EQ(h.run("const ls = document.createElement('div'); ls.innerHTML = '<p></p><p></p>';"
                        " const lists = [ls.querySelectorAll('p'), ls.children, ls.childNodes, ls.getElementsByTagName('p'), document.styleSheets, new CSSRuleList(),"

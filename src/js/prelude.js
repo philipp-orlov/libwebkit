@@ -73,6 +73,9 @@ DOMTokenList.prototype[Symbol.iterator] = function () { return this.__tokens()[S
 DOMTokenList.prototype.entries = function () { return this.__tokens().entries(); };
 DOMTokenList.prototype.keys = function () { return this.__tokens().keys(); };
 DOMTokenList.prototype.values = function () { return this.__tokens().values(); };
+// classList[0]: a token list is a host object, not an array; the getters of its indexes are on the prototype.
+for (let i = 0; i < 128; ++i)
+    Object.defineProperty(DOMTokenList.prototype, i, { get() { return this.item(i) ?? undefined; }, configurable: true });
 URLSearchParams.prototype[Symbol.iterator] = function () { return this.__entries()[Symbol.iterator](); };
 URLSearchParams.prototype.entries = function () { return this.__entries()[Symbol.iterator](); };
 URLSearchParams.prototype.keys = function () { return this.__entries().map((e) => e[0])[Symbol.iterator](); };
