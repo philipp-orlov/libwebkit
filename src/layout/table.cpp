@@ -1,0 +1,404 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// Tables with the automatic layout: the grid of cells (colspan, rowspan), the column widths from the cells' minimum
+// and maximum widths, the row heights, vertical-align in the cells, captions, and border-spacing. table-layout: fixed
+// takes the widths of the first row.
+
+#include <algorithm>
+#include <vector>
+
+#include "layout/layout.hpp"
+
+namespace webkit {
+
+namespace {
+
+struct Cell
+{
+    LayoutBox* box;
+    LayoutBox* row;
+    int r, c, rowSpan, colSpan;
+};
+
+struct TableGrid
+{
+    std::vector<LayoutBox*> rows;   ///< in display order
+    std::vector<LayoutBox*> groups; ///< the group of each row
+    std::vector<Cell> cells;
+    std::vector<LayoutBox*> captions;
+    int cols = 0;
+};
+
+TableGrid buildGrid(LayoutBox* table)
+{
+    TableGrid g;
+    std::vector<LayoutBox*> head, body, foot;
+    for (LayoutBox* c = table->first; c; c = c->next) {
+        if (c->kind == BoxKind::TableRowGroup) {
+            const Display d = c->style->display;
+            (d == Display::TableHeaderGroup && head.empty() ? head : d == Display::TableFooterGroup && foot.empty() ? foot : body).push_back(c);
+        } else if (c->kind == BoxKind::Block && c->style && c->style->display == Display::TableCaption) {
+            g.captions.push_back(c);
+        }
+    }
+    std::vector<LayoutBox*> groups;
+    groups.insert(groups.end(), head.begin(), head.end());
+    groups.insert(groups.end(), body.begin(), body.end());
+    groups.insert(groups.end(), foot.begin(), foot.end());
+    std::vector<std::vector<bool>> used;
+    for (LayoutBox* group : groups) {
+        for (LayoutBox* row = group->first; row; row = row->next) {
+            if (row->kind != BoxKind::TableRow)
+                continue;
+            const int r = int(g.rows.size());
+            g.rows.push_back(row);
+            g.groups.push_back(group);
+            if (int(used.size()) <= r)
+                used.resize(std::size_t(r + 1));
+            int c = 0;
+            for (LayoutBox* cell = row->first; cell; cell = cell->next) {
+                if (cell->kind != BoxKind::TableCell)
+                    continue;
+                auto& line = used[std::size_t(r)];
+                while (c < int(line.size()) && line[std::size_t(c)])
+                    ++c;
+                const int cs = cell->colspan, rs = cell->rowspan;
+                for (int y = r; y < r + rs; ++y) {
+                    if (int(used.size()) <= y)
+                        used.resize(std::size_t(y + 1));
+                    auto& l = used[std::size_t(y)];
+                    if (int(l.size()) < c + cs)
+                        l.resize(std::size_t(c + cs), false);
+                    for (int x = c; x < c + cs; ++x)
+                        l[std::size_t(x)] = true;
+                }
+                g.cells.push_back(Cell{cell, row, r, c, rs, cs});
+                cell->row = std::uint16_t(r);
+                cell->column = std::uint16_t(c);
+                g.cols = std::max(g.cols, c + cs);
+                c += cs;
+            }
+        }
+    }
+    // A rowspan cannot reach past the last row.
+    for (Cell& cell : g.cells)
+        cell.rowSpan = std::max(1, std::min(cell.rowSpan, int(g.rows.size()) - cell.r));
+    return g;
+}
+
+float spacingH(const ComputedStyle& s) { return s.borderCollapse ? 0 : s.borderSpacingH; }
+float spacingV(const ComputedStyle& s) { return s.borderCollapse ? 0 : s.borderSpacingV; }
+
+void columnWidths(LayoutContext& ctx, const TableGrid& g, std::vector<float>& mins, std::vector<float>& maxs,
+                  std::vector<float>& fixedWidths)
+{
+    mins.assign(std::size_t(g.cols), 0);
+    maxs.assign(std::size_t(g.cols), 0);
+    fixedWidths.assign(std::size_t(g.cols), -1);
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const Cell& cell : g.cells) {
+            if ((pass == 0) != (cell.colSpan == 1))
+                continue;
+            LayoutBox* b = cell.box;
+            intrinsicWidths(ctx, b);
+            float mn = b->minContent, mx = b->maxContent;
+            const Length& w = b->style->width;
+            if (w.kind == Length::Fixed) {
+                resolveBoxModel(ctx, b, 0);
+                const float fw = w.px + (b->style->boxSizing == BoxSizing::ContentBox ? horizontalExtras(b) : 0);
+                mx = std::max(mn, fw);
+                mn = std::max(mn, fw);
+                if (cell.colSpan == 1)
+                    fixedWidths[std::size_t(cell.c)] = std::max(fixedWidths[std::size_t(cell.c)], fw);
+            }
+            if (cell.colSpan == 1) {
+                mins[std::size_t(cell.c)] = std::max(mins[std::size_t(cell.c)], mn);
+                maxs[std::size_t(cell.c)] = std::max(maxs[std::size_t(cell.c)], mx);
+                continue;
+            }
+            // A spanning cell: the shortfall goes evenly to its columns.
+            float haveMin = 0, haveMax = 0;
+            for (int k = cell.c; k < cell.c + cell.colSpan; ++k) {
+                haveMin += mins[std::size_t(k)];
+                haveMax += maxs[std::size_t(k)];
+            }
+            if (mn > haveMin)
+                for (int k = cell.c; k < cell.c + cell.colSpan; ++k)
+                    mins[std::size_t(k)] += (mn - haveMin) / float(cell.colSpan);
+            if (mx > haveMax)
+                for (int k = cell.c; k < cell.c + cell.colSpan; ++k)
+                    maxs[std::size_t(k)] += (mx - haveMax) / float(cell.colSpan);
+        }
+    }
+    for (std::size_t k = 0; k < mins.size(); ++k)
+        maxs[k] = std::max(maxs[k], mins[k]);
+}
+
+void shiftContent(LayoutBox* b, float dy)
+{
+    for (std::uint32_t i = 0; i < b->lineCount; ++i) {
+        b->lines[i].y += dy;
+        b->lines[i].baseline += dy;
+    }
+    for (LayoutBox* c = b->first; c; c = c->next) {
+        if (c->kind == BoxKind::Inline || c->kind == BoxKind::Text) {
+            for (std::uint32_t i = 0; i < c->fragmentCount; ++i) {
+                c->fragments[i].y += dy;
+                c->fragments[i].baseline += dy;
+            }
+            if (c->kind == BoxKind::Inline)
+                shiftContent(c, dy);
+        } else {
+            c->y += dy;
+        }
+    }
+}
+
+}  // namespace
+
+void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
+{
+    const ComputedStyle& s = *b->style;
+    TableGrid g = buildGrid(b);
+    const float hs = spacingH(s), vs = spacingV(s);
+    std::vector<float> mins, maxs, fixedWidths;
+    columnWidths(ctx, g, mins, maxs, fixedWidths);
+    const int n = g.cols;
+    float sumMin = 0, sumMax = 0;
+    for (int k = 0; k < n; ++k) {
+        sumMin += mins[std::size_t(k)];
+        sumMax += maxs[std::size_t(k)];
+    }
+    const float spacing = hs * float(n + 1);
+
+    // The table's width: specified, or the columns' preferred width within the space.
+    resolveBoxModel(ctx, b, space.width);
+    const float extras = horizontalExtras(b);
+    const bool autoWidth = !s.width.isSpecified() && space.forcedWidth < 0;
+    if (autoWidth) {
+        const float available = space.width - b->margin[1] - b->margin[3];
+        b->minContent = sumMin + spacing + extras;
+        b->maxContent = sumMax + spacing + extras;
+        for (LayoutBox* cap : g.captions) {
+            intrinsicWidths(ctx, cap);
+            b->minContent = std::max(b->minContent, cap->minContent + extras);
+        }
+        b->maxContent = std::max(b->maxContent, b->minContent);
+        Space fit = space;
+        fit.shrinkToFit = true;
+        computeWidth(ctx, b, fit);
+        b->w = std::min(std::max(b->minContent, available), b->maxContent);
+    } else {
+        computeWidth(ctx, b, space);
+        b->w = std::max(b->w, sumMin + spacing + extras);
+    }
+    // Auto margins center the table.
+    if (autoWidth && s.margin[1].isAuto() && s.margin[3].isAuto() && b->inFlow())
+        b->margin[1] = b->margin[3] = std::max(0.f, (space.width - b->w) / 2);
+    const float inner = b->w - extras;
+    const float avail = std::max(0.f, inner - spacing);
+
+    std::vector<float> cols(std::size_t(n), 0);
+    if (s.tableLayoutFixed && !autoWidth) {
+        float set = 0;
+        int unset = 0;
+        for (int k = 0; k < n; ++k) {
+            if (fixedWidths[std::size_t(k)] >= 0) {
+                cols[std::size_t(k)] = fixedWidths[std::size_t(k)];
+                set += cols[std::size_t(k)];
+            } else {
+                ++unset;
+            }
+        }
+        for (int k = 0; k < n; ++k)
+            if (fixedWidths[std::size_t(k)] < 0)
+                cols[std::size_t(k)] = unset ? std::max(0.f, avail - set) / float(unset) : 0;
+    } else if (sumMax <= avail) {
+        // Room for all: the extra goes to the columns by their preferred widths (fixed-width ones last).
+        float extra = avail - sumMax;
+        float flexibleMax = 0;
+        for (int k = 0; k < n; ++k)
+            if (fixedWidths[std::size_t(k)] < 0)
+                flexibleMax += maxs[std::size_t(k)];
+        for (int k = 0; k < n; ++k) {
+            cols[std::size_t(k)] = maxs[std::size_t(k)];
+            if (!autoWidth && extra > 0) {
+                if (flexibleMax > 0) {
+                    if (fixedWidths[std::size_t(k)] < 0)
+                        cols[std::size_t(k)] += extra * maxs[std::size_t(k)] / flexibleMax;
+                } else if (sumMax > 0) {
+                    cols[std::size_t(k)] += extra * maxs[std::size_t(k)] / sumMax;
+                } else {
+                    cols[std::size_t(k)] += extra / float(n);
+                }
+            }
+        }
+    } else if (sumMin >= avail) {
+        cols = mins;
+    } else {
+        const float t = (avail - sumMin) / std::max(0.001f, sumMax - sumMin);
+        for (int k = 0; k < n; ++k)
+            cols[std::size_t(k)] = mins[std::size_t(k)] + (maxs[std::size_t(k)] - mins[std::size_t(k)]) * t;
+    }
+    std::vector<float> colX(std::size_t(n) + 1, 0);
+    colX[0] = hs;
+    for (int k = 0; k < n; ++k)
+        colX[std::size_t(k) + 1] = colX[std::size_t(k)] + cols[std::size_t(k)] + hs;
+
+    // Captions on top (or at the bottom).
+    float y = b->contentY();
+    float captionBottomHeight = 0;
+    for (LayoutBox* cap : g.captions) {
+        Space cs;
+        cs.width = inner;
+        FloatContext floats;
+        cs.floats = &floats;
+        layoutBox(ctx, cap, cs);
+        cap->x = b->contentX() + cap->margin[3];
+        if (!s.captionBottom) {
+            cap->y = y + cap->margin[0];
+            y += cap->h + cap->margin[0] + cap->margin[2];
+        } else {
+            captionBottomHeight += cap->h + cap->margin[0] + cap->margin[2];
+        }
+    }
+
+    // Cells at their widths; row heights.
+    const std::size_t rowCount = g.rows.size();
+    std::vector<float> rowH(rowCount, 0);
+    for (std::size_t r = 0; r < rowCount; ++r) {
+        const float specified = specifiedHeight(g.rows[r], -1);
+        if (specified > 0)
+            rowH[r] = specified;
+    }
+    for (Cell& cell : g.cells) {
+        const float w = colX[std::size_t(cell.c + cell.colSpan)] - colX[std::size_t(cell.c)] - hs;
+        Space cs;
+        cs.width = w;
+        FloatContext floats;
+        cs.floats = &floats;
+        cs.forcedWidth = w;
+        layoutBox(ctx, cell.box, cs);
+        if (cell.rowSpan == 1)
+            rowH[std::size_t(cell.r)] = std::max(rowH[std::size_t(cell.r)], cell.box->h);
+    }
+    for (const Cell& cell : g.cells) {
+        if (cell.rowSpan <= 1)
+            continue;
+        float have = vs * float(cell.rowSpan - 1);
+        for (int r = cell.r; r < cell.r + cell.rowSpan; ++r)
+            have += rowH[std::size_t(r)];
+        if (cell.box->h > have)
+            rowH[std::size_t(cell.r + cell.rowSpan - 1)] += cell.box->h - have;
+    }
+    // A specified table height: the rows share the extra.
+    float rowsTotal = vs * float(rowCount + 1);
+    for (float h : rowH)
+        rowsTotal += h;
+    const float fixedHeight = specifiedHeight(b, space.height);
+    if (fixedHeight >= 0 && rowCount > 0) {
+        const float want = fixedHeight - verticalExtras(b) - (y - b->contentY()) - captionBottomHeight;
+        if (want > rowsTotal) {
+            const float each = (want - rowsTotal) / float(rowCount);
+            for (float& h : rowH)
+                h += each;
+            rowsTotal = want;
+        }
+    }
+    std::vector<float> rowY(rowCount + 1, 0);
+    rowY[0] = vs;
+    for (std::size_t r = 0; r < rowCount; ++r)
+        rowY[r + 1] = rowY[r] + rowH[r] + vs;
+
+    // Row groups and rows get boxes that cover their rows; cells sit in their rows.
+    const float gridTop = y;
+    for (std::size_t r = 0; r < rowCount; ++r) {
+        LayoutBox* group = g.groups[r];
+        LayoutBox* row = g.rows[r];
+        resolveBoxModel(ctx, group, inner);
+        resolveBoxModel(ctx, row, inner);
+        // The group spans from its first row to its last.
+        std::size_t first = r, last = r;
+        while (first > 0 && g.groups[first - 1] == group)
+            --first;
+        while (last + 1 < rowCount && g.groups[last + 1] == group)
+            ++last;
+        group->x = b->contentX();
+        group->y = gridTop + rowY[first];
+        group->w = inner;
+        group->h = rowY[last + 1] - rowY[first] - vs;
+        row->x = 0;
+        row->y = rowY[r] - rowY[first];
+        row->w = inner;
+        row->h = rowH[r];
+    }
+    for (Cell& cell : g.cells) {
+        LayoutBox* c = cell.box;
+        const float h = rowY[std::size_t(cell.r + cell.rowSpan)] - rowY[std::size_t(cell.r)] - vs;
+        const float contentH = c->h;
+        c->x = colX[std::size_t(cell.c)];
+        c->y = 0;
+        c->h = h;
+        // vertical-align in the cell.
+        const float free = h - contentH;
+        if (free > 0) {
+            const VerticalAlign va = c->style->verticalAlign;
+            float dy = 0;
+            if (va == VerticalAlign::Middle)
+                dy = free / 2;
+            else if (va == VerticalAlign::Bottom)
+                dy = free;
+            if (dy > 0)
+                shiftContent(c, dy);
+            if (c->baseline >= 0)
+                c->baseline += dy;
+        }
+    }
+    float contentHeight = (y - b->contentY()) + (rowCount ? rowY[rowCount] : 0) + captionBottomHeight;
+    if (s.captionBottom) {
+        float cy = gridTop + (rowCount ? rowY[rowCount] : 0);
+        for (LayoutBox* cap : g.captions) {
+            cap->y = cy + cap->margin[0];
+            cy += cap->h + cap->margin[0] + cap->margin[2];
+        }
+    }
+    float h = contentHeight + verticalExtras(b);
+    if (fixedHeight >= 0)
+        h = std::max(h, fixedHeight);
+    b->h = h;
+    b->topPos = std::max(0.f, b->margin[0]);
+    b->topNeg = std::min(0.f, b->margin[0]);
+    b->bottomPos = std::max(0.f, b->margin[2]);
+    b->bottomNeg = std::min(0.f, b->margin[2]);
+    // The baseline: the first row's first cell.
+    b->baseline = b->lastBaseline = -1;
+    for (const Cell& cell : g.cells) {
+        if (cell.r == 0 && cell.box->baseline >= 0) {
+            LayoutBox* group = g.groups[0];
+            b->baseline = group->y + cell.row->y + cell.box->baseline;
+            break;
+        }
+    }
+    b->lastBaseline = b->baseline;
+}
+
+void tableIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, float& maxContent)
+{
+    TableGrid g = buildGrid(b);
+    std::vector<float> mins, maxs, fixedWidths;
+    columnWidths(ctx, g, mins, maxs, fixedWidths);
+    const float spacing = spacingH(*b->style) * float(g.cols + 1);
+    minContent = spacing;
+    maxContent = spacing;
+    for (float v : mins)
+        minContent += v;
+    for (float v : maxs)
+        maxContent += v;
+    for (LayoutBox* cap : g.captions) {
+        intrinsicWidths(ctx, cap);
+        minContent = std::max(minContent, cap->minContent);
+    }
+}
+
+}  // namespace webkit

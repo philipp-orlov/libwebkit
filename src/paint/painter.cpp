@@ -1,0 +1,789 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+#include "paint/painter.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+#include "base/string.hpp"
+#include "dom/document.hpp"
+#include "dom/rare.hpp"
+#include "page/image_resource.hpp"
+
+namespace webkit {
+
+namespace {
+
+RGBA rgba(Color c) { return RGBA{c.r, c.g, c.b, c.a}; }
+
+LineStyle lineStyleOf(BorderStyle s)
+{
+    switch (s) {
+    case BorderStyle::Dotted: return LineStyle::Dotted;
+    case BorderStyle::Dashed: return LineStyle::Dashed;
+    case BorderStyle::Double: return LineStyle::Double;
+    default: return LineStyle::Solid;
+    }
+}
+
+// Inset and outset borders are two colors: darker on one side, lighter on the other.
+Color shade(Color c, float factor)
+{
+    auto f = [&](std::uint8_t v) { return std::uint8_t(std::clamp(float(v) * factor, 0.f, 255.f)); };
+    if (c.r == 0 && c.g == 0 && c.b == 0 && factor > 1)
+        return Color::rgb(118, 118, 118, c.a);
+    return Color::rgb(f(c.r), f(c.g), f(c.b), c.a);
+}
+
+bool isChecked(const Element& e)
+{
+    if (const ElementRare* r = e.rareIfExists(); r && r->checkedDirty)
+        return r->checked;
+    return e.hasAttribute(names::checked);
+}
+
+struct Deferred
+{
+    LayoutBox* box;
+    float ox, oy;  ///< the origin of the box's parent frame
+    int z;
+    std::size_t order;
+};
+
+class Painter
+{
+public:
+    Painter(platform::Platform& platform, const PaintOptions& options, DisplayList& out)
+        : platform_(platform), options_(options), out_(out)
+    {
+    }
+
+    void paintRoot(LayoutBox* root)
+    {
+        // The canvas: the root's background, or the body's when the root has none.
+        const ComputedStyle* canvas = root->style;
+        const LayoutBox* bodyBox = nullptr;
+        if (canvas->backgroundColor.transparent() && canvas->backgroundImage.none()) {
+            for (LayoutBox* c = root->first; c; c = c->next) {
+                if (c->element && c->element->hasTag(names::body)) {
+                    bodyBox = c;
+                    canvas = c->style;
+                    break;
+                }
+            }
+        }
+        out_.background = canvas->backgroundColor.transparent() ? RGBA{255, 255, 255, 255} : rgba(canvas->backgroundColor);
+        if (canvas->backgroundColor.a > 0 && canvas->backgroundColor.a < 255) {
+            // A translucent canvas color over white.
+            const float a = canvas->backgroundColor.a / 255.f;
+            auto mix = [&](std::uint8_t v) { return std::uint8_t(std::lround(v * a + 255 * (1 - a))); };
+            out_.background = RGBA{mix(canvas->backgroundColor.r), mix(canvas->backgroundColor.g), mix(canvas->backgroundColor.b), 255};
+        }
+        canvasStyle_ = canvas;
+        canvasOwner_ = bodyBox ? bodyBox : root;
+        if (!canvas->backgroundImage.none())
+            backgroundImage(*canvas, -options_.scrollX, -options_.scrollY,
+                            std::max(options_.viewportWidth, root->x + root->w + root->margin[1]),
+                            std::max(options_.viewportHeight, root->y + root->h + root->margin[2]), nullptr);
+        paintContext(root, -options_.scrollX, -options_.scrollY);
+    }
+
+private:
+    // ---------------------------------------------------------------------------------- stacking ---
+
+    static bool createsContext(const LayoutBox* b)
+    {
+        const ComputedStyle& s = *b->style;
+        return b->isOutOfFlow() || s.position == Position::Relative || s.position == Position::Sticky ||
+               s.opacity < 1 || s.transform || s.hasFilterOrClip;
+    }
+
+    static int zOf(const LayoutBox* b) { return b->style->zIndexAuto ? 0 : b->style->zIndex; }
+
+    // A stacking context (or a positioned box): its flow, then its positioned descendants by z-index.
+    void paintContext(LayoutBox* b, float ox, float oy)
+    {
+        const ComputedStyle& s = *b->style;
+        std::vector<Deferred> deferred;
+        std::vector<Deferred>* saved = deferred_;
+        deferred_ = &deferred;
+        int restores = 0;
+        const float bx = ox + b->x, by = oy + b->y;
+        if (s.opacity < 1) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Opacity;
+            item.alpha = s.opacity;
+            out_.items.push_back(item);
+            ++restores;
+        }
+        if (s.transform) {
+            const Transform& t = *s.transform;
+            const float cx = bx + b->w / 2, cy = by + b->h / 2;
+            const float rad = t.rotate * float(M_PI) / 180;
+            const float cs = std::cos(rad), sn = std::sin(rad);
+            // M = T(c + translate) * R * S * T(-c)
+            const float a = cs * t.scaleX, bb = sn * t.scaleX, c = -sn * t.scaleY, d = cs * t.scaleY;
+            const float tx = t.translateX.resolve(b->w, 0), ty = t.translateY.resolve(b->h, 0);
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Transform;
+            item.m[0] = a;
+            item.m[1] = bb;
+            item.m[2] = c;
+            item.m[3] = d;
+            item.m[4] = cx + tx - (a * cx + c * cy);
+            item.m[5] = cy + ty - (bb * cx + d * cy);
+            out_.items.push_back(item);
+            ++restores;
+        }
+        const std::size_t start = out_.items.size();
+        paintSelf(b, ox, oy);
+        const std::size_t afterBackground = out_.items.size();
+        paintContents(b, bx, by);
+        deferred_ = saved;
+        std::stable_sort(deferred.begin(), deferred.end(), [](const Deferred& x, const Deferred& y) {
+            return x.z != y.z ? x.z < y.z : x.order < y.order;
+        });
+        // Negative z-index: below the flow (moved to just after the background).
+        std::size_t negativeStart = out_.items.size();
+        for (const Deferred& d : deferred) {
+            if (d.z >= 0)
+                break;
+            paintContext(d.box, d.ox, d.oy);
+        }
+        if (out_.items.size() > negativeStart)
+            std::rotate(out_.items.begin() + std::ptrdiff_t(afterBackground), out_.items.begin() + std::ptrdiff_t(negativeStart),
+                        out_.items.end());
+        for (const Deferred& d : deferred)
+            if (d.z >= 0)
+                paintContext(d.box, d.ox, d.oy);
+        (void)start;
+        for (int i = 0; i < restores; ++i) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(item);
+        }
+    }
+
+    void paintChild(LayoutBox* c, float ox, float oy)
+    {
+        if (!c->style)
+            return;
+        if (!c->anonymous && c->style->position == Position::Fixed) {
+            // Fixed boxes do not move with the page.
+            ox += options_.scrollX;
+            oy += options_.scrollY;
+        }
+        if (!c->anonymous && c->kind != BoxKind::Text && createsContext(c) && deferred_) {
+            deferred_->push_back(Deferred{c, ox, oy, zOf(c), order_++});
+            return;
+        }
+        if (c->kind == BoxKind::Inline || c->kind == BoxKind::Text || c->kind == BoxKind::LineBreak) {
+            paintInline(c, ox, oy);
+            return;
+        }
+        paintSelf(c, ox, oy);
+        paintContents(c, ox + c->x, oy + c->y);
+    }
+
+    // The children of a box at (bx, by), clipped and scrolled when it is a scroll container.
+    void paintContents(LayoutBox* b, float bx, float by)
+    {
+        const ComputedStyle& s = *b->style;
+        const bool clip = (b->scrolls() || s.overflowX == Overflow::Clip) && b->parent;
+        float sx = 0, sy = 0;
+        if (clip) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Clip;
+            item.x = bx + b->border[3];
+            item.y = by + b->border[0];
+            item.w = b->w - b->border[1] - b->border[3];
+            item.h = b->h - b->border[0] - b->border[2];
+            radii(b, item.radii);
+            out_.items.push_back(item);
+            if (b->element)
+                if (const ElementRare* r = b->element->rareIfExists()) {
+                    sx = r->scrollLeft;
+                    sy = r->scrollTop;
+                }
+        }
+        if (b->kind == BoxKind::Replaced)
+            replaced(b, bx, by);
+        for (LayoutBox* c = b->first; c; c = c->next)
+            paintChild(c, bx - sx, by - sy);
+        if (b->element && b->element == options_.focused && options_.caretVisible)
+            caret(b, bx, by);
+        if (clip) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(item);
+        }
+    }
+
+    // ------------------------------------------------------------------------- backgrounds and borders ---
+
+    void radii(const LayoutBox* b, float* out) const
+    {
+        const ComputedStyle& s = *b->style;
+        for (int i = 0; i < 4; ++i)
+            out[i] = std::max(0.f, s.radius[i].resolve(std::min(b->w, b->h), 0));
+        // Radii that do not fit scale down together.
+        float f = 1;
+        auto fit = [&](float a, float c, float len) {
+            if (a + c > len && a + c > 0)
+                f = std::min(f, len / (a + c));
+        };
+        fit(out[0], out[1], b->w);
+        fit(out[3], out[2], b->w);
+        fit(out[0], out[3], b->h);
+        fit(out[1], out[2], b->h);
+        for (int i = 0; i < 4; ++i)
+            out[i] *= f;
+    }
+
+    void paintSelf(LayoutBox* b, float ox, float oy)
+    {
+        const ComputedStyle& s = *b->style;
+        if (b->anonymous || s.visibility != Visibility::Visible)
+            return;
+        if (b->kind == BoxKind::TableRow || b->kind == BoxKind::TableRowGroup) {
+            // Their backgrounds show under their cells.
+        }
+        const float x = ox + b->x, y = oy + b->y;
+        float r[4];
+        radii(b, r);
+        boxDecorations(s, x, y, b->w, b->h, r, b->border, true, true, b == canvasOwner_ || b->parent == nullptr);
+        if (b->listMarkerOutside && b->marker)
+            marker(b, x, y);
+    }
+
+    void boxDecorations(const ComputedStyle& s, float x, float y, float w, float h, const float* r, const float* border,
+                        bool leftEdge, bool rightEdge, bool canvasPainted)
+    {
+        if (s.boxShadow && !s.boxShadow->inset)
+            shadow(*s.boxShadow, x, y, w, h, r);
+        if (!canvasPainted) {
+            if (!s.backgroundColor.transparent()) {
+                DisplayItem item;
+                item.kind = DisplayItem::Kind::Rect;
+                item.x = x;
+                item.y = y;
+                item.w = w;
+                item.h = h;
+                std::copy(r, r + 4, item.radii);
+                item.color = rgba(s.backgroundColor);
+                if (s.backgroundClip == BackgroundClip::PaddingBox || s.backgroundClip == BackgroundClip::ContentBox) {
+                    item.x += border[3];
+                    item.y += border[0];
+                    item.w -= border[1] + border[3];
+                    item.h -= border[0] + border[2];
+                }
+                out_.items.push_back(item);
+            }
+            if (!s.backgroundImage.none())
+                backgroundImage(s, x, y, w, h, r, border);
+        }
+        if (s.boxShadow && s.boxShadow->inset)
+            shadow(*s.boxShadow, x, y, w, h, r);
+        borders(s, x, y, w, h, r, border, leftEdge, rightEdge);
+        if (s.outlineStyle != BorderStyle::None && s.outlineStyle != BorderStyle::Hidden && s.outlineWidth > 0) {
+            const float o = s.outlineOffset + s.outlineWidth;
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Border;
+            item.x = x - o;
+            item.y = y - o;
+            item.w = w + 2 * o;
+            item.h = h + 2 * o;
+            for (int i = 0; i < 4; ++i) {
+                item.widths[i] = s.outlineWidth;
+                item.colors[i] = rgba(s.outlineStyle == BorderStyle::Auto ? Color::rgb(0, 103, 244, 200) : s.outlineColor);
+                item.styles[i] = lineStyleOf(s.outlineStyle);
+                item.radii[i] = r[i] > 0 ? r[i] + o : (s.outlineStyle == BorderStyle::Auto ? 3 : 0);
+            }
+            out_.items.push_back(item);
+        }
+    }
+
+    void borders(const ComputedStyle& s, float x, float y, float w, float h, const float* r, const float* border,
+                 bool leftEdge, bool rightEdge)
+    {
+        bool any = false;
+        DisplayItem item;
+        item.kind = DisplayItem::Kind::Border;
+        item.x = x;
+        item.y = y;
+        item.w = w;
+        item.h = h;
+        std::copy(r, r + 4, item.radii);
+        for (int i = 0; i < 4; ++i) {
+            float width = border[i];
+            if ((i == 3 && !leftEdge) || (i == 1 && !rightEdge))
+                width = 0;
+            item.widths[i] = width;
+            Color c = s.borderColor[i];
+            const BorderStyle st = s.borderStyle[i];
+            if (st == BorderStyle::Inset || st == BorderStyle::Groove)
+                c = shade(c, i == 0 || i == 3 ? 0.6f : 1.4f);
+            else if (st == BorderStyle::Outset || st == BorderStyle::Ridge)
+                c = shade(c, i == 0 || i == 3 ? 1.4f : 0.6f);
+            item.colors[i] = rgba(c);
+            item.styles[i] = lineStyleOf(st);
+            if (width > 0 && c.a > 0)
+                any = true;
+        }
+        if (any)
+            out_.items.push_back(item);
+    }
+
+    void shadow(const Shadow& sh, float x, float y, float w, float h, const float* r)
+    {
+        DisplayItem item;
+        item.kind = DisplayItem::Kind::Shadow;
+        item.x = x;
+        item.y = y;
+        item.w = w;
+        item.h = h;
+        std::copy(r, r + 4, item.radii);
+        item.dx = sh.x;
+        item.dy = sh.y;
+        item.blur = sh.blur;
+        item.spread = sh.spread;
+        item.inset = sh.inset;
+        item.color = rgba(sh.color);
+        out_.items.push_back(item);
+    }
+
+    void backgroundImage(const ComputedStyle& s, float x, float y, float w, float h, const float* r,
+                         const float* border = nullptr)
+    {
+        // The positioning area is the padding box.
+        float px = x, py = y, pw = w, ph = h;
+        if (border) {
+            px += border[3];
+            py += border[0];
+            pw -= border[1] + border[3];
+            ph -= border[0] + border[2];
+        }
+        DisplayItem clip;
+        clip.kind = DisplayItem::Kind::Clip;
+        clip.x = x;
+        clip.y = y;
+        clip.w = w;
+        clip.h = h;
+        if (r)
+            std::copy(r, r + 4, clip.radii);
+        if (const Gradient* g = s.backgroundImage.gradient) {
+            DisplayGradient dg;
+            dg.radial = g->radial;
+            dg.repeating = g->repeating;
+            dg.angle = g->angle;
+            dg.count = g->count;
+            // Stops without a position spread evenly between their neighbors.
+            float stops[10];
+            for (int i = 0; i < g->count; ++i)
+                stops[i] = g->stops[i];
+            if (stops[0] < 0)
+                stops[0] = 0;
+            if (stops[g->count - 1] < 0)
+                stops[g->count - 1] = 1;
+            for (int i = 1; i < g->count; ++i) {
+                if (stops[i] >= 0) {
+                    stops[i] = std::max(stops[i], stops[i - 1]);
+                    continue;
+                }
+                int j = i;
+                while (stops[j] < 0)
+                    ++j;
+                for (int k = i; k < j; ++k)
+                    stops[k] = stops[i - 1] + (stops[j] - stops[i - 1]) * float(k - i + 1) / float(j - i + 1);
+                i = j - 1;
+            }
+            for (int i = 0; i < g->count; ++i) {
+                dg.colors[i] = rgba(g->colors[i]);
+                dg.stops[i] = stops[i];
+            }
+            out_.gradients.push_back(dg);
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Gradient;
+            item.x = px;
+            item.y = py;
+            item.w = pw;
+            item.h = ph;
+            if (r)
+                std::copy(r, r + 4, item.radii);
+            item.index = std::uint32_t(out_.gradients.size() - 1);
+            out_.items.push_back(item);
+            return;
+        }
+        if (!s.backgroundImage.url || !options_.image)
+            return;
+        std::shared_ptr<platform::Image> image = options_.image(s.backgroundImage.url);
+        if (!image || image->width <= 0 || image->height <= 0)
+            return;
+        // The tile size.
+        float iw = float(image->width), ih = float(image->height);
+        float tw = iw, th = ih;
+        if (s.backgroundSizeKind == BackgroundSizeKind::Cover || s.backgroundSizeKind == BackgroundSizeKind::Contain) {
+            const float scale = s.backgroundSizeKind == BackgroundSizeKind::Cover ? std::max(pw / iw, ph / ih)
+                                                                                    : std::min(pw / iw, ph / ih);
+            tw = iw * scale;
+            th = ih * scale;
+        } else {
+            const bool wAuto = !s.backgroundSizeW.isSpecified(), hAuto = !s.backgroundSizeH.isSpecified();
+            if (!wAuto)
+                tw = s.backgroundSizeW.resolve(pw, iw);
+            if (!hAuto)
+                th = s.backgroundSizeH.resolve(ph, ih);
+            if (!wAuto && hAuto)
+                th = ih * tw / iw;
+            else if (wAuto && !hAuto)
+                tw = iw * th / ih;
+        }
+        if (tw <= 0 || th <= 0)
+            return;
+        const float ox = px + s.backgroundPositionX.resolve(pw - tw, 0);
+        const float oy = py + s.backgroundPositionY.resolve(ph - th, 0);
+        out_.images.push_back(image);
+        out_.items.push_back(clip);
+        DisplayItem item;
+        item.kind = DisplayItem::Kind::Image;
+        item.index = std::uint32_t(out_.images.size() - 1);
+        item.tileW = tw;
+        item.tileH = th;
+        item.originX = ox;
+        item.originY = oy;
+        const bool rx = s.backgroundRepeat == BackgroundRepeat::Repeat || s.backgroundRepeat == BackgroundRepeat::RepeatX;
+        const bool ry = s.backgroundRepeat == BackgroundRepeat::Repeat || s.backgroundRepeat == BackgroundRepeat::RepeatY;
+        item.tiled = rx || ry;
+        item.x = rx ? x : ox;
+        item.y = ry ? y : oy;
+        item.w = rx ? w : tw;
+        item.h = ry ? h : th;
+        out_.items.push_back(item);
+        DisplayItem restore;
+        restore.kind = DisplayItem::Kind::Restore;
+        out_.items.push_back(restore);
+    }
+
+    // ----------------------------------------------------------------------------------------- inline ---
+
+    void paintInline(LayoutBox* b, float ox, float oy)
+    {
+        const ComputedStyle& s = *b->style;
+        const float x = ox + b->x, y = oy + b->y;
+        if (b->kind == BoxKind::Text) {
+            if (s.visibility == Visibility::Visible)
+                text(b, x, y);
+            return;
+        }
+        if (b->kind == BoxKind::LineBreak)
+            return;
+        // An inline box: its pieces' backgrounds and borders, then its children.
+        if (s.visibility == Visibility::Visible && !b->anonymous) {
+            const float r[4] = {0, 0, 0, 0};
+            for (std::uint32_t i = 0; i < b->fragmentCount; ++i) {
+                const Fragment& f = b->fragments[i];
+                const float left = f.first ? b->border[3] + b->padding[3] : 0;
+                const float right = f.last ? b->border[1] + b->padding[1] : 0;
+                (void)left;
+                (void)right;
+                boxDecorations(s, x + f.x, y + f.y, f.w, f.h, r, b->border, f.first, f.last, false);
+            }
+        }
+        for (LayoutBox* c = b->first; c; c = c->next)
+            paintChild(c, x, y);
+    }
+
+    void text(LayoutBox* b, float x, float y)
+    {
+        const ComputedStyle& s = *b->style;
+        platform::Font* font = fontFor(s, platform_);
+        if (!font)
+            return;
+        for (std::uint32_t i = 0; i < b->fragmentCount; ++i) {
+            const Fragment& f = b->fragments[i];
+            std::string_view t(b->text + f.start, f.length);
+            // Trailing spaces draw nothing.
+            while (!t.empty() && t.back() == ' ' && !s.preservesSpaces())
+                t.remove_suffix(1);
+            if (t.empty())
+                continue;
+            if (s.textShadow) {
+                DisplayItem sh = textItem(font, s, t, x + f.x + s.textShadow->x, y + f.baseline + s.textShadow->y);
+                sh.color = rgba(s.textShadow->color);
+                out_.items.push_back(sh);
+            }
+            out_.items.push_back(textItem(font, s, t, x + f.x, y + f.baseline));
+            if (s.decorationsInEffect != DecorationNone) {
+                const float thickness = std::max(1.f, s.fontSize / 16);
+                const RGBA color = rgba(s.decorationColorInEffect.a ? s.decorationColorInEffect : s.color);
+                auto line = [&](float ly) {
+                    DisplayItem item;
+                    item.kind = DisplayItem::Kind::Line;
+                    item.x = x + f.x;
+                    item.y = ly;
+                    item.w = f.w;
+                    item.h = thickness;
+                    item.color = color;
+                    out_.items.push_back(item);
+                };
+                const float base = y + f.baseline;
+                if (s.decorationsInEffect & DecorationUnderline)
+                    line(base + std::max(1.f, font->metrics.descent * 0.4f));
+                if (s.decorationsInEffect & DecorationOverline)
+                    line(base - font->metrics.ascent);
+                if (s.decorationsInEffect & DecorationLineThrough)
+                    line(base - font->metrics.xHeight / 2);
+            }
+        }
+    }
+
+    DisplayItem textItem(platform::Font* font, const ComputedStyle& s, std::string_view t, float x, float baseline)
+    {
+        DisplayItem item;
+        item.kind = DisplayItem::Kind::Text;
+        item.font = font;
+        item.x = x;
+        item.y = baseline;
+        item.color = rgba(s.color);
+        item.letterSpacing = s.letterSpacing;
+        item.wordSpacing = s.wordSpacing;
+        item.textOffset = std::uint32_t(out_.text.size());
+        item.textLength = std::uint32_t(t.size());
+        out_.text.append(t.data(), t.size());
+        return item;
+    }
+
+    void marker(LayoutBox* b, float x, float y)
+    {
+        const ComputedStyle& s = *b->style;
+        platform::Font* font = fontFor(s, platform_);
+        if (!font || b->baseline < 0)
+            return;
+        const std::string_view m(b->marker, b->markerLength);
+        const float w = measureText(*font, m, s);
+        out_.items.push_back(textItem(font, s, m, x + b->contentX() - w - s.fontSize * 0.5f, y + b->baseline));
+    }
+
+    // ------------------------------------------------------------------------------- replaced, controls ---
+
+    void replaced(LayoutBox* b, float x, float y)
+    {
+        const ComputedStyle& s = *b->style;
+        if (s.visibility != Visibility::Visible)
+            return;
+        const float cx = x + b->contentX(), cy = y + b->contentY();
+        const float cw = b->contentWidth(), ch = b->contentHeight();
+        switch (b->control) {
+        case Control::Checkbox:
+        case Control::Radio: {
+            const bool on = b->element && isChecked(*b->element);
+            if (on) {
+                DisplayItem fill;
+                fill.kind = DisplayItem::Kind::Rect;
+                fill.x = x;
+                fill.y = y;
+                fill.w = b->w;
+                fill.h = b->h;
+                const float r = b->control == Control::Radio ? b->w / 2 : 2;
+                for (float& v : fill.radii)
+                    v = r;
+                fill.color = RGBA{0, 103, 244, 255};
+                out_.items.push_back(fill);
+                if (b->control == Control::Radio) {
+                    DisplayItem dot = fill;
+                    const float d = b->w * 0.4f;
+                    dot.x = x + (b->w - d) / 2;
+                    dot.y = y + (b->h - d) / 2;
+                    dot.w = dot.h = d;
+                    for (float& v : dot.radii)
+                        v = d / 2;
+                    dot.color = RGBA{255, 255, 255, 255};
+                    out_.items.push_back(dot);
+                } else {
+                    // A check mark as two strokes.
+                    DisplayItem a;
+                    a.kind = DisplayItem::Kind::Line;
+                    a.color = RGBA{255, 255, 255, 255};
+                    a.h = 2;
+                    a.x = x + b->w * 0.25f;
+                    a.y = y + b->h * 0.5f;
+                    a.w = b->w * 0.5f;
+                    out_.items.push_back(a);
+                }
+            }
+            return;
+        }
+        case Control::Range: {
+            DisplayItem track;
+            track.kind = DisplayItem::Kind::Rect;
+            track.x = cx;
+            track.y = cy + ch / 2 - 2;
+            track.w = cw;
+            track.h = 4;
+            for (float& v : track.radii)
+                v = 2;
+            track.color = RGBA{200, 200, 200, 255};
+            out_.items.push_back(track);
+            double value = 50, min = 0, max = 100;
+            if (b->element) {
+                parseHtmlFloat(b->element->attribute(names::value), value);
+                if (const ElementRare* r = b->element->rareIfExists(); r && r->valueDirty)
+                    parseHtmlFloat(r->value.view(), value);
+            }
+            const float t = float(std::clamp((value - min) / (max - min), 0.0, 1.0));
+            DisplayItem thumb;
+            thumb.kind = DisplayItem::Kind::Rect;
+            thumb.w = thumb.h = 16;
+            thumb.x = cx + t * (cw - 16);
+            thumb.y = cy + ch / 2 - 8;
+            for (float& v : thumb.radii)
+                v = 8;
+            thumb.color = RGBA{0, 103, 244, 255};
+            out_.items.push_back(thumb);
+            return;
+        }
+        default:
+            break;
+        }
+        if (b->element && (b->element->hasTag(names::progress) || b->element->hasTag(names::meter))) {
+            DisplayItem track;
+            track.kind = DisplayItem::Kind::Rect;
+            track.x = cx;
+            track.y = cy;
+            track.w = cw;
+            track.h = ch;
+            for (float& v : track.radii)
+                v = ch / 2;
+            track.color = RGBA{220, 220, 220, 255};
+            out_.items.push_back(track);
+            double value = 0, max = 1;
+            parseHtmlFloat(b->element->attribute(names::value), value);
+            if (b->element->hasAttribute(names::max_attr))
+                parseHtmlFloat(b->element->attribute(names::max_attr), max);
+            if (max > 0 && value > 0) {
+                DisplayItem bar = track;
+                bar.w = cw * float(std::clamp(value / max, 0.0, 1.0));
+                bar.color = RGBA{0, 103, 244, 255};
+                out_.items.push_back(bar);
+            }
+            return;
+        }
+        if (!b->image)
+            return;
+        // object-fit within the content box.
+        float iw = float(b->image->width), ih = float(b->image->height);
+        float dw = cw, dh = ch, dx = cx, dy = cy;
+        if (iw > 0 && ih > 0 && s.objectFit != ObjectFit::Fill) {
+            float scale = 1;
+            if (s.objectFit == ObjectFit::Contain || (s.objectFit == ObjectFit::ScaleDown && (iw > cw || ih > ch)))
+                scale = std::min(cw / iw, ch / ih);
+            else if (s.objectFit == ObjectFit::Cover)
+                scale = std::max(cw / iw, ch / ih);
+            dw = iw * scale;
+            dh = ih * scale;
+            dx = cx + (cw - dw) / 2;
+            dy = cy + (ch - dh) / 2;
+        }
+        // The shared pointer keeps the image while the list is drawn.
+        std::shared_ptr<platform::Image> image;
+        if (b->element)
+            if (const ElementRare* r = b->element->rareIfExists(); r && r->image)
+                image = r->image->image;
+        if (!image)
+            return;
+        const bool clipNeeded = dw > cw || dh > ch;
+        if (clipNeeded) {
+            DisplayItem clip;
+            clip.kind = DisplayItem::Kind::Clip;
+            clip.x = cx;
+            clip.y = cy;
+            clip.w = cw;
+            clip.h = ch;
+            out_.items.push_back(clip);
+        }
+        out_.images.push_back(image);
+        DisplayItem item;
+        item.kind = DisplayItem::Kind::Image;
+        item.index = std::uint32_t(out_.images.size() - 1);
+        item.x = dx;
+        item.y = dy;
+        item.w = dw;
+        item.h = dh;
+        float r[4];
+        radii(b, item.radii);
+        (void)r;
+        out_.items.push_back(item);
+        if (clipNeeded) {
+            DisplayItem restore;
+            restore.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(restore);
+        }
+    }
+
+    void caret(LayoutBox* b, float bx, float by)
+    {
+        if (b->control != Control::TextField && b->control != Control::TextArea)
+            return;
+        const ElementRare* r = b->element->rareIfExists();
+        const std::uint32_t caret = r ? r->caret : 0;
+        float x = bx + b->contentX(), y = by + b->contentY();
+        float h = b->style->fontSize * 1.2f;
+        for (LayoutBox* t = b->first; t; t = t->next) {
+            if (t->kind != BoxKind::Text)
+                continue;
+            if (t->placeholder) {
+                if (t->fragmentCount) {
+                    x = bx + t->fragments[0].x;
+                    y = by + t->fragments[0].y;
+                    h = t->fragments[0].h;
+                }
+                break;
+            }
+            platform::Font* font = fontFor(*t->style, platform_);
+            for (std::uint32_t i = 0; i < t->fragmentCount && font; ++i) {
+                const Fragment& f = t->fragments[i];
+                x = bx + f.x;
+                y = by + f.y;
+                h = f.h;
+                if (caret <= f.start + f.length) {
+                    const std::uint32_t n = caret > f.start ? caret - f.start : 0;
+                    x += measureText(*font, std::string_view(t->text + f.start, n), *t->style);
+                    break;
+                }
+                x += f.w;
+            }
+        }
+        DisplayItem item;
+        item.kind = DisplayItem::Kind::Rect;
+        item.x = x;
+        item.y = y;
+        item.w = 1;
+        item.h = h;
+        item.color = rgba(b->style->color);
+        out_.items.push_back(item);
+    }
+
+    platform::Platform& platform_;
+    const PaintOptions& options_;
+    DisplayList& out_;
+    std::vector<Deferred>* deferred_ = nullptr;
+    std::size_t order_ = 0;
+    const ComputedStyle* canvasStyle_ = nullptr;
+    const LayoutBox* canvasOwner_ = nullptr;
+};
+
+}  // namespace
+
+void paintDocument(LayoutBox* root, platform::Platform& platform, const PaintOptions& options, DisplayList& out)
+{
+    out.clear();
+    out.width = options.viewportWidth;
+    out.height = options.viewportHeight;
+    if (!root)
+        return;
+    Painter(platform, options, out).paintRoot(root);
+}
+
+}  // namespace webkit

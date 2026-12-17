@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// Layout on the headless platform: a character is half an em wide and a line is one em high.
+
+#include "css/parser.hpp"
+#include "dom/document.hpp"
+#include "dom/selector_query.hpp"
+#include "html/parser.hpp"
+#include "layout/layout.hpp"
+#include "style/resolver.hpp"
+
+#include "check.hpp"
+
+using namespace webkit;
+
+namespace {
+
+struct Page
+{
+    Ref<Document> doc{new Document()};
+    std::vector<std::shared_ptr<css::StyleSheet>> sheets;
+    mem::Arena styleArena, layoutArena;
+    LayoutResult result;
+
+    explicit Page(const std::string& html, float width = 800, float height = 600)
+    {
+        HtmlParser parser(*doc, false);
+        parser.append(html);
+        parser.finish();
+        while (!parser.done())
+            parser.run();
+        StyleEnvironment env;
+        env.media.width = width;
+        env.media.height = height;
+        StyleResolver resolver(*doc, env, styleArena, sheets);
+        // <style> elements of the page.
+        std::vector<Element*> styles;
+        querySelectorAll(*doc, "style", styles);
+        for (Element* e : styles)
+            sheets.push_back(css::parseStyleSheet(e->textContent(), Url::parse("http://h/"), doc->atoms()));
+        StyleResolver(*doc, env, styleArena, sheets).resolveDocument();
+        result = layoutDocument(*doc, layoutArena, platform::headlessPlatform(), width, height);
+    }
+
+    std::string rect(const char* selector)
+    {
+        Element* e = nullptr;
+        querySelector(*doc, selector, e);
+        Rect r;
+        if (!e || !elementRect(*e, r))
+            return "(none)";
+        auto n = [](float v) { return formatNumber(std::round(double(v) * 100) / 100); };
+        return n(r.x) + "," + n(r.y) + " " + n(r.w) + "x" + n(r.h);
+    }
+};
+
+}  // namespace
+
+int main()
+{
+    {
+        // Block flow, body margin, collapsing margins of p.
+        Page p("<style>p{margin:10px 0}</style><p id=a>Hello</p><p id=b>World wide</p>");
+        // The last margin collapses through the body.
+        CHECK_EQ(p.rect("body"), "8,10 784x42");
+        CHECK_EQ(p.rect("#a"), "8,10 784x16");
+        CHECK_EQ(p.rect("#b"), "8,36 784x16");
+        CHECK_EQ(p.rect("#a span"), "(none)");
+    }
+    {
+        // Inline text wraps; inline box fragments.
+        Page p("<style>body{margin:0} div{width:80px}</style><div>aaaa bbbb cccc <span id=s>dd</span></div>");
+        CHECK_EQ(p.rect("div"), "0,0 80x32");
+        CHECK_EQ(p.rect("#s"), "40,16 16x16");
+    }
+    {
+        // Width, padding, border, box-sizing, auto margins.
+        Page p("<style>body{margin:0} #a{width:100px;padding:10px;border:5px solid;margin:0 auto} "
+               "#b{width:100px;padding:10px;box-sizing:border-box;height:50px}</style><div id=a>x</div><div id=b></div>");
+        CHECK_EQ(p.rect("#a"), "335,0 130x46");
+        CHECK_EQ(p.rect("#b"), "0,46 100x50");
+    }
+    {
+        // Floats and clear.
+        Page p("<style>body{margin:0} .f{float:left;width:100px;height:50px} .r{float:right;width:50px;height:20px} "
+               "#c{clear:both} p{margin:0}</style><div class=f id=f1></div><div class=r id=r1></div><p id=t>text</p><div id=c>c</div>");
+        CHECK_EQ(p.rect("#f1"), "0,0 100x50");
+        CHECK_EQ(p.rect("#r1"), "750,0 50x20");
+        CHECK_EQ(p.rect("#c"), "0,50 800x16");
+    }
+    {
+        // Flexbox: grow, justify, align.
+        Page p("<style>body{margin:0} #f{display:flex;width:300px;height:100px;align-items:center;gap:10px} "
+               "#a{width:50px;height:20px} #b{flex:1;height:30px} #c{width:40px;height:10px;align-self:flex-end}</style>"
+               "<div id=f><div id=a></div><div id=b></div><div id=c></div></div>");
+        CHECK_EQ(p.rect("#a"), "0,40 50x20");
+        CHECK_EQ(p.rect("#b"), "60,35 190x30");
+        CHECK_EQ(p.rect("#c"), "260,90 40x10");
+    }
+    {
+        Page p("<style>body{margin:0} #f{display:flex;flex-direction:column;width:200px} #a{height:20px} "
+               "#b{height:30px;margin:5px auto;width:50px}</style><div id=f><div id=a></div><div id=b></div></div>");
+        CHECK_EQ(p.rect("#f"), "0,0 200x60");
+        CHECK_EQ(p.rect("#a"), "0,0 200x20");
+        CHECK_EQ(p.rect("#b"), "75,25 50x30");
+    }
+    {
+        // Grid: fixed, fr, spans, areas.
+        Page p("<style>body{margin:0} #g{display:grid;width:400px;grid-template-columns:100px 1fr 1fr;"
+               "grid-auto-rows:50px;gap:10px} #w{grid-column:span 2}</style>"
+               "<div id=g><div id=a></div><div id=b></div><div id=c></div><div id=w></div><div id=e></div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 100x50");
+        CHECK_EQ(p.rect("#b"), "110,0 140x50");
+        CHECK_EQ(p.rect("#c"), "260,0 140x50");
+        CHECK_EQ(p.rect("#w"), "0,60 250x50");
+        CHECK_EQ(p.rect("#e"), "260,60 140x50");
+    }
+    {
+        Page p("<style>body{margin:0} #g{display:grid;grid-template-areas:'h h' 's m';grid-template-columns:100px 200px;"
+               "grid-template-rows:20px 40px} #h{grid-area:h} #m{grid-area:m}</style>"
+               "<div id=g><div id=h></div><div id=m></div></div>");
+        CHECK_EQ(p.rect("#h"), "0,0 300x20");
+        CHECK_EQ(p.rect("#m"), "100,20 200x40");
+    }
+    {
+        // Tables.
+        Page p("<style>body{margin:0} table{border-spacing:0} td{padding:0}</style>"
+               "<table><tr><td id=a>aa</td><td id=b>bbbb</td></tr><tr><td colspan=2 id=c>c</td></tr></table>");
+        CHECK_EQ(p.rect("table"), "0,0 48x32");
+        CHECK_EQ(p.rect("#a"), "0,0 16x16");
+        CHECK_EQ(p.rect("#b"), "16,0 32x16");
+        CHECK_EQ(p.rect("#c"), "0,16 48x16");
+    }
+    {
+        // Positioned boxes.
+        Page p("<style>body{margin:0} #r{position:relative;width:200px;height:100px;top:5px} "
+               "#a{position:absolute;right:10px;bottom:10px;width:30px;height:20px} "
+               "#x{position:fixed;left:0;top:0;width:10px;height:10px}</style>"
+               "<div id=r><div id=a></div></div><div id=x></div>");
+        CHECK_EQ(p.rect("#r"), "0,5 200x100");
+        CHECK_EQ(p.rect("#a"), "160,75 30x20");
+        CHECK_EQ(p.rect("#x"), "0,0 10x10");
+    }
+    {
+        // Inline-block and images without data.
+        Page p("<style>body{margin:0} span{display:inline-block;width:20px;height:30px}</style><div>ab<span id=s></span></div>");
+        CHECK_EQ(p.rect("#s"), "16,0 20x30");
+        CHECK_EQ(p.rect("div"), "0,0 800x33.2");
+    }
+    return check::finish("layout");
+}

@@ -110,7 +110,8 @@ AtomTable& staticAtoms();
     X(nowrap, "nowrap") X(text, "text") X(link_attr, "link") X(vlink, "vlink") X(background, "background")             \
     X(contenteditable, "contenteditable") X(loading, "loading") X(crossorigin, "crossorigin")                         \
     X(integrity, "integrity") X(cols, "cols") X(rows, "rows") X(label_attr, "label") X(autofocus, "autofocus")         \
-    X(download, "download") X(xmlns, "xmlns") X(viewBox, "viewBox") X(fill, "fill") X(d, "d")                          \
+    X(download, "download") X(max_attr, "max") X(min_attr, "min") X(step_attr, "step")      \
+    X(pattern, "pattern") X(required, "required") X(autocomplete, "autocomplete") X(xmlns, "xmlns") X(viewBox, "viewBox") X(fill, "fill") X(d, "d")                          \
     /* event types */                                                                                                  \
     X(click, "click") X(dblclick, "dblclick") X(mousedown, "mousedown") X(mouseup, "mouseup")                         \
     X(mousemove, "mousemove") X(mouseover, "mouseover") X(mouseout, "mouseout") X(mouseenter, "mouseenter")           \

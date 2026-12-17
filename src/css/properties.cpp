@@ -725,9 +725,20 @@ bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, 
             }
         }
         const P ids[4] = {P::GridRowStart, P::GridColumnStart, P::GridRowEnd, P::GridColumnEnd};
+        // A missing value repeats the one it pairs with when that is a name (row-start for column-start, the start
+        // for the end); else it is auto.
+        auto isName = [&](std::size_t k) {
+            auto v = values(t, parts[k].first, parts[k].second - parts[k].first);
+            return v.size() == 1 && t[v[0].first].type == TokenType::Ident && !isKeyword(t[v[0].first], {"auto", "span"});
+        };
         for (int k = 0; k < 4; ++k) {
-            if (k < int(parts.size()))
-                emit(ids[k], parts[k].first, parts[k].second - parts[k].first);
+            if (k < int(parts.size())) {
+                emit(ids[k], parts[std::size_t(k)].first, parts[std::size_t(k)].second - parts[std::size_t(k)].first);
+                continue;
+            }
+            const std::size_t from = k == 1 || (k == 3 && parts.size() < 2) ? 0 : std::size_t(k - 2);
+            if (from < parts.size() && isName(from))
+                emit(ids[k], parts[from].first, parts[from].second - parts[from].first);
             else
                 emit(ids[k], identToken(t, "auto"), 1);
         }
