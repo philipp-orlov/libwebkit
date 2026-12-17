@@ -279,6 +279,7 @@ int main()
         // window has its own getter of document.
         CHECK_EQ(h.run("const dd = Object.getOwnPropertyDescriptor(window, 'document'); console.log(dd.get.call(window) === document, dd.configurable, 'value' in dd)"),
                  "true false false");
+        CHECK_EQ(h.run("console.log(Object.getOwnPropertyDescriptor(window, 'closed').get.call(window), window.closed)"), "false false");
         // Media elements have empty track lists, one of each kind, that take listeners.
         CHECK_EQ(h.run("const v = document.createElement('video'), t = v.textTracks; t.addEventListener('change', () => {});"
                        " console.log([t === v.textTracks, t.length, t.getTrackById('x'), t instanceof TextTrackList, [...v.audioTracks].length,"

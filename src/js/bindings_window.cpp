@@ -249,7 +249,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
     g.defineProperty("opener", Value::null(), script::PropertyFlags::Hidden);
     g.defineProperty("frameElement", Value::null(), script::PropertyFlags::Hidden);
     g.defineProperty("length", Value(0), script::PropertyFlags::Hidden);
-    g.defineProperty("closed", Value(false), script::PropertyFlags::Hidden);
+    accessor(g, "closed", [](CallInfo&) { return Value(false); });
     // window.name keeps the string of what is set.
     accessor(g, "name", [this](CallInfo&) { return str(windowName); },
              [this](CallInfo& c) {
