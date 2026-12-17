@@ -23,8 +23,8 @@ public:
     virtual void attributeChanged(Element& element, Atom name, const std::string* oldValue) = 0;
     virtual void characterDataChanged(CharacterData& node, const std::string& oldValue) = 0;
     virtual void stateChanged(Element& element) = 0;
-    /// The adopted style sheets of the document or of a shadow root changed, or one of them.
-    virtual void styleSheetsChanged() {}
+    /// The adopted style sheets of `scope` (the document or a shadow root) changed; the document: one of them changed.
+    virtual void styleSheetsChanged(Node& scope) { (void)scope; }
 };
 
 enum class ReadyState : std::uint8_t

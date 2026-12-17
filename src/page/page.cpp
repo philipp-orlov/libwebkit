@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
+#include <unordered_set>
 
 #include "base/string.hpp"
 #include "dom/selector_query.hpp"
@@ -1159,10 +1160,53 @@ void Page::watchSubtree(Node& node)
 
 // -------------------------------------------------------------------------------------------- the tree ---
 
+namespace {
+
+/// The parent of `node`; the host for the top of a shadow tree.
+Node* parentOrHost(Node& node)
+{
+    Node* p = node.parent();
+    return p && p->isShadowRoot() ? static_cast<DocumentFragment*>(p)->host() : p;
+}
+
+}  // namespace
+
+void Page::restyleBelow(Element* root, Atom attribute)
+{
+    if (!root)
+        return;  // (not counted: the document is computed again)
+    if (styleChanged_.size() < 256)
+        styleChanged_.emplace_back(root, attribute);
+    ++styleChanges_;
+}
+
+void Page::treeChanged(Node& node, Node& parent)
+{
+    // A sheet that comes or goes changes the rules. A slot changes which children of the host its tree shows.
+    bool slots = false;
+    for (Node* n = &node; n; n = n->traverseNextShadowIncluding(&node)) {
+        if (const Element* e = toElement(n)) {
+            if (e->hasTag(names::style) || e->hasTag(names::link))
+                return;
+            slots = slots || e->hasTag(names::slot);
+        }
+    }
+    if (const Element* e = toElement(&parent); e && e->hasTag(names::style))
+        return;
+    Node* top = parent.root();
+    Node* root = slots && top->isShadowRoot() ? static_cast<DocumentFragment*>(top)->host()
+                 : parent.isShadowRoot()      ? static_cast<DocumentFragment&>(parent).host()
+                                              : &parent;
+    // Siblings take part in selectors (+, ~, :nth-child()): the parent and all below it.
+    restyleBelow(toElement(root));
+}
+
 void Page::nodeInserted(Node& node)
 {
     if (!node.isConnected())
         ++outsideChanges_;
+    else if (node.parent())
+        treeChanged(node, *node.parent());
     const std::uint64_t gen = generation_;
     if (bindings_)
         bindings_->nodeInserted(node);
@@ -1175,8 +1219,13 @@ void Page::nodeInserted(Node& node)
 
 void Page::nodeRemoved(Node& node, Node& oldParent)
 {
-    if (!oldParent.isConnected())
+    if (!oldParent.isConnected()) {
         ++outsideChanges_;
+    } else {
+        if (resolver_)
+            resolver_->forgetScopes(node);
+        treeChanged(node, oldParent);
+    }
     if (focused_ && (focused_.get() == &node || node.contains(focused_.get())))
         focused_.reset();
     if (hover_ && (hover_.get() == &node || node.contains(hover_.get())))
@@ -1198,10 +1247,12 @@ void Page::attributeChanged(Element& element, Atom name, const std::string* oldV
         ++outsideChanges_;
     } else if (name == names::style_attr || (element.ns() == Namespace::Svg && name != names::class_ && name != names::id &&
                                              name.view().find("href") == std::string_view::npos)) {
-        // (Many changes before a layout: the document is computed again.)
-        if (styleChanged_.size() < 256)
-            styleChanged_.emplace_back(&element, name);
-        ++styleChanges_;
+        restyleBelow(&element, name);
+    } else if (!element.hasTag(names::style) && !element.hasTag(names::link)) {
+        // The element and its siblings can match other selectors now; a slot can show other children of its host.
+        Node* top = element.root();
+        restyleBelow(toElement(element.hasTag(names::slot) && top->isShadowRoot() ? static_cast<DocumentFragment*>(top)->host()
+                                                                                 : parentOrHost(element)));
     }
     const std::uint64_t gen = generation_;
     if (bindings_)
@@ -1235,6 +1286,8 @@ void Page::characterDataChanged(CharacterData& node, const std::string& oldValue
 {
     if (!node.isConnected())
         ++outsideChanges_;
+    else if (const Element* parent = toElement(parentOrHost(node)); parent && !parent->hasTag(names::style))
+        restyleBelow(toElement(parentOrHost(node)));
     const std::uint64_t gen = generation_;
     if (bindings_)
         bindings_->characterDataChanged(node, oldValue);
@@ -1251,15 +1304,27 @@ void Page::characterDataChanged(CharacterData& node, const std::string& oldValue
 
 void Page::stateChanged(Element& element)
 {
-    if (!element.isConnected())
+    if (!element.isConnected() || &element.document() != doc_.get())
         return;  // (no style to change)
-    ++epoch_;
+    // The element and its siblings can match other selectors now.
+    ++doc_->version;
+    restyleBelow(toElement(parentOrHost(element)));
     invalidate();
 }
 
-void Page::styleSheetsChanged()
+void Page::styleSheetsChanged(Node& scope)
 {
-    ++epoch_;
+    if (!scope.isConnected() || &scope.document() != doc_.get())
+        return;
+    if (scope.isShadowRoot()) {
+        // The rules of one shadow tree: its host and all below it.
+        if (resolver_)
+            resolver_->forgetScopes(scope);
+        ++doc_->version;
+        restyleBelow(static_cast<DocumentFragment&>(scope).host());
+    } else {
+        ++epoch_;
+    }
     invalidate();
 }
 
@@ -1623,12 +1688,25 @@ bool Page::restyleChanged()
     if (!resolver_ || epoch_ != laidOutEpoch_ || doc_->version - laidOutVersion_ != styleChanges_ + outsideChanges_ ||
         styleChanged_.size() != styleChanges_ || styleArena_.usedBytes() > 2 * fullStyleBytes_ + 65536)
         return false;
-    for (const auto& [e, name] : styleChanged_)
-        if (resolver_->testsAttribute(name.view()))
+    // A change to the style attribute changes the element's own style, unless a selector tests the attribute; other
+    // changes can change the elements above them through :has().
+    std::unordered_set<const Node*> roots;
+    for (const auto& [e, name] : styleChanged_) {
+        if (name ? resolver_->testsAttribute(name.view()) : resolver_->usesHas())
             return false;
-    for (const auto& [e, name] : styleChanged_)
-        if (e->isConnected() && &e->document() == doc_.get() && !resolver_->resolveSubtree(*e))
+        roots.insert(e.get());
+    }
+    // The roots under another root go with it.
+    std::unordered_set<const Node*> done;
+    for (const auto& [e, name] : styleChanged_) {
+        if (!e->isConnected() || &e->document() != doc_.get() || !done.insert(e.get()).second)
+            continue;
+        bool inner = false;
+        for (Node* p = parentOrHost(*e); p && !inner; p = parentOrHost(*p))
+            inner = roots.count(p) != 0;
+        if (!inner && !resolver_->resolveSubtree(*e))
             return false;  // (the full pass computes all of them again)
+    }
     return true;
 }
 

@@ -92,6 +92,21 @@ int keyword(const Token* t, std::size_t n, std::initializer_list<const char*> wo
 bool isIdent(const Token& t, const char* word) { return t.type == TokenType::Ident && equalsIgnoringCase(t.text, word); }
 
 /// Adds the attributes that the selector (or one in its arguments) tests to `names`, in lower case.
+/// Does the selector (or one in its arguments) have :has()?
+bool hasHas(const css::Selector& sel)
+{
+    for (const css::Compound& c : sel.compounds)
+        for (const css::SimpleSelector& s : c.simples) {
+            if (s.pseudo == css::Pseudo::Has)
+                return true;
+            if (s.list)
+                for (const css::Selector& inner : *s.list)
+                    if (hasHas(inner))
+                        return true;
+        }
+    return false;
+}
+
 void noteAttributes(const css::Selector& sel, std::vector<std::string>& names)
 {
     for (const css::Compound& c : sel.compounds)
@@ -2507,6 +2522,9 @@ struct StyleResolver::Impl
     bool anyNonInherited = false;
     std::vector<Atom> resets_;
     std::vector<std::string> testedAttributes;  ///< the attributes that selectors test, in lower case
+    bool usesHas = false;
+    /// The sheets of the shadow trees: they live as long as the rules that point into them.
+    std::vector<std::shared_ptr<css::StyleSheet>> shadowSheets;
     // The last results of computeVars: an element with the same custom declarations (in cascade order) and the same
     // inherited table gets the same table. Most elements match the same rules and share their parent's table.
     struct VarsEntry
@@ -2643,6 +2661,7 @@ struct StyleResolver::Impl
         for (const css::StyleRule& rule : sheet.rules) {
             for (const css::Selector& sel : rule.selectors) {
                 noteAttributes(sel, testedAttributes);
+                usesHas = usesHas || hasHas(sel);
                 RuleRef ref{&sel, &rule, order++, index, userAgent};
                 ref.layer = layerIds[rule.layer];
                 if (sel.pseudoElement == css::Pseudo::Slotted) {
@@ -2759,7 +2778,7 @@ struct StyleResolver::Impl
         RuleSet*& set = scopes[&shadow];
         if (set)
             return *set;
-        std::vector<const css::StyleSheet*> list;
+        std::vector<std::shared_ptr<css::StyleSheet>> list;
         for (Node* n = shadow.firstChild(); n; n = n->traverseNext(&shadow)) {
             Element* e = toElement(n);
             if (!e)
@@ -2770,20 +2789,25 @@ struct StyleResolver::Impl
                 if (!r.sheet || r.sheet->source != text)
                     r.sheet = shadowSheet(std::move(text), doc.baseUrl(), doc.atoms());
                 if (!e->hasAttribute(names::media) || css::evaluate(css::parseMediaQueryList(e->attribute(names::media)), env.media))
-                    list.push_back(r.sheet.get());
+                    list.push_back(r.sheet);
             } else if (e->hasTag(names::link)) {
                 if (const ElementRare* r = e->rareIfExists(); r && r->sheet && !e->hasAttribute(names::disabled))
-                    list.push_back(r->sheet.get());
+                    list.push_back(r->sheet);
             }
         }
         for (const auto& adopted : shadow.adoptedSheets)
             if (adopted->sheet)
-                list.push_back(adopted->sheet.get());
-        std::unique_ptr<RuleSet>& shared = scopeSets[list];
+                list.push_back(adopted->sheet);
+        std::vector<const css::StyleSheet*> key;
+        for (const auto& sheet : list)
+            key.push_back(sheet.get());
+        std::unique_ptr<RuleSet>& shared = scopeSets[key];
         if (!shared) {
             shared = std::make_unique<RuleSet>();
-            for (const css::StyleSheet* sheet : list)
+            for (const auto& sheet : list) {
                 addSheet(*sheet, false, 0, *shared);
+                shadowSheets.push_back(sheet);
+            }
         }
         set = shared.get();
         return *set;
@@ -3531,18 +3555,40 @@ void StyleResolver::resolveDocument()
     resolveBelow(*root, css::AncestorFilter());
 }
 
+bool StyleResolver::usesHas() const
+{
+    return impl_->usesHas;
+}
+
+void StyleResolver::forgetScopes(Node& node)
+{
+    for (Node* n = &node; n; n = n->traverseNextShadowIncluding(&node))
+        if (n->isShadowRoot())
+            impl_->scopes.erase(n);
+}
+
 bool StyleResolver::resolveSubtree(Element& element)
 {
-    // The element's ancestors in the flat tree are its parents (no shadow tree above it, none hosted by them).
+    // The element's ancestors in the flat tree: the host above a shadow tree, the slot above a child of a host.
     std::vector<Element*> ancestors;
-    Node* top = &element;
-    for (Element* p = element.parentElement(); p; p = p->parentElement()) {
-        if (p->shadowRoot())
+    for (Element* e = &element;;) {
+        Node* p = e->parent();
+        if (!p)
             return false;
-        ancestors.push_back(p);
-        top = p;
+        if (p->isDocument())
+            break;
+        Element* up = p->isShadowRoot() ? static_cast<DocumentFragment*>(p)->host() : toElement(p);
+        if (up && up->shadowRoot() && !p->isShadowRoot()) {
+            up = assignedSlot(*e);
+            if (!up)
+                return true;  // (no slot shows it: it has no style)
+        }
+        if (!up)
+            return false;
+        ancestors.push_back(up);
+        e = up;
     }
-    if (ancestors.empty() || top->parent() != &impl_->doc)
+    if (ancestors.empty())
         return false;
     // Under display: none (or not computed yet), the element has no style; it keeps none.
     for (Element* a : ancestors)

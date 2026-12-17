@@ -18,6 +18,7 @@ namespace webkit {
 
 class Document;
 class Element;
+class Node;
 
 /// The content-box size of a query container in the last layout.
 struct ContainerSize
@@ -57,10 +58,14 @@ public:
     bool usesContainerQueries() const;
     /// True when a selector tests the attribute (any case): a change of it can then change other elements.
     bool testsAttribute(std::string_view name) const;
-    /// Compute `element` and the elements below it again, after a change of its inline style (or of an attribute that
-    /// only gives it presentation hints). The other styles stay; the old ones stay in the arena too. False when the
-    /// element is the root or has a shadow tree above it: then compute the document again.
+    /// True when a selector has :has(): a change in an element can then change the elements above it.
+    bool usesHas() const;
+    /// Compute `element` and the elements below it in the flat tree again, after a change in them. The other styles
+    /// stay; the old ones stay in the arena too. False when the element is the root: then compute the document again.
     bool resolveSubtree(Element& element);
+    /// The shadow trees in `node` (removed from the document) or the shadow tree `node`: forget their rules (their
+    /// sheets can change before they are shown again).
+    void forgetScopes(Node& node);
 
     struct Impl;
 

@@ -355,9 +355,32 @@ int main()
                                 " off.firstChild.firstChild.data = 'u'; off.removeChild(off.firstChild); document.body.offsetWidth > 0"),
                      std::string("true"));
             CHECK(view.page().fullStylePasses == passes);
-            eval(view, "document.body.appendChild(off); document.body.offsetWidth");
+        }
+        // A change in the document computes the styles of the elements below its parent (its host's in a shadow tree):
+        // siblings, classes, states, text, shadow trees and slots. A new sheet computes all of them.
+        {
+            eval(view, "document.body.insertAdjacentHTML('beforeend', '<style>#pr1 + p { width: 11px } .on > b { width: 13px }"
+                       " input:checked + span { width: 14px } .e:empty { width: 5px } p, b, span, .e { display: block }</style>"
+                       "<div id=pr><p id=pr2></p><div id=pr3><b></b></div><input type=checkbox><span></span><div class=e></div>"
+                       "<div id=prh><i slot=a>i</i><u slot=b>u</u></div></div>'); document.body.offsetWidth");
+            const std::uint64_t passes = view.page().fullStylePasses;
+            CHECK_EQ(eval(view, "const q = (s) => document.querySelector(s), w = (e) => e.getBoundingClientRect().width, out = [];"
+                                " q('#pr').insertBefore(document.createElement('i'), q('#pr2')).id = 'pr1'; out.push(w(q('#pr2')));"
+                                " q('#pr3').className = 'on'; out.push(w(q('#pr3 b')));"
+                                " q('#pr input').checked = true; out.push(w(q('#pr span')));"
+                                " q('.e').textContent = 'x'; out.push(w(q('.e')) > 5);"
+                                " const sr = q('#prh').attachShadow({ mode: 'open' }); sr.innerHTML = '<slot name=a></slot>';"
+                                " const sheet = new CSSStyleSheet(); sheet.replaceSync('::slotted(*) { display: block; width: 15px }');"
+                                " sr.adoptedStyleSheets = [sheet]; out.push(w(q('#prh i')), w(q('#prh u')));"
+                                " sr.firstChild.name = 'b'; out.push(w(q('#prh i')), w(q('#prh u')));"
+                                " out.join(' ')"),
+                     std::string("\"11 13 14 true 15 0 0 15\""));
+            CHECK(view.page().fullStylePasses == passes);
+            CHECK_EQ(eval(view, "document.head.appendChild(document.createElement('style')).textContent = '#pr #pr2 { width: 16px }';"
+                                " document.getElementById('pr2').getBoundingClientRect().width"),
+                     std::string("16"));
             CHECK(view.page().fullStylePasses == passes + 1);
-            eval(view, "off.remove()");
+            eval(view, "document.getElementById('pr').remove(); document.head.lastChild.remove(); document.body.lastChild.remove()");
         }
         // Constructed sheets that the document and shadow roots adopt style them; a change of the sheet shows.
         CHECK_EQ(eval(view, "document.body.insertAdjacentHTML('beforeend', '<b id=ad1>x</b><div id=ad2></div>');"

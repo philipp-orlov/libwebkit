@@ -83,7 +83,7 @@ public:
     void nodeInserted(Node& node) override { bindings->nodeInserted(node); }
     void nodeRemoved(Node& node, Node& oldParent) override { bindings->nodeRemoved(node, oldParent); }
     void attributeChanged(Element& e, Atom name, const std::string* old) override { bindings->attributeChanged(e, name, old); }
-    void styleSheetsChanged() override { ++sheetChanges; }
+    void styleSheetsChanged(Node&) override { ++sheetChanges; }
     int sheetChanges = 0;
     void characterDataChanged(CharacterData& node, const std::string& old) override { bindings->characterDataChanged(node, old); }
     void stateChanged(Element&) override {}

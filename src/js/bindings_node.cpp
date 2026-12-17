@@ -1685,8 +1685,8 @@ void Bindings::Impl::installNodes()
                 return Value::undefined();
             Document& d = host.document();
             (*box)->sheet = css::parseStyleSheet(c.arg(1).toString(), d.baseUrl(), d.atoms());
-            if (d.client)
-                d.client->styleSheetsChanged();
+            if (d.client && box->use_count() > 1)  // (adopted: the lists that adopt it hold it too)
+                d.client->styleSheetsChanged(d);
             return Value::undefined();
         }, 2);
         method(global, "__adoptSheets", [this](CallInfo& c) {
@@ -1707,7 +1707,7 @@ void Bindings::Impl::installNodes()
             *into = std::move(next);
             Document& d = n->document();
             if (d.client)
-                d.client->styleSheetsChanged();
+                d.client->styleSheetsChanged(*n);
             return Value::undefined();
         }, 2);
         // The prelude's popover state of an element: (element) reads it, (element, on) sets it.
