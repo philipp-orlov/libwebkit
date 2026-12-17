@@ -3077,12 +3077,10 @@ void Bindings::Impl::installNodes()
             Node* n = nodeOf(c.arg(0));
             if (!n || n->isDocument())
                 throwDom("NotSupportedError", "The node cannot be adopted.");
-            if (&n->document() == &host.document()) {
-                n->remove();
-                return c.arg(0);
-            }
             n->remove();
-            return wrap(n->clone(true, &host.document()));
+            if (&n->document() != &host.document())
+                n->adoptInto(host.document());
+            return c.arg(0);
         }, 1);
         method(p, "hasFocus", [](CallInfo&) { return Value(true); });
         method(p, "elementFromPoint", [this](CallInfo& c) {

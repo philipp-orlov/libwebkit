@@ -174,6 +174,18 @@ int main()
         CHECK_EQ(h.run("document.getElementById('b').foo = 42; globalThis.gc?.(); console.log(document.getElementById('b').foo)"), "42");
     }
     {
+        // A node of another document joins this one when it is inserted: its classes, id, tag and listeners work here.
+        Host h("<p>x</p>");
+        CHECK_EQ(h.run("const d = new DOMParser().parseFromString('<x-tag class=\"k z\" id=q style=\"color: red\">t</x-tag>', 'text/html');"
+                       " const e = d.querySelector('x-tag'); let got = 0; e.addEventListener('my-event', () => ++got);"
+                       " document.body.appendChild(e); e.dispatchEvent(new Event('my-event'));"
+                       " console.log(e.ownerDocument === document, !!document.querySelector('x-tag.k#q'), document.getElementById('q') === e,"
+                       " e.matches('.z'), got, e.style.color);"
+                       " const f = d.createElement('i'); f.className = 'w'; const a = document.adoptNode(f);"
+                       " console.log(a === f, f.ownerDocument === document, f.parentNode, (document.body.append(f), !!document.querySelector('i.w')))"),
+                 "true true true true 1 red|true true null true");
+    }
+    {
         // window.name holds a string.
         Host h("<p>x</p>");
         CHECK_EQ(h.run("window.name = 45; const a = typeof name + ' ' + name.match(/4/)[0]; name = null;"

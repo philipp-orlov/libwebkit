@@ -247,9 +247,41 @@ bool Node::insertBefore(Node* child, Node* before)
     }
     if (child->parent_)
         child->parent_->removeChild(child);
+    if (child->doc_ != doc_)
+        child->adoptInto(*doc_);
     link(child, before);
     doc_->nodeInserted(*child);
     return true;
+}
+
+void Node::adoptInto(Document& to)
+{
+    // Each node takes the atoms of `to` before it lets go of its old document, whose table holds the old ones.
+    auto again = [&](Atom a) { return a ? to.atoms().intern(a.view()) : a; };
+    for (Node* n = this; n; n = n->traverseNextShadowIncluding(this)) {
+        if (n->hasListeners())
+            for (Listener& l : n->listeners())
+                l.type = again(l.type);
+        if (n->isElement()) {
+            auto* e = static_cast<Element*>(n);
+            e->localName_ = again(e->localName_);
+            for (Attribute& a : e->attrs_)
+                a.name = again(a.name);
+            e->id_ = again(e->id_);
+            for (Atom& c : e->classes_)
+                c = again(c);
+            if (e->inlineStyle_) {
+                css::destroyDeclarationBlock(e->inlineStyle_);
+                e->inlineStyle_ = nullptr;
+                if (const DomString* style = e->findAttribute(names::style_attr); style && !style->view().empty())
+                    e->inlineStyle_ = css::parseDeclarationBlock(style->view(), to);
+            }
+        }
+        Document* from = n->doc_;
+        n->doc_ = &to;
+        to.guardRef();
+        from->guardDeref();
+    }
 }
 
 bool Node::appendChild(Node* child) { return insertBefore(child, nullptr); }

@@ -149,6 +149,8 @@ public:
     void setTextContent(std::string_view text);
     /// A copy. Its document is `into` (this node's document when null).
     Node* clone(bool deep, Document* into = nullptr) const;
+    /// This subtree, out of any tree, moves to the document `to`: its names become atoms of that document.
+    void adoptInto(Document& to);
     std::string nodeName() const;
 
     // For the bindings: the root whose wrapper holds this node's wrapper, and the place of that hold.
@@ -313,6 +315,7 @@ protected:
     Node* cloneSelf(Document& into) const override;
 
 private:
+    friend class Node;
     void attributeChanged(Atom name, std::string_view value, bool removed);
 
     Atom localName_;
