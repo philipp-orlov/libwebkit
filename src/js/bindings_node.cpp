@@ -1197,8 +1197,9 @@ void Bindings::Impl::installNodes()
             if (r.computed) {
                 const ComputedStyle* s = computedStyleOf(r);
                 if (!s) {
-                    // An element without a style (display: none ancestors): the values of a fresh style.
-                    return std::string();
+                    // An element without a style (display: none ancestors), a ::before or ::after with no content: the
+                    // values of a fresh style.
+                    return name == "content" && !r.pseudo.empty() && e->style ? "none" : std::string();
                 }
                 if (name.size() > 2 && name[0] == '-' && name[1] == '-') {
                     if (const CustomProperty* p = findCustomProperty(s->vars, std::string_view(name))) {

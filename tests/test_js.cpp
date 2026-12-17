@@ -652,6 +652,11 @@ int main()
                        " document.body.append(d); return getComputedStyle(d).transform; };"
                        "console.log(cs('transform:translateX(-50%)'), cs(''), cs('transform:rotate(90deg) scale(2)'))"),
                  "matrix(1, 0, 0, 1, -100, 0) none matrix(0, 2, -2, 0, 0, 0)");
+        // The content of a ::before or ::after: none when it has no content.
+        CHECK_EQ(h.run("const ps = document.createElement('p'); ps.className = 'ps'; document.body.append(ps);"
+                       " document.head.append(Object.assign(document.createElement('style'), { textContent: '.ps::after { content: \\'m\\' }' }));"
+                       " console.log(getComputedStyle(ps, '::before').content, getComputedStyle(ps, '::after').content)"),
+                 "none \"m\"");
         CHECK_EQ(h.run("const r = document.getElementById('b').getBoundingClientRect(); console.log(r.x, r.y, r.width, r.height)"),
                  "10 0 100 50");
         CHECK_EQ(h.run("console.log(getComputedStyle(document.getElementById('b')).width, document.getElementById('b').offsetWidth)"),
