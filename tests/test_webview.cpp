@@ -317,6 +317,12 @@ int main()
                    " await cookieStore.delete('k'); cs2 = [a, b, await cookieStore.get('k'), document.cookie.includes('m=2')].join(); })(); 0");
         runUntil([&] { return eval(view, "cs2 !== null") == "true"; }, 2000);
         CHECK_EQ(eval(view, "cs2"), std::string("\"v1,true,,true\""));
+        // Its changes fire change events with the cookies that changed or went.
+        eval(view, "window.cs3 = null; const seen = []; cookieStore.addEventListener('change', e => seen.push(e instanceof CookieChangeEvent,"
+                   " e.changed.map(c => c.name + '=' + c.value).join(), e.deleted.map(c => c.name).join()));"
+                   " (async () => { await cookieStore.set('q', '7'); await cookieStore.delete('q'); cs3 = seen.join('|'); })(); 0");
+        runUntil([&] { return eval(view, "cs3 !== null") == "true"; }, 2000);
+        CHECK_EQ(eval(view, "cs3"), std::string("\"true|q=7||true||q\""));
         // A change of inline styles computes the element and the ones below it again: inherited values, custom
         // properties, display none and back, and rem after a change of the root.
         CHECK_EQ(eval(view,

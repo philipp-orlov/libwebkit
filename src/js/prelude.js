@@ -1843,6 +1843,24 @@ function enNumberToLocale(n, options) {
 {
     const key = {};
     const options = (name, value) => (typeof name === 'object' && name !== null ? name : { name, value });
+    const write = o => {
+        let text = String(o.name) + '=' + String(o.value) + '; path=' + (o.path == null ? '/' : String(o.path));
+        if (o.domain != null) text += '; domain=' + o.domain;
+        if (o.expires != null) text += '; expires=' + new Date(o.expires).toUTCString();
+        if (o.sameSite) text += '; samesite=' + o.sameSite;
+        document.cookie = text;
+    };
+    class CookieChangeEvent extends Event {
+        #changed;
+        #deleted;
+        constructor(type, init = {}) {
+            super(type, init);
+            this.#changed = Object.freeze([...(init.changed || [])]);
+            this.#deleted = Object.freeze([...(init.deleted || [])]);
+        }
+        get changed() { return this.#changed; }
+        get deleted() { return this.#deleted; }
+    }
     class CookieStore extends EventTarget {
         constructor(k) {
             if (k !== key) throw new TypeError('Illegal constructor');
@@ -1866,16 +1884,17 @@ function enNumberToLocale(n, options) {
         }
         async set(name, value) {
             const o = options(name, value);
-            let text = String(o.name) + '=' + String(o.value) + '; path=' + (o.path == null ? '/' : String(o.path));
-            if (o.domain != null) text += '; domain=' + o.domain;
-            if (o.expires != null) text += '; expires=' + new Date(o.expires).toUTCString();
-            if (o.sameSite) text += '; samesite=' + o.sameSite;
-            document.cookie = text;
+            write(o);
+            const item = { name: String(o.name), value: String(o.value) };
+            this.dispatchEvent(new CookieChangeEvent('change', { changed: [item] }));
         }
         async delete(name) {
-            await this.set({ ...options(name), value: '', expires: 0 });
+            const o = options(name);
+            write({ ...o, value: '', expires: 0 });
+            this.dispatchEvent(new CookieChangeEvent('change', { deleted: [{ name: String(o.name) }] }));
         }
     }
+    define('CookieChangeEvent', CookieChangeEvent);
     define('CookieStore', CookieStore);
     define('cookieStore', new CookieStore(key));
 }
