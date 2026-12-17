@@ -389,6 +389,7 @@ struct ComputedStyle
     std::uint8_t lineClamp = 0;
     bool isLink = false;  ///< an <a href> or inside one (for the pointer and the status text)
     bool hasFilterOrClip = false;
+    bool clipEmpty = false;  ///< clip: rect() without an area: an absolutely positioned box does not show
     ContainerType containerType = ContainerType::Normal;
     const char* containerName = nullptr;  ///< the names, each between spaces (" a b "); null: none
     // The animations, as comma lists ("a,none"); null: the initial value. Only their end states are used.

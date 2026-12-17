@@ -1990,6 +1990,24 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     case P::ClipPath:
         s.hasFilterOrClip = keyword(t, n, {"none"}) != 0;
         return true;
+    case P::Clip: {
+        // Only a rect() without an area counts (the usual way to hide a box from view but not from a screen reader).
+        s.clipEmpty = false;
+        if (n < 2 || t[0].type != TokenType::Function)
+            return keyword(t, n, {"auto"}) == 0;
+        float v[4];
+        int count = 0;
+        for (std::size_t k = 1; k < n && count < 4; ++k) {
+            Length l;
+            if (t[k].type == TokenType::Comma || t[k].type == TokenType::Whitespace || t[k].type == TokenType::RightParen)
+                continue;
+            if (!length(c, t + k, 1, l) || l.kind != Length::Fixed)
+                return keyword(t + k, 1, {"auto"}) == 0;
+            v[count++] = l.px;
+        }
+        s.clipEmpty = count == 4 && (v[1] <= v[3] || v[2] <= v[0]);
+        return true;
+    }
     case P::Quotes:
     case P::CounterReset:
     case P::CounterIncrement:
@@ -2298,6 +2316,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::TabSize: d.tabSize = s.tabSize; break;
     case P::Filter:
     case P::ClipPath: d.hasFilterOrClip = s.hasFilterOrClip; break;
+    case P::Clip: d.clipEmpty = s.clipEmpty; break;
     default: break;
     }
 }

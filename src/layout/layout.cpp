@@ -849,7 +849,7 @@ bool flatContext(const LayoutBox* b)
 {
     const ComputedStyle& s = *b->style;
     return b->parent && !b->topLayer && s.zIndexAuto && (s.position == Position::Absolute || s.position == Position::Relative) &&
-           !(s.opacity < 1 || s.transformed() || s.hasFilterOrClip || s.masked);
+           !(s.opacity < 1 || s.transformed() || s.hasFilterOrClip || s.masked || s.clipEmpty);
 }
 
 int zOf(const LayoutBox* c) { return c->topLayer ? INT_MAX : c->style->zIndexAuto ? 0 : c->style->zIndex; }
@@ -892,7 +892,7 @@ void collectStacked(LayoutBox* b, float ox, float oy, float x, float y, bool hoi
 // `flow`: b is in the flow of a stacking context, which tests the boxes of its stacking order itself.
 bool hitBox(LayoutBox* b, float ox, float oy, float x, float y, HitResult& out, platform::Platform& platform, bool flow = false)
 {
-    if (!b->style || b->style->display == Display::None)
+    if (!b->style || b->style->display == Display::None || (b->style->clipEmpty && b->isOutOfFlow()))
         return false;
     std::vector<Stacked> stacked;
     if (!flow) {

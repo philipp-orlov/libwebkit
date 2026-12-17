@@ -66,7 +66,7 @@ namespace webkit::css {
     X(ObjectFit, "object-fit", false) X(AspectRatio, "aspect-ratio", false) X(Direction, "direction", true)          \
     X(Quotes, "quotes", true) X(CounterReset, "counter-reset", false) X(CounterIncrement, "counter-increment", false) \
     X(UserSelect, "user-select", true) X(Resize, "resize", false) X(Appearance, "appearance", false)                  \
-    X(ColumnCount, "column-count", false) X(Filter, "filter", false) X(ClipPath, "clip-path", false)                 \
+    X(ColumnCount, "column-count", false) X(Filter, "filter", false) X(ClipPath, "clip-path", false) X(Clip, "clip", false)                 \
     X(Isolation, "isolation", false) X(Contain, "contain", false) X(ContentVisibility, "content-visibility", false)   \
     X(WebkitLineClamp, "-webkit-line-clamp", false) X(TabSize, "tab-size", true) X(ColorScheme, "color-scheme", true) \
     X(AccentColor, "accent-color", true) X(CaretColor, "caret-color", true) X(Hyphens, "hyphens", true)              \

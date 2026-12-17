@@ -120,7 +120,7 @@ private:
     {
         const ComputedStyle& s = *b->style;
         return b->parent && s.zIndexAuto && (s.position == Position::Absolute || s.position == Position::Relative) &&
-               !(s.opacity < 1 || s.transformed() || s.hasFilterOrClip || s.masked);
+               !(s.opacity < 1 || s.transformed() || s.hasFilterOrClip || s.masked || s.clipEmpty);
     }
 
     // The scroll offset of a box's children.
@@ -218,6 +218,8 @@ private:
     void paintContext(LayoutBox* b, float ox, float oy)
     {
         const ComputedStyle& s = *b->style;
+        if (s.clipEmpty && b->isOutOfFlow())
+            return;
         std::vector<Deferred> deferred;
         std::vector<Deferred>* saved = deferred_;
         deferred_ = &deferred;

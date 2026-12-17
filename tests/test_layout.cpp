@@ -727,5 +727,13 @@ int main()
         paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
         CHECK(list.background.r == 16);
     }
+    {
+        // clip: rect() without an area hides an absolutely positioned box.
+        Page p("<style>i{position:absolute;clip:rect(0 0 0 0)}</style><i>hidden</i><b>shown</b>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        CHECK(list.text.find("hidden") == std::string::npos);
+        CHECK(list.text.find("shown") != std::string::npos);
+    }
     return check::finish("layout");
 }

@@ -328,7 +328,8 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
     for (Cell& cell : g.cells) {
         const float w = colX[std::size_t(cell.c + cell.colSpan)] - colX[std::size_t(cell.c)] - hs;
         Space cs;
-        cs.width = w;
+        // (A padding in percent is a part of the table's width, not of the column's.)
+        cs.width = inner;
         FloatContext floats;
         cs.floats = &floats;
         cs.forcedWidth = w;
