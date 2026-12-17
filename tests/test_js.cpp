@@ -238,6 +238,18 @@ int main()
                  "|2 3 24 true 0,0,0,0, true true [object TextMetrics]|#000000 0 10 10|1,2,3,1,2,3 8");
     }
     {
+        // Attribute nodes: createAttribute and setAttributeNode set the attribute; getAttributeNode and
+        // removeAttributeNode read and remove it.
+        Host h("<p id=p data-x=1>x</p>");
+        CHECK_EQ(h.run("const p = document.getElementById('p'); const a = document.createAttribute('Data-OT-Ignore');"
+                       " console.log(p.setAttributeNode(a), p.hasAttribute('data-ot-ignore'), p.getAttribute('data-ot-ignore') === '');"
+                       " const b = document.createAttribute('data-x'); b.value = '2'; console.log(p.setAttributeNode(b).value, p.dataset.x);"
+                       " const n = p.getAttributeNode('id'); console.log(n.name, n.value, p.getAttributeNode('nope'));"
+                       " console.log(p.removeAttributeNode(n) === n, p.hasAttribute('id'));"
+                       " try { p.removeAttributeNode(n); } catch (e) { console.log(e.name); }"),
+                 "null true true|1 2|id p null|true false|NotFoundError");
+    }
+    {
         // window.name holds a string.
         Host h("<p>x</p>");
         CHECK_EQ(h.run("window.name = 45; const a = typeof name + ' ' + name.match(/4/)[0]; name = null;"

@@ -131,6 +131,28 @@ Object.defineProperty(global.SVGElement.prototype, 'className', {
     enumerable: true,
 });
 
+// ------------------------------------------------------------------------------------------- Attr nodes ---
+// An attribute node is a copy of the attribute (the attributes property and createAttribute make them): these methods
+// read and write the attribute through it.
+hidden(Element.prototype, 'getAttributeNode', function getAttributeNode(name) {
+    return this.hasAttribute(name) ? this.attributes.getNamedItem(String(name).toLowerCase()) ?? this.attributes.getNamedItem(name) : null;
+});
+for (const name of ['setAttributeNode', 'setAttributeNodeNS']) {
+    hidden(Element.prototype, name, function setAttributeNode(attr) {
+        if (attr === null || typeof attr !== 'object' || typeof attr.name !== 'string')
+            throw new TypeError(`Failed to execute '${name}' on 'Element': parameter 1 is not of type 'Attr'.`);
+        const old = this.getAttributeNode(attr.name);
+        this.setAttribute(attr.name, attr.value ?? '');
+        return old;
+    });
+}
+hidden(Element.prototype, 'removeAttributeNode', function removeAttributeNode(attr) {
+    if (attr === null || typeof attr !== 'object' || !this.hasAttribute(attr.name))
+        throw new DOMException("Failed to execute 'removeAttributeNode' on 'Element': The node provided is owned by another element.", 'NotFoundError');
+    this.removeAttribute(attr.name);
+    return attr;
+});
+
 // ------------------------------------------------------------------------------------- style sheets, fonts ---
 class CSSRuleList extends Array {
     item(i) { return this[i] ?? null; }
