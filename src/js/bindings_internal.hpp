@@ -75,7 +75,7 @@ struct Bindings::Impl
 
     // Prototypes by interface.
     Value eventTargetProto, nodeProto, characterDataProto, textProto, commentProto, documentProto, docTypeProto,
-        fragmentProto, elementProto, htmlElementProto, svgElementProto, styleProto, tokenListProto, rectProto,
+        fragmentProto, shadowRootProto, elementProto, htmlElementProto, svgElementProto, styleProto, tokenListProto, rectProto,
         nodeListProto, collectionProto, eventProto, scriptTargetProto;
     std::unordered_map<const void*, Value> elementProtos;  ///< by the local name's atom data
     std::vector<Value> eventProtos;                        ///< by EventInterface

@@ -99,6 +99,7 @@ private:
     void insertAtAppropriatePlace(Node* node, Node* overrideTarget = nullptr);
     void pop();
     void popUntil(Atom name);
+    void attachDeclarativeShadow(Element& tmpl);
     void popUntilOneOf(std::initializer_list<Atom> names);
     void remove(Element* e);
     bool inScope(Atom name, int kind) const;

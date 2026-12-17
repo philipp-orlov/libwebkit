@@ -79,6 +79,7 @@ set(WEBKIT_SOURCES
     src/dom/node.cpp
     src/dom/document.cpp
     src/dom/event.cpp
+    src/dom/flat_tree.cpp
     src/dom/selector_query.cpp
     src/html/entities.cpp
     src/html/tokenizer.cpp

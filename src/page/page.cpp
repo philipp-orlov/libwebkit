@@ -1127,7 +1127,7 @@ void Page::collectSheets(std::vector<std::shared_ptr<css::StyleSheet>>& out)
 
 void Page::watchSubtree(Node& node)
 {
-    for (Node* n = &node; n; n = n->traverseNext(&node)) {
+    for (Node* n = &node; n; n = n->traverseNextShadowIncluding(&node)) {
         Element* e = toElement(n);
         if (!e || !e->isHtml())
             continue;

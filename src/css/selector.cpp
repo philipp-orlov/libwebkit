@@ -355,6 +355,7 @@ private:
                 {"only-child", Pseudo::OnlyChild},  {"first-of-type", Pseudo::FirstOfType},
                 {"last-of-type", Pseudo::LastOfType}, {"only-of-type", Pseudo::OnlyOfType},
                 {"target", Pseudo::Target},         {"scope", Pseudo::Scope},
+                {"host", Pseudo::Host},
                 {"defined", Pseudo::Defined},       {"default", Pseudo::Default},
                 {"indeterminate", Pseudo::Indeterminate}, {"valid", Pseudo::Valid},
                 {"invalid", Pseudo::Invalid},       {"open", Pseudo::Open},
@@ -385,6 +386,36 @@ private:
             return false;
         std::string n = asciiLower(t.text);
         ++i_;
+        if (element) {
+            // ::slotted(S); others (::part(), ...) match nothing.
+            std::shared_ptr<SelectorList> arg = argumentList(false, false);
+            if (n != "slotted") {
+                ss.pseudo = Pseudo::Never;
+                c.simples.push_back(ss);
+                return true;
+            }
+            if (!arg)
+                return false;
+            s.pseudoElement = Pseudo::Slotted;
+            s.slotted = arg;
+            std::uint32_t most = 0;
+            for (const Selector& inner : *arg)
+                most = std::max(most, inner.specificity);
+            s.specificity += 1 + most;
+            return true;
+        }
+        if (n == "host" || n == "host-context") {
+            ss.pseudo = n == "host" ? Pseudo::Host : Pseudo::HostContext;
+            ss.list = argumentList(false, false);
+            if (!ss.list)
+                return false;
+            std::uint32_t most = 0;
+            for (const Selector& inner : *ss.list)
+                most = std::max(most, inner.specificity);
+            s.specificity += (1 << 10) + most;
+            c.simples.push_back(std::move(ss));
+            return true;
+        }
         if (n == "not" || n == "is" || n == "where" || n == "matches" || n == "-webkit-any" || n == "has") {
             ss.pseudo = n == "not" ? Pseudo::Not : n == "where" ? Pseudo::Where : n == "has" ? Pseudo::Has : Pseudo::Is;
             ss.list = argumentList(ss.pseudo == Pseudo::Is || ss.pseudo == Pseudo::Where, ss.pseudo == Pseudo::Has);
@@ -717,6 +748,15 @@ bool matchPseudo(const SimpleSelector& s, const Element& e, const MatchContext& 
         return false;
     case Pseudo::Open:
         return (e.hasTag(names::details) || e.hasTag(names::dialog)) && e.hasAttribute(names::open);
+    case Pseudo::Host:
+        return ctx.host == &e && (!s.list || s.list->empty() || matchesAny(*s.list, e, MatchContext()));
+    case Pseudo::HostContext:
+        if (ctx.host != &e)
+            return false;
+        for (const Element* a = &e; a; a = a->parentElement())
+            if (matchesAny(*s.list, *a, MatchContext()))
+                return true;
+        return false;
     default:
         return false;
     }
@@ -746,10 +786,36 @@ bool matchSimple(const SimpleSelector& s, const Element& e, const MatchContext& 
 
 bool matchCompound(const Compound& c, const Element& e, const MatchContext& ctx)
 {
+    if (ctx.host == &e) {
+        // In the rules of its shadow tree the host has no features: only :host and :host-context() match it.
+        bool host = false;
+        for (const SimpleSelector& s : c.simples) {
+            if (s.match == Match::PseudoClass && (s.pseudo == Pseudo::Host || s.pseudo == Pseudo::HostContext))
+                host = true;
+            else if (s.match != Match::Universal)
+                return false;
+            if (!matchSimple(s, e, ctx))
+                return false;
+        }
+        return host;
+    }
     for (const SimpleSelector& s : c.simples)
         if (!matchSimple(s, e, ctx))
             return false;
     return true;
+}
+
+/// The element above `e` for combinators: at the top of a shadow tree whose rules are matched, the host.
+const Element* parentFor(const Element& e, const MatchContext& ctx)
+{
+    if (ctx.host == &e)
+        return nullptr;  // (the rules of a shadow tree see nothing above its host)
+    if (const Element* p = e.parentElement())
+        return p;
+    const Node* p = e.parent();
+    if (ctx.host && p && p->isShadowRoot() && static_cast<const DocumentFragment*>(p)->host() == ctx.host)
+        return ctx.host;
+    return nullptr;
 }
 
 // Does compound k (and everything to its left) match with `e` as the subject of compound k?
@@ -761,11 +827,11 @@ bool matchFrom(const Selector& s, int k, const Element& e, const MatchContext& c
         return true;
     switch (s.compounds[k].combinator) {
     case Combinator::Child: {
-        const Element* p = e.parentElement();
+        const Element* p = parentFor(e, ctx);
         return p && matchFrom(s, k - 1, *p, ctx);
     }
     case Combinator::Descendant:
-        for (const Element* p = e.parentElement(); p; p = p->parentElement())
+        for (const Element* p = parentFor(e, ctx); p; p = parentFor(*p, ctx))
             if (matchFrom(s, k - 1, *p, ctx))
                 return true;
         return false;

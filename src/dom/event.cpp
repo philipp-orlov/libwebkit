@@ -79,15 +79,33 @@ bool dispatchEvent(EventTarget& target, Event& event, ListenerInvoker* invoker)
             break;
         path.emplace_back(t);
     }
+    // The target each step sees: out of a shadow tree, its nodes hide behind the host.
+    std::vector<EventTarget*> seen(path.size());
+    EventTarget* visible = &target;
+    for (std::size_t k = 0; k < path.size(); ++k) {
+        Node* from = k ? path[k - 1]->asNode() : nullptr;
+        if (from && from->isShadowRoot() && path[k].get() == static_cast<DocumentFragment*>(from)->host())
+            if (Node* v = visible->asNode(); v && v->root() == from)
+                visible = path[k].get();
+        seen[k] = visible;
+    }
+    event.pathTarget = &target;
     ++g_dispatchDepth;
-    for (std::size_t k = path.size(); k-- > 1 && !event.stopped;)
+    for (std::size_t k = path.size(); k-- > 1 && !event.stopped;) {
+        event.target = seen[k];
         invokeListeners(*path[k], event, invoker, PhaseCapturing);
+    }
+    event.target = seen[0];
     if (!event.stopped)
         invokeListeners(*path[0], event, invoker, PhaseAtTarget);
     if (event.bubbles)
-        for (std::size_t k = 1; k < path.size() && !event.stopped; ++k)
+        for (std::size_t k = 1; k < path.size() && !event.stopped; ++k) {
+            event.target = seen[k];
             invokeListeners(*path[k], event, invoker, PhaseBubbling);
+        }
     --g_dispatchDepth;
+    event.target = &target;
+    event.pathTarget.reset();
     if (g_dispatchDepth == 0)
         for (auto& t : path)
             compactListeners(*t);

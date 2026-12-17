@@ -7,12 +7,15 @@
 #include <bitset>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 
 #include "base/string.hpp"
 #include "css/values.hpp"
 #include "dom/document.hpp"
+#include "dom/flat_tree.hpp"
 #include "dom/node.hpp"
+#include "dom/rare.hpp"
 
 namespace webkit {
 
@@ -2043,7 +2046,40 @@ struct RuleRef
     std::uint32_t order;
     std::uint16_t sheet;  ///< index into Impl::sheets
     bool userAgent;
+    bool inner = false;  ///< from a shadow tree, for its host (:host) or the elements in its slots: below outer rules
 };
+
+/// The rules of one tree, by the key of their subject compound.
+struct RuleSet
+{
+    std::unordered_map<const AtomData*, std::vector<RuleRef>> byId, byClass, byTag;
+    std::vector<RuleRef> universal;
+    std::vector<RuleRef> host;     ///< a subject with :host: for the host of the tree
+    std::vector<RuleRef> slotted;  ///< ::slotted(): for the host's children in the tree's slots
+};
+
+/// The sheet of a <style> in a shadow tree. Each copy of a component has a <style> of its own, mostly with the same
+/// text: one sheet serves them all.
+std::shared_ptr<css::StyleSheet> shadowSheet(std::string text, const Url& base, AtomTable& atoms)
+{
+    struct Entry
+    {
+        std::weak_ptr<css::StyleSheet> sheet;
+        const AtomTable* atoms;
+        std::string base;
+    };
+    static thread_local std::unordered_map<std::string, Entry> cache;
+    auto it = cache.find(text);
+    if (it != cache.end() && it->second.atoms == &atoms && it->second.base == base.href())
+        if (auto sheet = it->second.sheet.lock())
+            return sheet;
+    if (cache.size() > 256)
+        for (auto k = cache.begin(); k != cache.end();)
+            k = k->second.sheet.expired() ? cache.erase(k) : std::next(k);
+    auto sheet = css::parseStyleSheet(text, base, atoms);
+    cache[std::move(text)] = Entry{sheet, &atoms, base.href()};
+    return sheet;
+}
 
 struct SheetEntry
 {
@@ -2067,8 +2103,9 @@ struct StyleResolver::Impl
     StyleEnvironment env;
     mem::Arena& arena;
     std::vector<SheetEntry> sheets;
-    std::unordered_map<const AtomData*, std::vector<RuleRef>> byId, byClass, byTag;
-    std::vector<RuleRef> universal;
+    RuleSet ua, author;
+    std::unordered_map<const Node*, RuleSet*> scopes;  ///< the shadow trees: their rules
+    std::map<std::vector<const css::StyleSheet*>, std::unique_ptr<RuleSet>> scopeSets;  ///< by their sheets
     std::uint32_t order = 0;
     float rootFontSize = 16;
     Url documentUrl;
@@ -2083,6 +2120,11 @@ struct StyleResolver::Impl
 
     void addSheet(const css::StyleSheet& sheet, bool userAgent, int depth)
     {
+        addSheet(sheet, userAgent, depth, userAgent ? ua : author);
+    }
+
+    void addSheet(const css::StyleSheet& sheet, bool userAgent, int depth, RuleSet& into)
+    {
         if (depth > 8 || !css::evaluate(sheet.media, env.media))
             return;
         for (const css::ImportRule& imp : sheet.imports) {
@@ -2092,7 +2134,7 @@ struct StyleResolver::Impl
             for (const auto& list : sheet.conditions[imp.condition])
                 ok = ok && css::evaluate(list, env.media);
             if (ok)
-                addSheet(*imp.sheet, userAgent, depth + 1);
+                addSheet(*imp.sheet, userAgent, depth + 1, into);
         }
         const std::uint16_t index = std::uint16_t(sheets.size());
         sheets.push_back(SheetEntry{&sheet, std::vector<std::int8_t>(sheet.conditions.size(), -1)});
@@ -2100,9 +2142,21 @@ struct StyleResolver::Impl
         for (const css::StyleRule& rule : sheet.rules) {
             for (const css::Selector& sel : rule.selectors) {
                 RuleRef ref{&sel, &rule, order++, index, userAgent};
+                if (sel.pseudoElement == css::Pseudo::Slotted) {
+                    ref.inner = true;
+                    into.slotted.push_back(ref);
+                    continue;
+                }
                 if (sel.compounds.empty())
                     continue;
                 const css::Compound& last = sel.compounds.back();
+                if (std::any_of(last.simples.begin(), last.simples.end(), [](const css::SimpleSelector& s) {
+                        return s.pseudo == css::Pseudo::Host || s.pseudo == css::Pseudo::HostContext;
+                    })) {
+                    ref.inner = true;
+                    into.host.push_back(ref);
+                    continue;
+                }
                 const css::SimpleSelector* key = nullptr;
                 for (const css::SimpleSelector& s : last.simples) {
                     if (s.match == css::Match::Id) {
@@ -2115,13 +2169,13 @@ struct StyleResolver::Impl
                         key = &s;
                 }
                 if (!key)
-                    universal.push_back(ref);
+                    into.universal.push_back(ref);
                 else if (key->match == css::Match::Id)
-                    byId[key->name.data()].push_back(ref);
+                    into.byId[key->name.data()].push_back(ref);
                 else if (key->match == css::Match::Class)
-                    byClass[key->name.data()].push_back(ref);
+                    into.byClass[key->name.data()].push_back(ref);
                 else
-                    byTag[key->name.data()].push_back(ref);
+                    into.byTag[key->name.data()].push_back(ref);
             }
         }
     }
@@ -2139,13 +2193,52 @@ struct StyleResolver::Impl
         return cached == 1;
     }
 
+    /// The rules of a shadow tree: its <style> and <link> sheets.
+    RuleSet& scopeFor(DocumentFragment& shadow)
+    {
+        RuleSet*& set = scopes[&shadow];
+        if (set)
+            return *set;
+        std::vector<const css::StyleSheet*> list;
+        for (Node* n = shadow.firstChild(); n; n = n->traverseNext(&shadow)) {
+            Element* e = toElement(n);
+            if (!e)
+                continue;
+            if (e->hasTag(names::style)) {
+                std::string text = e->textContent();
+                ElementRare& r = e->rare();
+                if (!r.sheet || r.sheet->source != text)
+                    r.sheet = shadowSheet(std::move(text), doc.baseUrl(), doc.atoms());
+                if (!e->hasAttribute(names::media) || css::evaluate(css::parseMediaQueryList(e->attribute(names::media)), env.media))
+                    list.push_back(r.sheet.get());
+            } else if (e->hasTag(names::link)) {
+                if (const ElementRare* r = e->rareIfExists(); r && r->sheet && !e->hasAttribute(names::disabled))
+                    list.push_back(r->sheet.get());
+            }
+        }
+        std::unique_ptr<RuleSet>& shared = scopeSets[list];
+        if (!shared) {
+            shared = std::make_unique<RuleSet>();
+            for (const css::StyleSheet* sheet : list)
+                addSheet(*sheet, false, 0, *shared);
+        }
+        set = shared.get();
+        return *set;
+    }
+
     void collect(const Element& e)
     {
         matched.clear();
         before.clear();
         after.clear();
+        // The rules of the element's tree: the document's, or those of the shadow tree it is in.
+        const RuleSet* own = &author;
         css::MatchContext context;
-        auto consider = [&](const std::vector<RuleRef>& list) {
+        if (Node* root = const_cast<Element&>(e).root(); root->isShadowRoot()) {
+            own = &scopeFor(*static_cast<DocumentFragment*>(root));
+            context.host = static_cast<DocumentFragment*>(root)->host();
+        }
+        auto consider = [&](const std::vector<RuleRef>& list, const css::MatchContext& context) {
             for (const RuleRef& r : list) {
                 if (!conditionHolds(r) || !css::matches(*r.selector, e, context))
                     continue;
@@ -2157,18 +2250,37 @@ struct StyleResolver::Impl
                 }
             }
         };
-        auto lookup = [&](std::unordered_map<const AtomData*, std::vector<RuleRef>>& map, Atom key) {
-            if (!key)
-                return;
-            auto it = map.find(key.data());
-            if (it != map.end())
-                consider(it->second);
+        auto bucketed = [&](const RuleSet& set, const css::MatchContext& context) {
+            auto lookup = [&](const std::unordered_map<const AtomData*, std::vector<RuleRef>>& map, Atom key) {
+                if (!key)
+                    return;
+                auto it = map.find(key.data());
+                if (it != map.end())
+                    consider(it->second, context);
+            };
+            lookup(set.byId, e.id());
+            for (Atom c : e.classes())
+                lookup(set.byClass, c);
+            lookup(set.byTag, e.localName());
+            consider(set.universal, context);
         };
-        lookup(byId, e.id());
-        for (Atom c : e.classes())
-            lookup(byClass, c);
-        lookup(byTag, e.localName());
-        consider(universal);
+        bucketed(ua, css::MatchContext());
+        bucketed(*own, context);
+        // A host: the :host rules of its shadow tree.
+        if (DocumentFragment* shadow = e.shadowRoot()) {
+            css::MatchContext hostContext;
+            hostContext.host = &e;
+            consider(scopeFor(*shadow).host, hostContext);
+        }
+        // An element in a slot: the ::slotted() rules of the slot's tree.
+        if (Element* slot = assignedSlot(e)) {
+            DocumentFragment* shadow = toElement(e.parent())->shadowRoot();
+            css::MatchContext slotContext;
+            slotContext.host = shadow->host();
+            for (const RuleRef& r : scopeFor(*shadow).slotted)
+                if (conditionHolds(r) && css::matchesAny(*r.selector->slotted, e) && css::matches(*r.selector, *slot, slotContext))
+                    matched.push_back(&r);
+        }
     }
 
     static void sortRules(std::vector<const RuleRef*>& list)
@@ -2176,6 +2288,8 @@ struct StyleResolver::Impl
         std::sort(list.begin(), list.end(), [](const RuleRef* a, const RuleRef* b) {
             if (a->userAgent != b->userAgent)
                 return a->userAgent;
+            if (a->inner != b->inner)
+                return a->inner;
             if (a->selector->specificity != b->selector->specificity)
                 return a->selector->specificity < b->selector->specificity;
             return a->order < b->order;
@@ -2683,7 +2797,7 @@ void StyleResolver::resolveDocument()
 {
     Element* root = impl_->doc.documentElement();
     // Every element gets a new style or none: the previous arena is about to be reused.
-    for (Node* n = impl_->doc.firstChild(); n; n = n->traverseNext()) {
+    for (Node* n = impl_->doc.firstChild(); n; n = n->traverseNextShadowIncluding()) {
         if (Element* e = toElement(n)) {
             e->style = e->beforeStyle = e->afterStyle = nullptr;
             e->box = nullptr;
@@ -2692,21 +2806,22 @@ void StyleResolver::resolveDocument()
     if (!root)
         return;
     resolve(*root, nullptr);
-    Node* n = root->firstChild();
-    while (n) {
-        Element* e = toElement(n);
-        if (!e) {
-            n = n->traverseNext(root);
-            continue;
-        }
-        const Element* parent = e->parentElement();
-        const ComputedStyle* parentStyle = parent ? parent->style : nullptr;
-        if (!parentStyle || parentStyle->display == Display::None ) {
-            n = n->traverseNextSkippingChildren(root);
-            continue;
-        }
-        resolve(*e, parentStyle);
-        n = e->style->display == Display::None ? n->traverseNextSkippingChildren(root) : n->traverseNext(root);
+    // The flat tree (shadow trees and slots in place), without recursion: a page can nest elements deeper than the
+    // stack allows.
+    std::vector<Element*> stack;
+    if (root->style->display != Display::None)
+        stack.push_back(root);
+    while (!stack.empty()) {
+        Element* parent = stack.back();
+        stack.pop_back();
+        forEachFlatChild(*parent, [&](Node& n) {
+            Element* e = toElement(&n);
+            if (!e)
+                return;
+            resolve(*e, parent->style);
+            if (e->style->display != Display::None)
+                stack.push_back(e);
+        });
     }
 }
 

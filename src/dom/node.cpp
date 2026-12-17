@@ -129,6 +129,34 @@ Node* Node::traverseNextSkippingChildren(const Node* stayWithin) const noexcept
     return nullptr;
 }
 
+Node* Node::traverseNextShadowIncluding(const Node* stayWithin) const noexcept
+{
+    if (const Element* e = toElement(this))
+        if (DocumentFragment* shadow = e->shadowRoot())
+            return shadow;
+    if (first_)
+        return first_;
+    for (const Node* n = this; n && n != stayWithin;) {
+        if (n->next_)
+            return n->next_;
+        if (n->isShadowRoot()) {
+            // After the shadow tree: the host's children.
+            const Element* host = static_cast<const DocumentFragment*>(n)->host();
+            if (host->first_)
+                return host->first_;
+            n = host;
+            continue;
+        }
+        n = n->parent_;
+    }
+    return nullptr;
+}
+
+bool Node::isShadowRoot() const noexcept
+{
+    return isFragment() && static_cast<const DocumentFragment*>(this)->host() != nullptr;
+}
+
 bool Node::contains(const Node* other) const noexcept
 {
     for (; other; other = other->parent_)
@@ -141,6 +169,8 @@ EventTarget* Node::eventParent(const Event& event)
 {
     if (parent_)
         return parent_;
+    if (isShadowRoot())
+        return event.composed ? static_cast<DocumentFragment*>(this)->host() : nullptr;
     if (isDocument())
         return static_cast<Document*>(this)->window;  // load events stop at the document
     return nullptr;
@@ -164,7 +194,7 @@ bool Node::canHaveChild(const Node* child) const noexcept
 
 void Node::setConnected(Node* subtree, bool connected)
 {
-    for (Node* n = subtree; n; n = n->traverseNext(subtree))
+    for (Node* n = subtree; n; n = n->traverseNextShadowIncluding(subtree))
         n->connected_ = connected;
 }
 
@@ -349,8 +379,27 @@ Element::~Element()
 {
     if (inlineStyle_)
         css::destroyDeclarationBlock(inlineStyle_);
-    if (rare_)
+    if (rare_) {
+        if (rare_->shadowRoot)
+            rare_->shadowRoot->host_ = nullptr;
         domDelete(rare_);
+    }
+}
+
+DocumentFragment* Element::shadowRoot() const noexcept { return rare_ ? rare_->shadowRoot.get() : nullptr; }
+
+DocumentFragment* Element::attachShadow(bool open)
+{
+    if (shadowRoot())
+        return nullptr;
+    auto* shadow = new DocumentFragment(&document());
+    shadow->host_ = this;
+    shadow->open_ = open;
+    rare().shadowRoot = shadow;
+    if (isConnected())
+        setConnected(shadow, true);
+    document().stateChanged(*this);  // the light children are no longer shown
+    return shadow;
 }
 
 std::string Element::tagName() const

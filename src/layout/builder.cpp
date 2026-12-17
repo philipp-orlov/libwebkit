@@ -9,6 +9,7 @@
 
 #include "base/string.hpp"
 #include "dom/document.hpp"
+#include "dom/flat_tree.hpp"
 #include "dom/rare.hpp"
 #include "layout/layout.hpp"
 #include "page/image_resource.hpp"
@@ -510,11 +511,8 @@ private:
             (parent->control == Control::Button && !e.hasTag(names::button)))
             return;
         pseudo(e, e.beforeStyle, parent);
-        Node* start = e.firstChild();
-        if (e.hasTag(names::template_))
-            start = nullptr;
-        for (Node* n = start; n; n = n->nextSibling())
-            child(*n, parent);
+        if (!e.hasTag(names::template_))
+            forEachFlatChild(e, [&](Node& n) { child(n, parent); });
         pseudo(e, e.afterStyle, parent);
     }
 

@@ -82,6 +82,8 @@ enum class Pseudo : std::uint8_t
     Valid,
     Invalid,
     Open,
+    Host,         ///< :host and :host(S): the shadow host, from the rules of its shadow tree
+    HostContext,  ///< :host-context(S)
     Never,  ///< a pseudo-class this engine does not know: the selector matches nothing
     // Pseudo-elements.
     Before,
@@ -92,6 +94,7 @@ enum class Pseudo : std::uint8_t
     FirstLine,
     FirstLetter,
     Backdrop,
+    Slotted,  ///< ::slotted(S): the selector matches the slot, `Selector::slotted` the element in it
 };
 
 enum class Combinator : std::uint8_t
@@ -115,7 +118,7 @@ struct SimpleSelector
     std::string value;  ///< attribute value, or the argument of :lang()
     int a = 0;          ///< an+b of the :nth-* pseudo-classes
     int b = 0;
-    std::shared_ptr<SelectorList> list;  ///< :not, :is, :where, :has, and :nth-child(... of S)
+    std::shared_ptr<SelectorList> list;  ///< :not, :is, :where, :has, :host, and :nth-child(... of S)
 };
 
 struct Compound
@@ -129,6 +132,7 @@ struct Selector
     std::vector<Compound> compounds;  ///< left to right
     std::uint32_t specificity = 0;    ///< ids << 20 | classes << 10 | types
     Pseudo pseudoElement = Pseudo::None;
+    std::shared_ptr<SelectorList> slotted;  ///< the argument of ::slotted()
 };
 
 /// Parse a selector list from tokens (whitespace included). False when any selector is invalid (the whole rule is
@@ -136,10 +140,12 @@ struct Selector
 bool parseSelectorList(const Token* tokens, std::size_t count, AtomTable& atoms, SelectorList& out);
 bool parseSelectorList(std::string_view text, AtomTable& atoms, SelectorList& out);
 
-/// What matching needs beyond the element: the :scope element and the :target id.
+/// What matching needs beyond the element: the :scope element, the :target id, and for the rules of a shadow tree,
+/// its host (which only :host matches; the walk up the tree goes from the top of the shadow tree to it).
 struct MatchContext
 {
     const Element* scope = nullptr;
+    const Element* host = nullptr;
     Atom target;
     bool visitedLinks = false;
 };

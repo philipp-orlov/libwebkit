@@ -93,10 +93,12 @@ Value Bindings::Impl::wrap(Node* node)
     case NodeType::Comment: w.setPrototype(commentProto); break;
     case NodeType::Document: w.setPrototype(documentProto); break;
     case NodeType::DocumentType: w.setPrototype(docTypeProto); break;
-    case NodeType::DocumentFragment: w.setPrototype(fragmentProto); break;
+    case NodeType::DocumentFragment: w.setPrototype(node->isShadowRoot() ? shadowRootProto : fragmentProto); break;
     }
     node->wrapper = w.identity();
     holdInTree(node);
+    if (node->isShadowRoot())
+        ctx.holdAt(wrap(static_cast<DocumentFragment*>(node)->host()), w);  // (the host keeps it, with its expandos)
     return w;
 }
 
@@ -626,7 +628,7 @@ void Bindings::Impl::connected(Node& subtree, bool isConnected)
     if (definitions.empty())
         return;
     std::vector<Element*> list;
-    for (Node* n = &subtree; n; n = n->traverseNext(&subtree))
+    for (Node* n = &subtree; n; n = n->traverseNextShadowIncluding(&subtree))
         if (Element* e = toElement(n); e && definitionFor(*e))
             list.push_back(e);
     for (Element* e : list) {
@@ -1459,7 +1461,7 @@ void Bindings::Impl::installEvents()
         Value list = ctx.array();
         if (!e.dispatching)
             return list;
-        for (EventTarget* t = e.target.get(); t; t = t->eventParent(e))
+        for (EventTarget* t = e.pathTarget.get(); t; t = t->eventParent(e))
             list.push(wrap(t));
         return list;
     });

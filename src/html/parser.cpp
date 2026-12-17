@@ -180,6 +180,20 @@ Element* HtmlParser::createElement(const HtmlToken& t, Namespace ns)
     return e;
 }
 
+void HtmlParser::attachDeclarativeShadow(Element& tmpl)
+{
+    // <template shadowrootmode=open|closed>: its contents become the shadow tree of its parent.
+    const std::string_view mode = tmpl.attribute(atom("shadowrootmode"));
+    Element* host = toElement(tmpl.parent());
+    if ((mode != "open" && mode != "closed") || !host || host->shadowRoot() || !tmpl.rareIfExists())
+        return;
+    DocumentFragment* shadow = host->attachShadow(mode == "open");
+    Ref<DocumentFragment> content = tmpl.rare().templateContent;
+    while (Node* c = content->firstChild())
+        shadow->appendChild(c);
+    tmpl.remove();
+}
+
 void HtmlParser::insertAtAppropriatePlace(Node* node, Node* overrideTarget)
 {
     Node* target = overrideTarget ? overrideTarget : current();
@@ -927,11 +941,17 @@ void HtmlParser::inHead(HtmlToken& t)
             if (!hasOpen(template_))
                 return;
             generateAllImpliedEndTags();
+            Ref<Element> closed;
+            for (std::size_t k = open_.size(); k-- > 0 && !closed;)
+                if (is(open_[k].get(), template_))
+                    closed = open_[k].get();
             popUntil(template_);
             clearFormattingToMarker();
             if (!templateModes_.empty())
                 templateModes_.pop_back();
             resetInsertionMode();
+            if (closed && !fragmentRoot_)
+                attachDeclarativeShadow(*closed);
             return;
         }
         if (n != "body" && n != "html" && n != "br")

@@ -34,6 +34,9 @@ struct ElementRare
     // <template>: the contents, not in the tree.
     Ref<DocumentFragment> templateContent;
 
+    // A shadow host: its shadow root.
+    Ref<DocumentFragment> shadowRoot;
+
     // <style> and <link rel=stylesheet>: the sheet. <img>: the picture. Owned by the page's loaders as well.
     std::shared_ptr<css::StyleSheet> sheet;
     std::shared_ptr<ImageResource> image;

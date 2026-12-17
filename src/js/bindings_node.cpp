@@ -11,6 +11,7 @@
 #include "css/parser.hpp"
 #include "css/properties.hpp"
 #include "css/tokenizer.hpp"
+#include "dom/flat_tree.hpp"
 #include "dom/rare.hpp"
 #include "net/cookies.hpp"
 #include "dom/selector_query.hpp"
@@ -284,7 +285,13 @@ void Bindings::Impl::installNodes()
             Node* other = nodeOf(c.arg(0));
             return Value(other && nodeThis(c).contains(other));
         }, 1);
-        method(p, "getRootNode", [this, nodeThis](CallInfo& c) { return wrap(nodeThis(c).root()); });
+        method(p, "getRootNode", [this, nodeThis](CallInfo& c) {
+            Node* root = nodeThis(c).root();
+            if (c.arg(0).isObject() && c.arg(0).get("composed").toBool())
+                while (root->isShadowRoot())
+                    root = static_cast<DocumentFragment*>(root)->host()->root();
+            return wrap(root);
+        });
         method(p, "isSameNode", [this, nodeThis](CallInfo& c) { return Value(nodeOf(c.arg(0)) == &nodeThis(c)); }, 1);
         method(p, "isEqualNode", [this, nodeThis](CallInfo& c) {
             Node* other = nodeOf(c.arg(0));
@@ -577,9 +584,30 @@ void Bindings::Impl::installNodes()
                 return wrap(e);
         return Value::null();
     }, 1);
+    makeClass("ShadowRoot", shadowRootProto, fragmentProto);
     {
-        Value shadow;
-        makeClass("ShadowRoot", shadow, fragmentProto);
+        Value& p = shadowRootProto;
+        auto shadowThis = [this](CallInfo& c) -> DocumentFragment& {
+            Node* n = nodeOf(c.thisValue());
+            if (!n || !n->isShadowRoot())
+                throwType("Illegal invocation");
+            return *static_cast<DocumentFragment*>(n);
+        };
+        accessor(p, "host", [this, shadowThis](CallInfo& c) { return wrap(shadowThis(c).host()); });
+        accessor(p, "mode", [this, shadowThis](CallInfo& c) { return str(shadowThis(c).isOpen() ? "open" : "closed"); });
+        accessor(p, "delegatesFocus", [](CallInfo&) { return Value(false); });
+        accessor(p, "activeElement", [](CallInfo&) { return Value::null(); });
+        accessor(p, "innerHTML", [this, shadowThis](CallInfo& c) { return str(innerHtml(shadowThis(c))); },
+                 [this, shadowThis](CallInfo& c) {
+                     DocumentFragment& shadow = shadowThis(c);
+                     Element& host = *shadow.host();
+                     shadow.removeAllChildren();
+                     Ref<DocumentFragment> fragment(new DocumentFragment(&host.document()));
+                     HtmlParser::parseFragment(c.arg(0).isNull() ? std::string() : c.arg(0).toString(), host, *fragment);
+                     while (Node* n = fragment->firstChild())
+                         shadow.appendChild(n);
+                     return Value::undefined();
+                 });
     }
 
     // ---------------------------------------------------------------------------------------- Element ---
@@ -719,8 +747,12 @@ void Bindings::Impl::installNodes()
                  [this, elementThis](CallInfo& c) {
                      Element& e = elementThis(c);
                      Node* target = &e;
-                     if (e.hasTag(names::template_) && e.rare().templateContent)
-                         target = e.rare().templateContent.get();
+                     if (e.hasTag(names::template_)) {
+                         Ref<DocumentFragment>& content = e.rare().templateContent;
+                         if (!content)
+                             content = Ref<DocumentFragment>(new DocumentFragment(&e.document()));
+                         target = content.get();
+                     }
                      target->removeAllChildren();
                      Ref<DocumentFragment> fragment(new DocumentFragment(&e.document()));
                      HtmlParser::parseFragment(c.arg(0).isNull() ? std::string() : c.arg(0).toString(), e, *fragment);
@@ -985,17 +1017,17 @@ void Bindings::Impl::installNodes()
             return Value(b ? double(std::max(inner(b, 1), b->scrollHeight)) : 0.0);
         });
         method(p, "attachShadow", [this, elementThis](CallInfo& c) -> Value {
-            // No shadow trees: the root is a fragment that is not shown.
-            Element& e = elementThis(c);
-            Node* f = new DocumentFragment(&e.document());
-            Value w = wrap(f);
-            w.setPrototype(global.get("ShadowRoot").get("prototype"));
-            w.defineProperty("host", c.thisValue(), script::PropertyFlags::Enumerable);
-            Value host = c.thisValue();
-            host.defineProperty("shadowRoot", w, script::PropertyFlags::Configurable);
-            return w;
+            const Value init = c.arg(0);
+            DocumentFragment* shadow = elementThis(c).attachShadow(!init.isObject() || init.get("mode").toString() != "closed");
+            if (!shadow)
+                throwDom("NotSupportedError", "The element has a shadow root already.");
+            return wrap(shadow);
         }, 1);
-        accessor(p, "assignedSlot", [](CallInfo&) { return Value::null(); });
+        accessor(p, "shadowRoot", [this, elementThis](CallInfo& c) {
+            DocumentFragment* shadow = elementThis(c).shadowRoot();
+            return shadow && shadow->isOpen() ? wrap(shadow) : Value::null();
+        });
+        accessor(p, "assignedSlot", [this, nodeThis](CallInfo& c) { return wrap(assignedSlot(nodeThis(c))); });
         method(p, "animate", [this](CallInfo&) {
             Value a = ctx.object();
             a.set("finished", ctx.resolvedPromise(Value::undefined()));
@@ -1660,6 +1692,30 @@ void Bindings::Impl::installNodes()
                 elementProtos[atoms.intern(tags.substr(0, space)).data()] = pr;
                 tags = space == std::string_view::npos ? std::string_view() : tags.substr(space + 1);
             }
+        }
+
+        // slot: the host's children it shows, or with {flatten: true} and none, its own.
+        {
+            Value& slot = elementProtos[atoms.intern("__iface_HTMLSlotElement").data()];
+            reflectString(slot, "name", "name");
+            auto assigned = [this, elementThis](CallInfo& c, bool elementsOnly) {
+                Element& e = elementThis(c);
+                Value list = ctx.array();
+                auto take = [&](Node* n) {
+                    if (n->isElement() || (!elementsOnly && n->isText()))
+                        list.push(wrap(n));
+                };
+                if (Element* host = slotHost(e))
+                    for (Node* n = host->firstChild(); n; n = n->nextSibling())
+                        if ((n->isElement() || n->isText()) && slotNameOf(*n) == e.attribute(names::name))
+                            take(n);
+                if (list.length() == 0 && c.arg(0).isObject() && c.arg(0).get("flatten").toBool())
+                    for (Node* n = e.firstChild(); n; n = n->nextSibling())
+                        take(n);
+                return list;
+            };
+            method(slot, "assignedNodes", [assigned](CallInfo& c) { return assigned(c, false); }, 0);
+            method(slot, "assignedElements", [assigned](CallInfo& c) { return assigned(c, true); }, 0);
         }
 
         // a, area

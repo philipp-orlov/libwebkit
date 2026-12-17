@@ -71,8 +71,9 @@ struct Event
     bool inPassiveListener = false;
     EventPhase phase = PhaseNone;
     double timeStamp = 0;
-    Ref<EventTarget> target;
+    Ref<EventTarget> target;  ///< during dispatch, as the listeners of the step see it (a host for its shadow tree)
     Ref<EventTarget> currentTarget;
+    Ref<EventTarget> pathTarget;  ///< during dispatch: where the path starts
     Ref<EventTarget> relatedTarget;
 
     // UIEvent, MouseEvent, WheelEvent.

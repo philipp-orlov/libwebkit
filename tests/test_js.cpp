@@ -279,6 +279,46 @@ int main()
                  "100px 100");
     }
     {
+        // Shadow trees: the API, layout inside them, custom elements in them, and events out of them.
+        Host h("<style>body{margin:0} div{height:5px}</style><div id=h><b id=l slot=s>light</b>text</div>");
+        CHECK_EQ(h.run("const host = document.getElementById('h'); const sr = host.attachShadow({ mode: 'open' });"
+                       " sr.innerHTML = '<style>:host{display:block;width:200px} #in{width:30px;height:20px}</style>"
+                       "<div id=in></div><slot name=s></slot><slot></slot>';"
+                       " const inner = sr.getElementById('in'); const r = inner.getBoundingClientRect();"
+                       " console.log(host.shadowRoot === sr, sr.host === host, sr.mode, sr instanceof ShadowRoot, r.width, r.height,"
+                       " host.getBoundingClientRect().width, document.querySelector('#in'), inner.getRootNode() === sr,"
+                       " inner.getRootNode({ composed: true }) === document, inner.isConnected)"),
+                 "true true open true 30 20 200 null true true true");
+        CHECK_EQ(h.run("const host = document.getElementById('h'); const slots = host.shadowRoot.querySelectorAll('slot');"
+                       " console.log(slots[0].assignedNodes().length, slots[0].assignedElements()[0].id,"
+                       " slots[1].assignedNodes().length, document.getElementById('l').assignedSlot === slots[0])"),
+                 "1 l 1 true");
+        CHECK_EQ(h.run("try { document.getElementById('h').attachShadow({ mode: 'open' }) } catch (e) { console.log(e.name) }"
+                       " const c = document.createElement('p'); c.attachShadow({ mode: 'closed' }); console.log(c.shadowRoot)"),
+                 "NotSupportedError|null");
+        // Events: a listener outside sees the host; a composed event leaves the tree, another does not.
+        CHECK_EQ(h.run("const host = document.getElementById('h'); const inner = host.shadowRoot.getElementById('in'); const seen = [];"
+                       " inner.addEventListener('x', (e) => seen.push('in:' + e.target.id));"
+                       " document.addEventListener('x', (e) => seen.push('doc:' + e.target.id + ':' + e.composedPath()[0].id));"
+                       " inner.dispatchEvent(new Event('x', { bubbles: true, composed: true }));"
+                       " inner.dispatchEvent(new Event('x', { bubbles: true }));"
+                       " console.log(seen.join())"),
+                 "in:in,doc:h:in,in:in");
+        // The innerHTML of a <template> from createElement goes into its content.
+        CHECK_EQ(h.run("const t = document.createElement('template'); t.innerHTML = '<b>x</b>';"
+                       " console.log(t.content.childNodes.length, t.childNodes.length, t.innerHTML)"),
+                 "1 0 <b>x</b>");
+        // A custom element that renders into its shadow tree, with another custom element in it.
+        CHECK_EQ(h.run("const log = []; customElements.define('x-in', class extends HTMLElement { connectedCallback() { log.push('in') } });"
+                       " customElements.define('x-out', class extends HTMLElement { constructor() { super();"
+                       " this.attachShadow({ mode: 'open' }).innerHTML = '<x-in></x-in><p>s</p>' }"
+                       " connectedCallback() { log.push('out') } });"
+                       " document.body.append(document.createElement('x-out'));"
+                       " const p = document.querySelector('x-out').shadowRoot.querySelector('p');"
+                       " console.log(log.join(), p.getBoundingClientRect().height > 0)"),
+                 "out,in true");
+    }
+    {
         // Custom elements.
         Host h("<x-hello name=w></x-hello>");
         CHECK_EQ(h.run("customElements.define('x-hello', class extends HTMLElement {"

@@ -43,10 +43,17 @@ struct Page
         result = layoutDocument(*doc, layoutArena, platform::headlessPlatform(), width, height);
     }
 
-    std::string rect(const char* selector)
+    std::string rect(const char* selector, const char* inShadowOf = nullptr)
     {
         Element* e = nullptr;
-        querySelector(*doc, selector, e);
+        Node* root = doc.get();
+        if (inShadowOf) {
+            Element* host = nullptr;
+            querySelector(*doc, inShadowOf, host);
+            root = host ? host->shadowRoot() : nullptr;
+        }
+        if (root)
+            querySelector(*root, selector, e);
         Rect r;
         if (!e || !elementRect(*e, r))
             return "(none)";
@@ -187,6 +194,23 @@ int main()
         CHECK_EQ(p.rect("#d"), "0,30 50x10");
         CHECK_EQ(p.rect("#e"), "100,40 200x10");
         CHECK_EQ(p.rect("#f"), "50,50 350x10");
+    }
+    {
+        // A shadow tree (declarative): its rules stay in it, :host and ::slotted() reach out, outer rules win over
+        // :host, slots show the host's children by name, a slot with none shows its own, other children are not shown.
+        Page p("<style>body{margin:0} p{margin:0;height:10px} .x{width:50px} #h{height:45px}</style>"
+               "<div id=h class=big><template shadowrootmode=open><style>:host{display:block;width:300px;height:99px}"
+               " p{margin:0;height:10px;width:100px} ::slotted(.s){width:70px} :host(.big) .wide{width:200px}"
+               " :host > slot > p.x{height:5px}</style>"
+               "<p id=in class=wide></p><slot name=a></slot><slot></slot><slot name=none><p id=fb class=x></p></slot>"
+               "</template><p id=d1>d</p><p slot=a class=s id=sa>a</p><p slot=zz id=un>u</p></div>");
+        CHECK_EQ(p.rect("#h"), "0,0 300x45");
+        CHECK_EQ(p.rect("#in", "#h"), "0,0 200x10");
+        CHECK_EQ(p.rect("#sa"), "0,10 70x10");
+        CHECK_EQ(p.rect("#d1"), "0,20 300x10");
+        CHECK_EQ(p.rect("#fb", "#h"), "0,30 100x5");
+        CHECK_EQ(p.rect("#un"), "(none)");
+        CHECK_EQ(p.rect("template"), "(none)");
     }
     {
         // An absolute box in a flex item, which flex lays out more than once.

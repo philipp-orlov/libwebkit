@@ -104,6 +104,7 @@ public:
     bool isCharacterData() const noexcept { return type_ == NodeType::Text || type_ == NodeType::Comment; }
     bool isDocument() const noexcept { return type_ == NodeType::Document; }
     bool isFragment() const noexcept { return type_ == NodeType::DocumentFragment; }
+    bool isShadowRoot() const noexcept;
     bool isContainer() const noexcept
     {
         return type_ == NodeType::Element || type_ == NodeType::Document || type_ == NodeType::DocumentFragment;
@@ -131,6 +132,8 @@ public:
     /// Next node in tree order, staying inside `stayWithin` when given.
     Node* traverseNext(const Node* stayWithin = nullptr) const noexcept;
     Node* traverseNextSkippingChildren(const Node* stayWithin = nullptr) const noexcept;
+    /// Next node in shadow-including tree order: an element's shadow root comes before its children.
+    Node* traverseNextShadowIncluding(const Node* stayWithin = nullptr) const noexcept;
     bool contains(const Node* other) const noexcept;  ///< inclusive
 
     /// Tree changes. They return false (and change nothing) for an insertion that would make a cycle or put a node
@@ -160,12 +163,12 @@ protected:
     ~Node() override;
     virtual Node* cloneSelf(Document& into) const = 0;
     static void destroyTree(Node* root);
+    void setConnected(Node* subtree, bool connected);
     friend class Document;
 
 private:
     void link(Node* child, Node* before);
     void unlink(Node* child);
-    void setConnected(Node* subtree, bool connected);
 
     Document* doc_;
     Node* parent_ = nullptr;
@@ -228,8 +231,18 @@ class DocumentFragment final : public Node
 public:
     explicit DocumentFragment(Document* doc) : Node(doc, NodeType::DocumentFragment) {}
 
+    /// A shadow root: the element that shows its tree (null for other fragments, and after the host is gone).
+    Element* host() const noexcept { return host_; }
+    /// A shadow root of mode "open": element.shadowRoot gives it.
+    bool isOpen() const noexcept { return open_; }
+
 protected:
     Node* cloneSelf(Document& into) const override;
+
+private:
+    friend class Element;
+    Element* host_ = nullptr;
+    bool open_ = true;
 };
 
 struct Attribute
@@ -285,6 +298,10 @@ public:
 
     ElementRare& rare();
     ElementRare* rareIfExists() const noexcept { return rare_; }
+
+    /// The shadow root, or null. attachShadow gives null when the element has one already.
+    DocumentFragment* shadowRoot() const noexcept;
+    DocumentFragment* attachShadow(bool open);
 
     // Filled by the style and layout passes; valid until the next one.
     const ComputedStyle* style = nullptr;
