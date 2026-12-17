@@ -260,6 +260,13 @@ int main()
         CHECK_EQ(view.title(), std::string("Inline"));
         CHECK_EQ(d.alerts, std::string("hi;"));
         CHECK_EQ(eval(view, "location.href"), "\"" + base + "/inline\"");
+        // An image out of the tree loads as well (new Image() preloads it); load comes after the source is set.
+        eval(view, "window.seen = []; const svg = \"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='7' height='3'/>\";"
+                   " const a = new Image(); a.onload = () => { seen.push('a ' + a.naturalWidth);"
+                   " const b = document.createElement('img'); b.src = svg; seen.push('b set');"
+                   " b.addEventListener('load', () => seen.push('b ' + b.naturalHeight)); }; a.src = svg; 0");
+        runUntil([&] { return eval(view, "seen.length") == "3"; }, 2000);
+        CHECK_EQ(eval(view, "seen.join()"), std::string("\"a 7,b set,b 3\""));
         // element.click(): a checkbox changes before the listeners run (and back when one cancels), a summary opens
         // its details, a label clicks its control.
         CHECK_EQ(eval(view,

@@ -1185,10 +1185,12 @@ void Page::attributeChanged(Element& element, Atom name, const std::string* oldV
         bindings_->attributeChanged(element, name, oldValue);
     if (gen != generation_)
         return;
-    if (element.isConnected() && element.isHtml()) {
-        if (element.hasTag(names::img) && (name == names::src || name == names::srcset)) {
-            loadImage(element);
-        } else if (element.hasTag(names::link) && (name == names::href || name == names::rel || name == names::media)) {
+    if (element.isHtml() && element.hasTag(names::img) && (name == names::src || name == names::srcset) &&
+        &element.document() == doc_.get()) {
+        // An image loads out of the tree as well (new Image() preloads it).
+        loadImage(element);
+    } else if (element.isConnected() && element.isHtml()) {
+        if (element.hasTag(names::link) && (name == names::href || name == names::rel || name == names::media)) {
             element.rare().sheet.reset();
             loadStyleSheet(element);
             ++epoch_;
