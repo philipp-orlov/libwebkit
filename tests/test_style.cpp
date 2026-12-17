@@ -250,6 +250,16 @@ int main()
         CHECK_EQ(wide.value("span", "color"), "rgb(0, 255, 0)");
     }
     {
+        // lab(), lch() (CIE, D50) and color() go through XYZ; the lab values are from CSS Color 4 (#7D2329).
+        Page p("<i id=a></i><i id=b></i><i id=c></i><i id=d></i><i id=e></i><i id=f></i>",
+               "#a { color: lab(29.2345% 39.3825 20.0664) } #b { color: lch(29.2345% 44.2 27) }"
+               " #c { color: color(srgb 0.5 0 1 / 50%) } #d { color: color(display-p3 1 0 0) }"
+               " #e { color: color(xyz-d65 0.4124 0.2126 0.0193) } #f { color: oklch(62.8% 0.2577 29.23) }");
+        CHECK_EQ(p.value("#a", "color") + " " + p.value("#b", "color"), "rgb(125, 35, 41) rgb(125, 35, 41)");
+        CHECK_EQ(p.value("#c", "color") + " " + p.value("#d", "color"), "rgba(128, 0, 255, 0.502) rgb(255, 0, 0)");
+        CHECK_EQ(p.value("#e", "color") + " " + p.value("#f", "color"), "rgb(255, 0, 0) rgb(255, 0, 0)");
+    }
+    {
         // Animations do not run: one that keeps its end state (forwards or both, finite) shows its end keyframe,
         // above the normal declarations and below the important ones.
         Page p("<p id=a>x</p><p id=b>x</p><p id=c>x</p><p id=d>x</p><p id=e>x</p>",

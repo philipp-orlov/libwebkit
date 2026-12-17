@@ -295,9 +295,20 @@ bool parseColor(const Token* t, std::size_t n, Color& out, bool* currentColor, b
         out = Color::rgb(mix(c[0].r, c[1].r), mix(c[0].g, c[1].g), mix(c[0].b, c[1].b), mix(c[0].a, c[1].a));
         return true;
     }
+    // color(<space> c1 c2 c3 [/ alpha]): the space comes first.
+    std::string space;
+    std::size_t argBegin = 1;
+    if (fn == "color") {
+        while (argBegin < argEnd && t[argBegin].type == TokenType::Whitespace)
+            ++argBegin;
+        if (argBegin >= argEnd || t[argBegin].type != TokenType::Ident)
+            return false;
+        space = asciiLower(t[argBegin].text);
+        ++argBegin;
+    }
     std::vector<Arg> args;
     int slashAt;
-    if (!readArgs(t + 1, argEnd - 1, args, slashAt))
+    if (!readArgs(t + argBegin, argEnd - argBegin, args, slashAt))
         return false;
     double alpha = 1;
     if (args.size() == 4) {
@@ -335,41 +346,85 @@ bool parseColor(const Token* t, std::size_t n, Color& out, bool* currentColor, b
                          clampByte(hueToRgb(m1, m2, h - 1.0 / 3) * 255), clampByte(alpha * 255));
         return true;
     }
-    if (fn == "oklch" || fn == "oklab" || fn == "lch" || fn == "lab") {
-        // Converted through OKLab (lab/lch are read as if they were OKLab with their ranges scaled).
-        double L = args[0].percent ? v(0) / 100 : v(0), A, B;
-        if (fn == "lab" || fn == "lch")
-            L /= 100;
-        if (fn == "oklch" || fn == "lch") {
-            double c = args[1].percent ? v(1) / 100 * 0.4 : v(1);
-            if (fn == "lch")
-                c /= 300;
-            double h = v(2) * 3.14159265358979 / 180;
-            A = c * std::cos(h);
-            B = c * std::sin(h);
+    // The rest go through linear sRGB (CSS Color 4, section 18: the conversions; out of gamut is clipped).
+    auto gamma = [](double x) {
+        x = std::clamp(x, 0.0, 1.0);
+        return x <= 0.0031308 ? 12.92 * x : 1.055 * std::pow(x, 1 / 2.4) - 0.055;
+    };
+    auto linear = [](double x) {
+        const double a = std::abs(x);
+        return std::copysign(a <= 0.04045 ? a / 12.92 : std::pow((a + 0.055) / 1.055, 2.4), x);
+    };
+    auto fromLinear = [&](double r, double g, double b) {
+        out = Color::rgb(clampByte(gamma(r) * 255), clampByte(gamma(g) * 255), clampByte(gamma(b) * 255),
+                         clampByte(alpha * 255));
+        return true;
+    };
+    auto fromXyz65 = [&](double x, double y, double z) {
+        return fromLinear(3.2409699419045226 * x - 1.537383177570094 * y - 0.4986107602930034 * z,
+                          -0.9692436362808796 * x + 1.8759675015077202 * y + 0.04155505740717559 * z,
+                          0.05563007969699366 * x - 0.20397695888897652 * y + 1.0569715142428786 * z);
+    };
+    auto fromXyz50 = [&](double x, double y, double z) {
+        // Bradford adaptation from D50 to D65.
+        return fromXyz65(0.955473421488075 * x - 0.02309845494876471 * y + 0.06325924320057072 * z,
+                         -0.0283697093338637 * x + 1.0099953980813041 * y + 0.021041441191917323 * z,
+                         0.012314014864481998 * x - 0.020507649298898964 * y + 1.330365926242124 * z);
+    };
+    const double toRad = 3.14159265358979 / 180;
+    if (fn == "oklch" || fn == "oklab") {
+        const double L = args[0].percent ? v(0) / 100 : v(0);
+        double A, B;
+        if (fn == "oklch") {
+            const double c = args[1].percent ? v(1) / 100 * 0.4 : v(1);
+            A = c * std::cos(v(2) * toRad);
+            B = c * std::sin(v(2) * toRad);
         } else {
             A = args[1].percent ? v(1) / 100 * 0.4 : v(1);
             B = args[2].percent ? v(2) / 100 * 0.4 : v(2);
-            if (fn == "lab") {
-                A /= 300;
-                B /= 300;
-            }
         }
         double l_ = L + 0.3963377774 * A + 0.2158037573 * B, m_ = L - 0.1055613458 * A - 0.0638541728 * B,
                s_ = L - 0.0894841775 * A - 1.2914855480 * B;
         double l3 = l_ * l_ * l_, m3 = m_ * m_ * m_, s3 = s_ * s_ * s_;
-        double r = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
-        double g = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
-        double b = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
-        auto gamma = [](double x) {
-            x = std::clamp(x, 0.0, 1.0);
-            return x <= 0.0031308 ? 12.92 * x : 1.055 * std::pow(x, 1 / 2.4) - 0.055;
-        };
-        out = Color::rgb(clampByte(gamma(r) * 255), clampByte(gamma(g) * 255), clampByte(gamma(b) * 255),
-                         clampByte(alpha * 255));
-        return true;
+        return fromLinear(4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+                          -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+                          -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3);
+    }
+    if (fn == "lab" || fn == "lch") {
+        // CIE Lab in D50: L 0..100 (100%), a and b 125 at 100%, chroma 150 at 100%.
+        const double L = v(0);
+        double A, B;
+        if (fn == "lch") {
+            const double c = args[1].percent ? v(1) * 1.5 : v(1);
+            A = c * std::cos(v(2) * toRad);
+            B = c * std::sin(v(2) * toRad);
+        } else {
+            A = args[1].percent ? v(1) * 1.25 : v(1);
+            B = args[2].percent ? v(2) * 1.25 : v(2);
+        }
+        const double kappa = 24389.0 / 27, eps = 216.0 / 24389;
+        const double fy = (L + 16) / 116, fx = fy + A / 500, fz = fy - B / 200;
+        const double xr = fx * fx * fx > eps ? fx * fx * fx : (116 * fx - 16) / kappa;
+        const double yr = L > kappa * eps ? fy * fy * fy : L / kappa;
+        const double zr = fz * fz * fz > eps ? fz * fz * fz : (116 * fz - 16) / kappa;
+        return fromXyz50(xr * 0.3457 / 0.3585, yr, zr * (1 - 0.3457 - 0.3585) / 0.3585);
     }
     if (fn == "color") {
+        auto c = [&](int i) { return args[i].percent ? v(i) / 100 : v(i); };
+        if (space == "srgb")
+            return fromLinear(linear(c(0)), linear(c(1)), linear(c(2)));
+        if (space == "srgb-linear")
+            return fromLinear(c(0), c(1), c(2));
+        if (space == "display-p3") {
+            const double r = linear(c(0)), g = linear(c(1)), b = linear(c(2));
+            return fromXyz65(0.4865709486482162 * r + 0.26566769316909306 * g + 0.1982172852343625 * b,
+                             0.2289745640697488 * r + 0.6917385218365064 * g + 0.079286914093745 * b,
+                             0.04511338185890264 * g + 1.043944368900976 * b);
+        }
+        if (space == "xyz" || space == "xyz-d65")
+            return fromXyz65(c(0), c(1), c(2));
+        if (space == "xyz-d50")
+            return fromXyz50(c(0), c(1), c(2));
         return false;
     }
     return false;
