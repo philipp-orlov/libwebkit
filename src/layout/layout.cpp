@@ -427,6 +427,9 @@ void intrinsicWidths(LayoutContext& ctx, LayoutBox* b)
         }
         break;
     }
+    // A query container has inline-size containment: its content gives it no intrinsic width.
+    if (!b->anonymous && s.containerType != ContainerType::Normal)
+        mn = mx = 0;
     mn += extras;
     mx += extras;
     if (!b->anonymous && b->kind != BoxKind::TableCell) {

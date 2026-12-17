@@ -208,6 +208,15 @@ int main()
         }
     }
     {
+        // A query container has no intrinsic width from its content: in a shrink-to-fit box or an auto grid track
+        // it takes the space there is.
+        Page p("<style>body{margin:0} .q{container-type:inline-size;padding:0 5px} b{display:block;width:900px;height:10px}</style>"
+               "<div style='display:grid;width:300px'><div class=q id=a><b></b></div></div>"
+               "<div style='float:left' id=f><div class=q><b></b></div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 300x10");
+        CHECK_EQ(p.rect("#f"), "0,10 10x10");
+    }
+    {
         // The width and height attributes of an <svg> are CSS lengths; a number is in px.
         Page p("<style>body{margin:0;font-size:20px} svg{display:block}</style>"
                "<svg id=a viewBox='0 0 512 512' width=1.5em height=1em></svg><svg id=b width=2rem height=10></svg>"
