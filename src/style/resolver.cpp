@@ -476,8 +476,8 @@ const Gradient* gradient(Ctx& c, const Token* t, std::size_t n)
             if (g.angle < 0)
                 g.angle += 360;
             first = 1;
-        } else if (!css::parseColor(a, an, probe)) {
-            first = 1;  // the shape and position of a radial gradient
+        } else if (Part p[1]; splitValues(a, an, p, 1) == 0 || !css::parseColor(p[0].t, p[0].n, probe)) {
+            first = 1;  // the shape and position of a radial gradient (a stop starts with its color)
         }
     }
     for (std::size_t k = first; k < args.size() && g.count < 10; ++k) {

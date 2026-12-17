@@ -206,13 +206,18 @@ int main()
     }
     {
         // A computed gradient gives its angle, colors and percent stops.
-        Page p("<i id=a></i><i id=b></i><i id=c></i>",
+        Page p("<i id=a></i><i id=b></i><i id=c></i><i id=d></i><i id=e></i>",
                "#a { background-image: linear-gradient(to right, red, blue 40%) } "
                "#b { background-image: radial-gradient(circle at center, #fff, #000) } "
-               "#c { background: repeating-linear-gradient(45deg, red 0%, lime 10%) }");
+               "#c { background: repeating-linear-gradient(45deg, red 0%, lime 10%) } "
+               "#d { background: linear-gradient(#0e0e0e00 48%, #0e0e0eab 100%) } "
+               "#e { background: radial-gradient(red 10%, blue) }");
         CHECK_EQ(p.value("#a", "background-image"), "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 40%)");
         CHECK_EQ(p.value("#b", "background-image"), "radial-gradient(rgb(255, 255, 255), rgb(0, 0, 0))");
         CHECK_EQ(p.value("#c", "background-image"), "repeating-linear-gradient(45deg, rgb(255, 0, 0) 0%, rgb(0, 255, 0) 10%)");
+        // A first stop with a position.
+        CHECK_EQ(p.value("#d", "background-image"), "linear-gradient(rgba(14, 14, 14, 0) 48%, rgba(14, 14, 14, 0.671) 100%)");
+        CHECK_EQ(p.value("#e", "background-image"), "radial-gradient(rgb(255, 0, 0) 10%, rgb(0, 0, 255))");
     }
     {
         // The computed position, repeat and size of a background.
