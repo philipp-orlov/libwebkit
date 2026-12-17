@@ -70,7 +70,7 @@ void layoutBlock(LayoutContext& ctx, LayoutBox* b, const Space& space)
 
     Space inner;
     inner.width = std::max(0.f, b->contentWidth());
-    inner.height = fixedHeight >= 0 ? std::max(0.f, fixedHeight - verticalExtras(b)) : -1;
+    inner.height = fixedHeight >= 0 && !space.forcedHeightIndefinite ? std::max(0.f, fixedHeight - verticalExtras(b)) : -1;
     if (inner.height < 0 && b->kind == BoxKind::TableCell && space.height >= 0)
         inner.height = -1;
     inner.floats = floats;

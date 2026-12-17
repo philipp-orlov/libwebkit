@@ -98,6 +98,9 @@ struct Space
     bool shrinkToFit = false;    ///< width auto means fit-content (floats, inline-blocks, positioned)
     float forcedWidth = -1;      ///< the border-box width a flex, grid or table parent decided
     float forcedHeight = -1;     ///< the border-box height a parent decided (stretch, rows)
+    /// The forced height is not definite: a percentage height inside the box acts as auto (a flex item in a column
+    /// flex container of auto height, CSS Flexbox 9.8).
+    bool forcedHeightIndefinite = false;
 };
 
 // builder.cpp

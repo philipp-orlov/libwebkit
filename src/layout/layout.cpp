@@ -458,7 +458,7 @@ void layoutBox(LayoutContext& ctx, LayoutBox* b, const Space& space)
         const float fixedHeight = space.forcedHeight >= 0 ? space.forcedHeight : specifiedHeight(b, space.height);
         Space inner;
         inner.width = b->contentWidth();
-        inner.height = fixedHeight >= 0 ? std::max(0.f, fixedHeight - verticalExtras(b)) : -1;
+        inner.height = fixedHeight >= 0 && !space.forcedHeightIndefinite ? std::max(0.f, fixedHeight - verticalExtras(b)) : -1;
         if (b->kind == BoxKind::Flex)
             layoutFlex(ctx, b, inner, content);
         else

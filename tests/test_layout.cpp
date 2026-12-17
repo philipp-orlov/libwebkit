@@ -183,6 +183,18 @@ int main()
         CHECK_EQ(q.rect("#g"), "0,0 200x10");
     }
     {
+        // A column flex container of auto height (a min-height is no height) gives its items no definite height: a
+        // percentage height inside them acts as auto.
+        Page p("<style>body{margin:0} .c{display:flex;flex-direction:column} .r{height:100%;display:grid}</style>"
+               "<div class=c style='min-height:900px'><div id=h class=c>"
+               "<div class=r><i style='display:block;height:91px'></i></div>"
+               "<div class=r id=last><i style='display:block;height:266px'></i></div></div></div>"
+               "<div class=c style='height:400px'><div class=c style='flex:1'><div class=r id=full></div></div></div>");
+        CHECK_EQ(p.rect("#h"), "0,0 800x357");
+        CHECK_EQ(p.rect("#last"), "0,91 800x266");
+        CHECK_EQ(p.rect("#full"), "0,900 800x400");
+    }
+    {
         // Tracks of calc(), min() and max() of a length and a percent.
         Page p("<style>body{margin:0;--s:20px} .g{display:grid;width:1000px;column-gap:20px} .g>*{height:10px}"
                "#a{grid-template-columns:minmax(0,1fr)max(340px,calc(33.33% - (var(--s)/2)))}"

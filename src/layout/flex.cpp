@@ -257,6 +257,7 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
                 cs.forcedWidth = it.main;
             } else {
                 cs.forcedHeight = it.main;
+                cs.forcedHeightIndefinite = mainSize < 0 && (c->anonymous || !c->style->height.isFixed());
                 const bool stretch = selfAlign(c, s) == Align::Stretch && (c->anonymous || !c->style->width.isSpecified());
                 if (stretch)
                     cs.forcedWidth = std::max(0.f, inner.width - c->margin[1] - c->margin[3]);
