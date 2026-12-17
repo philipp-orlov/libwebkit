@@ -928,7 +928,7 @@ std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResp
 void Page::loadStyleSheet(Element& link)
 {
     const std::string_view rel = link.attribute(names::rel);
-    const bool preload = hasToken(rel, "preload") && !trimSpace(link.attribute(names::as)).empty();
+    const bool preload = hasToken(rel, "preload") && !hasToken(rel, "stylesheet") && !trimSpace(link.attribute(names::as)).empty();
     if (!preload && (!hasToken(rel, "stylesheet") || hasToken(rel, "alternate")))
         return;
     const std::string_view href = trimSpace(link.attribute(names::href));

@@ -110,6 +110,7 @@ int main()
     });
     server.onGet("/style.css", [](http::HttpContext& c) { c.text("#p { color: rgb(1, 2, 3); width: 120px }", "text/css"); });
     server.onGet("/late.css", [](http::HttpContext& c) { c.text("#p { background-color: rgb(4, 5, 6) }", "text/css"); });
+    server.onGet("/both.css", [](http::HttpContext& c) { c.text("#p { border-top: 3px solid }", "text/css"); });
     std::atomic<int> mediaLoads{0};
     server.onGet("/media.css", [&mediaLoads](http::HttpContext& c) {
         ++mediaLoads;
@@ -226,10 +227,13 @@ int main()
         eval(view, "window.pre = []; const pl = document.createElement('link'); pl.rel = 'preload'; pl.as = 'style'; pl.href = '/late.css';"
                    " pl.onload = () => { pre.push('load'); pl.onload = null; pl.rel = 'stylesheet'; };"
                    " const pn = document.createElement('link'); pn.rel = 'preload'; pn.href = '/late.css'; pn.onload = () => pre.push('no as');"
-                   " document.head.append(pl, pn); 0");
+                   " const pb = document.createElement('link'); pb.rel = 'preload stylesheet'; pb.as = 'style'; pb.href = '/both.css';"
+                   " document.head.append(pl, pn, pb); 0");
         runUntil([&] { return eval(view, "getComputedStyle(document.getElementById('p')).backgroundColor") == "\"rgb(4, 5, 6)\""; }, 2000);
-        CHECK_EQ(eval(view, "pre.join() + ' ' + getComputedStyle(document.getElementById('p')).backgroundColor"),
-                 std::string("\"load rgb(4, 5, 6)\""));
+        runUntil([&] { return eval(view, "getComputedStyle(document.getElementById('p')).borderTopWidth") == "\"3px\""; }, 2000);
+        CHECK_EQ(eval(view, "pre.join() + ' ' + getComputedStyle(document.getElementById('p')).backgroundColor + ' ' +"
+                            " getComputedStyle(document.getElementById('p')).borderTopWidth"),
+                 std::string("\"load rgb(4, 5, 6) 3px\""));
         CHECK(runUntil([&] { return !messages.bodies.empty(); }));
         CHECK_EQ(messages.bodies[0], std::string("{\"loaded\":true}"));
         CHECK_EQ(d.events.size() >= 3 ? d.events[0] + " " + d.events[1] + " " + d.events[2] : std::string(), std::string("start commit finish"));
