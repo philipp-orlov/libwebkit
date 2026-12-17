@@ -1,0 +1,2885 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+#include "style/resolver.hpp"
+
+#include <algorithm>
+#include <bitset>
+#include <cmath>
+#include <cstring>
+#include <unordered_map>
+
+#include "base/string.hpp"
+#include "css/values.hpp"
+#include "dom/document.hpp"
+#include "dom/node.hpp"
+
+namespace webkit {
+
+using css::PropertyId;
+using css::Token;
+using css::TokenType;
+using css::Unit;
+
+namespace {
+
+// ------------------------------------------------------------------------------------------------- helpers ---
+
+const char* arenaString(mem::Arena& arena, std::string_view s)
+{
+    char* p = arena.allocateArray<char>(s.size() + 1);
+    if (!s.empty())
+        std::memcpy(p, s.data(), s.size());
+    p[s.size()] = 0;
+    return p;
+}
+
+css::LengthExpression* allocateExpression(void* context)
+{
+    return static_cast<mem::Arena*>(context)->create<css::LengthExpression>();
+}
+
+bool isWs(const Token& t) { return t.type == TokenType::Whitespace; }
+
+/// The values of a range at the top level, white space skipped.
+struct Part
+{
+    const Token* t;
+    std::size_t n;
+};
+
+std::size_t splitValues(const Token* t, std::size_t n, Part* out, std::size_t max)
+{
+    std::size_t count = 0, k = 0;
+    while (k < n) {
+        if (isWs(t[k])) {
+            ++k;
+            continue;
+        }
+        std::size_t e = css::valueEnd(t, k, n);
+        if (count < max)
+            out[count] = Part{t + k, e - k};
+        ++count;
+        k = e;
+    }
+    return count;
+}
+
+/// The index of the keyword when the value is exactly one of them, else -1.
+int keyword(const Token* t, std::size_t n, std::initializer_list<const char*> words)
+{
+    if (n != 1 || t->type != TokenType::Ident)
+        return -1;
+    int k = 0;
+    for (const char* w : words) {
+        if (equalsIgnoringCase(t->text, w))
+            return k;
+        ++k;
+    }
+    return -1;
+}
+
+bool isIdent(const Token& t, const char* word) { return t.type == TokenType::Ident && equalsIgnoringCase(t.text, word); }
+
+bool isCssWide(const Token* t, std::size_t n)
+{
+    return keyword(t, n, {"inherit", "initial", "unset", "revert", "revert-layer"}) >= 0;
+}
+
+// ------------------------------------------------------------------------------------------- computing ---
+
+struct Ctx
+{
+    ComputedStyle& s;
+    const ComputedStyle& parent;
+    mem::Arena& arena;
+    const Url* base;
+    css::LengthContext lc;
+    const Element* element;
+    bool decorationColorSet = false;
+};
+
+bool length(Ctx& c, const Token* t, std::size_t n, Length& out, bool allowNegative = true)
+{
+    if (!css::parseLength(t, n, c.lc, out, false, allocateExpression, &c.arena))
+        return false;
+    if (!allowNegative && ((out.kind == Length::Fixed && out.px < 0) || (out.kind == Length::Percent && out.percent < 0)))
+        return false;
+    return true;
+}
+
+bool sizeLength(Ctx& c, const Token* t, std::size_t n, Length& out, bool noneAllowed)
+{
+    switch (keyword(t, n, {"auto", "none", "min-content", "max-content", "fit-content", "-webkit-fill-available", "stretch",
+                           "-webkit-min-content", "-webkit-max-content", "-webkit-fit-content", "-moz-available"})) {
+    case 0: out = Length(); return true;
+    case 1:
+        if (!noneAllowed)
+            return false;
+        out = Length{Length::None};
+        return true;
+    case 2:
+    case 7: out = Length{Length::MinContent}; return true;
+    case 3:
+    case 8: out = Length{Length::MaxContent}; return true;
+    case 4:
+    case 9: out = Length{Length::FitContent}; return true;
+    case 5:
+    case 6:
+    case 10: out = Length(); return true;
+    default: break;
+    }
+    if (n >= 1 && t->type == TokenType::Function && equalsIgnoringCase(t->text, "fit-content")) {
+        out = Length{Length::FitContent};
+        return true;
+    }
+    return length(c, t, n, out, false);
+}
+
+bool color(Ctx& c, const Token* t, std::size_t n, Color& out, bool* current = nullptr)
+{
+    bool cur = false;
+    if (!css::parseColor(t, n, out, &cur))
+        return false;
+    if (cur)
+        out = c.s.color;
+    if (current)
+        *current = cur;
+    return true;
+}
+
+bool borderWidth(Ctx& c, const Token* t, std::size_t n, float& out)
+{
+    switch (keyword(t, n, {"thin", "medium", "thick"})) {
+    case 0: out = 1; return true;
+    case 1: out = 3; return true;
+    case 2: out = 5; return true;
+    default: break;
+    }
+    Length l;
+    if (!length(c, t, n, l, false) || l.kind != Length::Fixed)
+        return false;
+    // Widths between 0 and 1 device pixel round up to 1.
+    out = l.px > 0 && l.px < 1 ? 1 : std::floor(l.px);
+    return true;
+}
+
+bool borderStyle(const Token* t, std::size_t n, BorderStyle& out, bool allowAuto = false)
+{
+    int k = keyword(t, n, {"none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset", "auto"});
+    if (k < 0 || (k == 10 && !allowAuto))
+        return false;
+    out = BorderStyle(k);
+    return true;
+}
+
+bool align(const Token* t, std::size_t n, Align& out)
+{
+    // "safe center", "first baseline": the last word decides.
+    Part parts[3];
+    std::size_t count = splitValues(t, n, parts, 3);
+    if (count == 0 || count > 2)
+        return false;
+    const Part& p = parts[count - 1];
+    int k = keyword(p.t, p.n, {"auto", "normal", "stretch", "start", "end", "center", "baseline", "space-between", "space-around",
+                               "space-evenly", "left", "right", "flex-start", "flex-end", "self-start", "self-end", "legacy"});
+    if (k < 0)
+        return false;
+    static const Align map[] = {Align::Auto, Align::Normal, Align::Stretch, Align::Start, Align::End, Align::Center,
+                                Align::Baseline, Align::SpaceBetween, Align::SpaceAround, Align::SpaceEvenly, Align::Left,
+                                Align::Right, Align::Start, Align::End, Align::Start, Align::End, Align::Normal};
+    out = map[k];
+    return true;
+}
+
+bool integer(const Token* t, std::size_t n, int& out)
+{
+    double v;
+    if (!css::parseNumber(t, n, v) || v != std::floor(v))
+        return false;
+    out = int(v);
+    return true;
+}
+
+std::string urlText(const Token* t, std::size_t n)
+{
+    if (n >= 1 && t->type == TokenType::Url)
+        return std::string(t->text);
+    if (n >= 2 && t->type == TokenType::Function && (equalsIgnoringCase(t->text, "url") || equalsIgnoringCase(t->text, "src"))) {
+        for (std::size_t k = 1; k < n; ++k)
+            if (t[k].type == TokenType::String)
+                return std::string(t[k].text);
+    }
+    return std::string();
+}
+
+bool isUrl(const Token* t, std::size_t n)
+{
+    return n >= 1 && (t->type == TokenType::Url ||
+                      (t->type == TokenType::Function && (equalsIgnoringCase(t->text, "url") || equalsIgnoringCase(t->text, "src"))));
+}
+
+const char* absoluteUrl(Ctx& c, const std::string& text)
+{
+    if (text.empty())
+        return nullptr;
+    Url u = c.base ? Url::parse(text, c.base) : Url::parse(text, static_cast<const Url*>(nullptr));
+    if (!u.valid)
+        return nullptr;
+    return arenaString(c.arena, u.href());
+}
+
+// "linear-gradient(...)", "radial-gradient(...)" and the repeating forms.
+const Gradient* gradient(Ctx& c, const Token* t, std::size_t n)
+{
+    if (n < 2 || t->type != TokenType::Function)
+        return nullptr;
+    std::string name = asciiLower(t->text);
+    if (name.compare(0, 8, "-webkit-") == 0)
+        name = name.substr(8);
+    Gradient g;
+    if (name == "repeating-linear-gradient" || name == "repeating-radial-gradient") {
+        g.repeating = true;
+        name = name.substr(10);
+    }
+    if (name == "radial-gradient" || name == "conic-gradient")
+        g.radial = true;
+    else if (name != "linear-gradient")
+        return nullptr;
+    // Arguments, split at the top-level commas.
+    std::vector<std::pair<std::size_t, std::size_t>> args;
+    std::size_t start = 1, depth = 0;
+    for (std::size_t k = 1; k + 1 < n; ++k) {
+        if (t[k].type == TokenType::Function || t[k].type == TokenType::LeftParen)
+            ++depth;
+        else if (t[k].type == TokenType::RightParen)
+            --depth;
+        else if (t[k].type == TokenType::Comma && depth == 0) {
+            args.emplace_back(start, k);
+            start = k + 1;
+        }
+    }
+    args.emplace_back(start, n - 1);
+    std::size_t first = 0;
+    if (!args.empty()) {
+        const Token* a = t + args[0].first;
+        std::size_t an = args[0].second - args[0].first;
+        while (an && isWs(*a))
+            ++a, --an;
+        while (an && isWs(a[an - 1]))
+            --an;
+        double deg;
+        Color probe;
+        if (!g.radial && css::parseAngle(a, an, deg)) {
+            g.angle = float(deg);
+            first = 1;
+        } else if (an && isIdent(*a, "to")) {
+            bool top = false, bottom = false, left = false, right = false;
+            for (std::size_t k = 1; k < an; ++k) {
+                top |= isIdent(a[k], "top");
+                bottom |= isIdent(a[k], "bottom");
+                left |= isIdent(a[k], "left");
+                right |= isIdent(a[k], "right");
+            }
+            float x = right ? 1.f : left ? -1.f : 0.f;
+            float y = bottom ? 1.f : top ? -1.f : 0.f;
+            g.angle = float(std::atan2(x, -y) * 180 / M_PI);
+            if (g.angle < 0)
+                g.angle += 360;
+            first = 1;
+        } else if (!css::parseColor(a, an, probe)) {
+            first = 1;  // the shape and position of a radial gradient
+        }
+    }
+    for (std::size_t k = first; k < args.size() && g.count < 10; ++k) {
+        const Token* a = t + args[k].first;
+        std::size_t an = args[k].second - args[k].first;
+        Part parts[3];
+        std::size_t count = splitValues(a, an, parts, 3);
+        if (count == 0)
+            continue;
+        Color col;
+        bool current = false;
+        if (!css::parseColor(parts[0].t, parts[0].n, col, &current)) {
+            // A hint between stops: skipped.
+            continue;
+        }
+        if (current)
+            col = c.s.color;
+        g.colors[g.count] = col;
+        g.stops[g.count] = -1;
+        if (count >= 2) {
+            Length l;
+            if (length(c, parts[1].t, parts[1].n, l)) {
+                g.stops[g.count] = l.kind == Length::Percent ? l.percent / 100 : -1;
+            }
+        }
+        ++g.count;
+        // "red 10% 20%": two stops of one color.
+        if (count >= 3 && g.count < 10) {
+            Length l;
+            if (length(c, parts[2].t, parts[2].n, l) && l.kind == Length::Percent) {
+                g.colors[g.count] = col;
+                g.stops[g.count] = l.percent / 100;
+                ++g.count;
+            }
+        }
+    }
+    if (g.count < 1)
+        return nullptr;
+    if (g.count == 1) {
+        g.colors[1] = g.colors[0];
+        g.stops[1] = -1;
+        g.count = 2;
+    }
+    return c.arena.create<Gradient>(g);
+}
+
+bool backgroundImage(Ctx& c, const Token* t, std::size_t n, BackgroundImage& out)
+{
+    out = BackgroundImage();
+    if (keyword(t, n, {"none"}) == 0)
+        return true;
+    // The first layer that is an image.
+    std::size_t k = 0;
+    while (k < n) {
+        while (k < n && (isWs(t[k]) || t[k].type == TokenType::Comma))
+            ++k;
+        if (k >= n)
+            break;
+        std::size_t e = css::valueEnd(t, k, n);
+        const Token* v = t + k;
+        std::size_t vn = e - k;
+        if (isUrl(v, vn)) {
+            out.url = absoluteUrl(c, urlText(v, vn));
+            return true;
+        }
+        if (v->type == TokenType::Function && (equalsIgnoringCase(v->text, "image-set") || equalsIgnoringCase(v->text, "-webkit-image-set"))) {
+            for (std::size_t j = 1; j < vn; ++j) {
+                if (v[j].type == TokenType::String || isUrl(v + j, vn - j)) {
+                    out.url = absoluteUrl(c, v[j].type == TokenType::String ? std::string(v[j].text) : urlText(v + j, vn - j));
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (v->type == TokenType::Function) {
+            out.gradient = gradient(c, v, vn);
+            if (out.gradient)
+                return true;
+            return false;
+        }
+        if (!isIdent(*v, "none"))
+            return false;
+        k = e;
+    }
+    return true;
+}
+
+bool position(Ctx& c, const Token* t, std::size_t n, Length& out, bool vertical)
+{
+    // The first layer: "left", "center", "10px", "right 10px".
+    Part parts[3];
+    std::size_t count = 0, k = 0;
+    while (k < n && count < 3) {
+        if (isWs(t[k])) {
+            ++k;
+            continue;
+        }
+        if (t[k].type == TokenType::Comma)
+            break;
+        std::size_t e = css::valueEnd(t, k, n);
+        parts[count++] = Part{t + k, e - k};
+        k = e;
+    }
+    if (count == 0)
+        return false;
+    const char* low = vertical ? "top" : "left";
+    const char* high = vertical ? "bottom" : "right";
+    const Part& p = parts[0];
+    if (keyword(p.t, p.n, {low}) == 0 || keyword(p.t, p.n, {high}) == 0) {
+        const bool fromEnd = keyword(p.t, p.n, {high}) == 0;
+        Length offset = Length::fixed(0);
+        if (count >= 2 && !length(c, parts[1].t, parts[1].n, offset))
+            return false;
+        if (!fromEnd) {
+            out = offset;
+        } else if (offset.kind == Length::Fixed) {
+            out = Length{Length::Calc, -offset.px, 100, nullptr};
+        } else if (offset.kind == Length::Percent) {
+            out = Length::pct(100 - offset.percent);
+        } else {
+            out = Length::pct(100);
+        }
+        return true;
+    }
+    if (keyword(p.t, p.n, {"center"}) == 0) {
+        out = Length::pct(50);
+        return true;
+    }
+    return count == 1 && length(c, p.t, p.n, out);
+}
+
+bool shadow(Ctx& c, const Token* t, std::size_t n, const Shadow*& out, bool allowSpread)
+{
+    if (keyword(t, n, {"none"}) == 0) {
+        out = nullptr;
+        return true;
+    }
+    // The first shadow.
+    std::size_t end = 0;
+    int depth = 0;
+    for (; end < n; ++end) {
+        if (t[end].type == TokenType::Function || t[end].type == TokenType::LeftParen)
+            ++depth;
+        else if (t[end].type == TokenType::RightParen)
+            --depth;
+        else if (t[end].type == TokenType::Comma && depth == 0)
+            break;
+    }
+    Part parts[8];
+    std::size_t count = splitValues(t, end, parts, 8);
+    if (count == 0 || count > 7)
+        return false;
+    Shadow s;
+    s.color = c.s.color;
+    float lengths[4];
+    int nl = 0;
+    for (std::size_t k = 0; k < count; ++k) {
+        const Part& p = parts[k];
+        if (keyword(p.t, p.n, {"inset"}) == 0) {
+            if (!allowSpread)
+                return false;
+            s.inset = true;
+            continue;
+        }
+        Length l;
+        if (nl < 4 && length(c, p.t, p.n, l) && l.kind == Length::Fixed) {
+            lengths[nl++] = l.px;
+            continue;
+        }
+        if (!color(c, p.t, p.n, s.color))
+            return false;
+    }
+    if (nl < 2 || (nl == 4 && !allowSpread))
+        return false;
+    s.x = lengths[0];
+    s.y = lengths[1];
+    s.blur = nl > 2 ? std::max(0.f, lengths[2]) : 0;
+    s.spread = nl > 3 ? lengths[3] : 0;
+    out = c.arena.create<Shadow>(s);
+    return true;
+}
+
+bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
+{
+    if (keyword(t, n, {"none"}) == 0) {
+        out = nullptr;
+        return true;
+    }
+    Transform tr;
+    std::size_t k = 0;
+    while (k < n) {
+        if (isWs(t[k])) {
+            ++k;
+            continue;
+        }
+        if (t[k].type != TokenType::Function)
+            return false;
+        std::size_t e = css::valueEnd(t, k, n);
+        std::string fn = asciiLower(t[k].text);
+        // Arguments.
+        std::vector<Part> args;
+        std::size_t start = k + 1;
+        for (std::size_t j = k + 1; j < e; ++j) {
+            if (j == e - 1 || t[j].type == TokenType::Comma) {
+                std::size_t stop = j;
+                const Token* a = t + start;
+                std::size_t an = stop - start;
+                while (an && isWs(*a))
+                    ++a, --an;
+                while (an && isWs(a[an - 1]))
+                    --an;
+                if (an)
+                    args.push_back(Part{a, an});
+                start = j + 1;
+            } else if (t[j].type == TokenType::Function) {
+                j = css::valueEnd(t, j, e) - 1;
+            }
+        }
+        auto len = [&](std::size_t i, Length& l) { return i < args.size() && length(c, args[i].t, args[i].n, l); };
+        auto num = [&](std::size_t i, float& v) {
+            double d;
+            if (i >= args.size())
+                return false;
+            if (css::parseNumber(args[i].t, args[i].n, d)) {
+                v = float(d);
+                return true;
+            }
+            if (args[i].n == 1 && args[i].t->type == TokenType::Percentage) {
+                v = float(args[i].t->number / 100);
+                return true;
+            }
+            return false;
+        };
+        if (fn == "translate" || fn == "translate3d") {
+            Length x, y = Length::fixed(0);
+            if (!len(0, x))
+                return false;
+            if (args.size() > 1 && !len(1, y))
+                return false;
+            tr.translateX.px += x.px, tr.translateX.percent += x.percent;
+            tr.translateY.px += y.px, tr.translateY.percent += y.percent;
+        } else if (fn == "translatex") {
+            Length x;
+            if (!len(0, x))
+                return false;
+            tr.translateX.px += x.px, tr.translateX.percent += x.percent;
+        } else if (fn == "translatey") {
+            Length y;
+            if (!len(0, y))
+                return false;
+            tr.translateY.px += y.px, tr.translateY.percent += y.percent;
+        } else if (fn == "translatez" || fn == "perspective" || fn == "skew" || fn == "skewx" || fn == "skewy" ||
+                   fn == "rotatex" || fn == "rotatey") {
+            // No 3D and no skew: ignored.
+        } else if (fn == "scale" || fn == "scale3d") {
+            float sx, sy;
+            if (!num(0, sx))
+                return false;
+            sy = sx;
+            if (args.size() > 1 && !num(1, sy))
+                return false;
+            tr.scaleX *= sx;
+            tr.scaleY *= sy;
+        } else if (fn == "scalex") {
+            float v;
+            if (!num(0, v))
+                return false;
+            tr.scaleX *= v;
+        } else if (fn == "scaley") {
+            float v;
+            if (!num(0, v))
+                return false;
+            tr.scaleY *= v;
+        } else if (fn == "rotate" || fn == "rotatez") {
+            double deg;
+            if (args.empty() || !css::parseAngle(args[0].t, args[0].n, deg))
+                return false;
+            tr.rotate += float(deg);
+        } else if (fn == "matrix") {
+            float m[6];
+            for (int i = 0; i < 6; ++i)
+                if (!num(std::size_t(i), m[i]))
+                    return false;
+            tr.scaleX *= std::sqrt(m[0] * m[0] + m[1] * m[1]);
+            tr.scaleY *= std::sqrt(m[2] * m[2] + m[3] * m[3]);
+            tr.rotate += float(std::atan2(m[1], m[0]) * 180 / M_PI);
+            tr.translateX.px += m[4];
+            tr.translateY.px += m[5];
+        } else if (fn == "matrix3d") {
+            // The translation only.
+            float m[16];
+            for (int i = 0; i < 16; ++i)
+                if (!num(std::size_t(i), m[i]))
+                    return false;
+            tr.translateX.px += m[12];
+            tr.translateY.px += m[13];
+        } else {
+            return false;
+        }
+        k = e;
+    }
+    tr.translateX.kind = tr.translateX.percent != 0 ? Length::Calc : Length::Fixed;
+    tr.translateY.kind = tr.translateY.percent != 0 ? Length::Calc : Length::Fixed;
+    out = c.arena.create<Transform>(tr);
+    return true;
+}
+
+bool track(Ctx& c, const Token* t, std::size_t n, GridTrack& out)
+{
+    switch (keyword(t, n, {"auto", "min-content", "max-content"})) {
+    case 0: out.kind = GridTrack::Auto; return true;
+    case 1: out.kind = GridTrack::MinContent; return true;
+    case 2: out.kind = GridTrack::MaxContent; return true;
+    default: break;
+    }
+    if (n == 1 && t->type == TokenType::Dimension && t->unit == Unit::Fr) {
+        if (t->number < 0)
+            return false;
+        out.kind = GridTrack::Fr;
+        out.value = float(t->number);
+        return true;
+    }
+    if (n >= 1 && t->type == TokenType::Function && equalsIgnoringCase(t->text, "fit-content")) {
+        out.kind = GridTrack::Auto;
+        return true;
+    }
+    if (n >= 1 && t->type == TokenType::Function && equalsIgnoringCase(t->text, "minmax")) {
+        std::size_t comma = 1;
+        while (comma < n && t[comma].type != TokenType::Comma)
+            ++comma;
+        if (comma >= n)
+            return false;
+        auto trim = [](const Token*& a, std::size_t& an) {
+            while (an && isWs(*a))
+                ++a, --an;
+            while (an && isWs(a[an - 1]))
+                --an;
+        };
+        const Token* a = t + 1;
+        std::size_t an = comma - 1;
+        const Token* b = t + comma + 1;
+        std::size_t bn = n - comma - 2;
+        trim(a, an);
+        trim(b, bn);
+        GridTrack lo, hi;
+        if (!track(c, a, an, lo) || !track(c, b, bn, hi))
+            return false;
+        out = hi;
+        out.hasMin = true;
+        out.minKind = lo.kind;
+        out.minValue = lo.value;
+        return true;
+    }
+    Length l;
+    if (!length(c, t, n, l, false))
+        return false;
+    if (l.kind == Length::Percent) {
+        out.kind = GridTrack::Percent;
+        out.value = l.percent;
+    } else if (l.kind == Length::Fixed) {
+        out.kind = GridTrack::Fixed;
+        out.value = l.px;
+    } else {
+        out.kind = GridTrack::Auto;
+    }
+    return true;
+}
+
+bool trackList(Ctx& c, const Token* t, std::size_t n, const GridTrackList*& out)
+{
+    if (keyword(t, n, {"none"}) == 0 || keyword(t, n, {"subgrid"}) == 0 || keyword(t, n, {"masonry"}) == 0) {
+        out = nullptr;
+        return true;
+    }
+    GridTrack tracks[64];
+    std::uint16_t count = 0, repeatAt = 0xFFFF, repeatCount = 0;
+    std::size_t k = 0;
+    while (k < n) {
+        if (isWs(t[k])) {
+            ++k;
+            continue;
+        }
+        if (t[k].type == TokenType::LeftBracket) {
+            while (k < n && t[k].type != TokenType::RightBracket)
+                ++k;
+            ++k;
+            continue;
+        }
+        std::size_t e = css::valueEnd(t, k, n);
+        if (t[k].type == TokenType::Function && equalsIgnoringCase(t[k].text, "repeat")) {
+            std::size_t comma = k + 1;
+            while (comma < e && t[comma].type != TokenType::Comma)
+                ++comma;
+            if (comma >= e)
+                return false;
+            std::size_t ck = k + 1;
+            while (ck < comma && isWs(t[ck]))
+                ++ck;
+            int times = 1;
+            bool autoRepeat = false;
+            if (ck < comma && (isIdent(t[ck], "auto-fill") || isIdent(t[ck], "auto-fit")))
+                autoRepeat = true;
+            else if (!(ck < comma && integer(t + ck, 1, times) && times > 0))
+                return false;
+            // The repeated tracks.
+            GridTrack inner[16];
+            std::uint16_t innerCount = 0;
+            std::size_t j = comma + 1;
+            while (j < e - 1) {
+                if (isWs(t[j])) {
+                    ++j;
+                    continue;
+                }
+                if (t[j].type == TokenType::LeftBracket) {
+                    while (j < e && t[j].type != TokenType::RightBracket)
+                        ++j;
+                    ++j;
+                    continue;
+                }
+                std::size_t je = css::valueEnd(t, j, e - 1);
+                if (innerCount >= 16 || !track(c, t + j, je - j, inner[innerCount++]))
+                    return false;
+                j = je;
+            }
+            if (innerCount == 0)
+                return false;
+            if (autoRepeat) {
+                if (repeatAt != 0xFFFF)
+                    return false;
+                repeatAt = count;
+                repeatCount = innerCount;
+                times = 1;
+            }
+            for (int r = 0; r < times; ++r)
+                for (std::uint16_t i = 0; i < innerCount && count < 64; ++i)
+                    tracks[count++] = inner[i];
+            k = e;
+            continue;
+        }
+        if (count >= 64 || !track(c, t + k, e - k, tracks[count++]))
+            return false;
+        k = e;
+    }
+    if (count == 0)
+        return false;
+    auto* list = static_cast<GridTrackList*>(
+        c.arena.allocate(sizeof(GridTrackList) + sizeof(GridTrack) * (count - 1), alignof(GridTrackList)));
+    list->count = count;
+    list->autoRepeatAt = repeatAt;
+    list->autoRepeatCount = repeatCount;
+    for (std::uint16_t i = 0; i < count; ++i)
+        list->tracks[i] = tracks[i];
+    out = list;
+    return true;
+}
+
+bool gridLine(Ctx& c, const Token* t, std::size_t n, GridLine& out, const char** name)
+{
+    out = GridLine();
+    if (name)
+        *name = nullptr;
+    if (keyword(t, n, {"auto"}) == 0)
+        return true;
+    Part parts[3];
+    std::size_t count = splitValues(t, n, parts, 3);
+    if (count == 0 || count > 3)
+        return false;
+    bool span = false;
+    for (std::size_t k = 0; k < count; ++k) {
+        const Part& p = parts[k];
+        int v;
+        if (keyword(p.t, p.n, {"span"}) == 0)
+            span = true;
+        else if (integer(p.t, p.n, v) && v != 0)
+            (span ? out.span : out.line) = std::int16_t(v);
+        else if (p.n == 1 && p.t->type == TokenType::Ident) {
+            if (name)
+                *name = arenaString(c.arena, p.t->text);
+        } else
+            return false;
+    }
+    if (span && out.span == 0)
+        out.span = 1;
+    if (out.span < 0)
+        return false;
+    return true;
+}
+
+bool content(Ctx& c, const Token* t, std::size_t n)
+{
+    switch (keyword(t, n, {"normal", "none"})) {
+    case 0:
+    case 1: c.s.content = nullptr; return true;
+    default: break;
+    }
+    std::string text;
+    std::size_t k = 0;
+    while (k < n) {
+        if (isWs(t[k])) {
+            ++k;
+            continue;
+        }
+        if (t[k].type == TokenType::Delim && t[k].delim == '/')
+            break;  // the alternative text
+        std::size_t e = css::valueEnd(t, k, n);
+        const Token& tok = t[k];
+        if (tok.type == TokenType::String) {
+            text += tok.text;
+        } else if (isUrl(t + k, e - k)) {
+            c.s.contentImage = absoluteUrl(c, urlText(t + k, e - k));
+        } else if (tok.type == TokenType::Function && equalsIgnoringCase(tok.text, "attr")) {
+            std::size_t j = k + 1;
+            while (j < e && isWs(t[j]))
+                ++j;
+            if (j < e && t[j].type == TokenType::Ident && c.element) {
+                Atom a = c.element->document().atoms().find(asciiLower(t[j].text));
+                if (a)
+                    text += c.element->attribute(a);
+            }
+        } else if (tok.type == TokenType::Function &&
+                   (equalsIgnoringCase(tok.text, "counter") || equalsIgnoringCase(tok.text, "counters"))) {
+            // Counters are not kept.
+        } else if (isIdent(tok, "open-quote")) {
+            text += "\xE2\x80\x9C";
+        } else if (isIdent(tok, "close-quote")) {
+            text += "\xE2\x80\x9D";
+        } else if (isIdent(tok, "no-open-quote") || isIdent(tok, "no-close-quote")) {
+        } else {
+            return false;
+        }
+        k = e;
+    }
+    c.s.content = arenaString(c.arena, text);
+    return true;
+}
+
+bool fontFamily(Ctx& c, const Token* t, std::size_t n)
+{
+    std::string out, current;
+    auto flush = [&]() {
+        if (current.empty())
+            return;
+        if (!out.empty())
+            out += ", ";
+        out += current;
+        current.clear();
+    };
+    for (std::size_t k = 0; k < n; ++k) {
+        const Token& tok = t[k];
+        if (tok.type == TokenType::Comma) {
+            flush();
+        } else if (tok.type == TokenType::String) {
+            current = std::string(tok.text);
+        } else if (tok.type == TokenType::Ident) {
+            if (!current.empty())
+                current += ' ';
+            current += tok.text;
+        } else if (!isWs(tok)) {
+            return false;
+        }
+    }
+    flush();
+    if (out.empty())
+        return false;
+    c.s.fontFamily = arenaString(c.arena, out);
+    return true;
+}
+
+bool fontSize(Ctx& c, const Token* t, std::size_t n)
+{
+    static const float sizes[] = {9, 10, 13, 16, 18, 24, 32, 48};
+    int k = keyword(t, n, {"xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "larger",
+                           "smaller", "-webkit-xxx-large"});
+    if (k >= 0 && k < 8) {
+        c.s.fontSize = sizes[k];
+        return true;
+    }
+    if (k == 8) {
+        c.s.fontSize = c.parent.fontSize * 1.2f;
+        return true;
+    }
+    if (k == 9) {
+        c.s.fontSize = c.parent.fontSize / 1.2f;
+        return true;
+    }
+    if (k == 10) {
+        c.s.fontSize = 48;
+        return true;
+    }
+    Length l;
+    if (!length(c, t, n, l, false))
+        return false;
+    c.s.fontSize = l.resolve(c.parent.fontSize, c.parent.fontSize);
+    return true;
+}
+
+bool fontWeight(Ctx& c, const Token* t, std::size_t n)
+{
+    const int p = c.parent.fontWeight;
+    switch (keyword(t, n, {"normal", "bold", "bolder", "lighter"})) {
+    case 0: c.s.fontWeight = 400; return true;
+    case 1: c.s.fontWeight = 700; return true;
+    case 2: c.s.fontWeight = std::uint16_t(p < 350 ? 400 : p < 550 ? 700 : 900); return true;
+    case 3: c.s.fontWeight = std::uint16_t(p < 550 ? 100 : p < 750 ? 400 : 700); return true;
+    default: break;
+    }
+    double v;
+    if (!css::parseNumber(t, n, v) || v < 1 || v > 1000)
+        return false;
+    c.s.fontWeight = std::uint16_t(v);
+    return true;
+}
+
+bool lineHeight(Ctx& c, const Token* t, std::size_t n)
+{
+    if (keyword(t, n, {"normal"}) == 0) {
+        c.s.lineHeight = -1;
+        c.s.lineHeightFactor = 0;
+        return true;
+    }
+    double v;
+    if (n == 1 && t->type == TokenType::Number) {
+        if (t->number < 0)
+            return false;
+        c.s.lineHeightFactor = float(t->number);
+        c.s.lineHeight = -1;
+        return true;
+    }
+    if (n >= 1 && t->type == TokenType::Function && css::parseNumber(t, n, v)) {
+        c.s.lineHeightFactor = float(v);
+        c.s.lineHeight = -1;
+        return true;
+    }
+    Length l;
+    if (!length(c, t, n, l, false))
+        return false;
+    c.s.lineHeight = l.resolve(c.s.fontSize, 0);
+    c.s.lineHeightFactor = 0;
+    return true;
+}
+
+bool display(Ctx& c, const Token* t, std::size_t n)
+{
+    Part parts[3];
+    std::size_t count = splitValues(t, n, parts, 3);
+    if (count == 2) {
+        // "inline flex", "block flow-root", "inline flow-root", "list-item block".
+        const bool inl = keyword(parts[0].t, parts[0].n, {"inline"}) == 0;
+        const bool block = keyword(parts[0].t, parts[0].n, {"block"}) == 0;
+        if (!inl && !block)
+            return keyword(parts[0].t, parts[0].n, {"list-item"}) == 0 ? (c.s.display = Display::ListItem, true) : false;
+        switch (keyword(parts[1].t, parts[1].n, {"flow", "flow-root", "flex", "grid", "table"})) {
+        case 0: c.s.display = inl ? Display::Inline : Display::Block; return true;
+        case 1: c.s.display = inl ? Display::InlineBlock : Display::FlowRoot; return true;
+        case 2: c.s.display = inl ? Display::InlineFlex : Display::Flex; return true;
+        case 3: c.s.display = inl ? Display::InlineGrid : Display::Grid; return true;
+        case 4: c.s.display = inl ? Display::InlineTable : Display::Table; return true;
+        default: return false;
+        }
+    }
+    static const Display map[] = {Display::None, Display::Inline, Display::Block, Display::InlineBlock, Display::ListItem,
+                                  Display::Flex, Display::InlineFlex, Display::Grid, Display::InlineGrid, Display::Table,
+                                  Display::InlineTable, Display::TableRowGroup, Display::TableHeaderGroup,
+                                  Display::TableFooterGroup, Display::TableRow, Display::TableCell, Display::TableColumn,
+                                  Display::TableColumnGroup, Display::TableCaption, Display::Contents, Display::FlowRoot,
+                                  Display::LineBreak, Display::WordBreakOpportunity, Display::Flex, Display::InlineFlex,
+                                  Display::Inline, Display::Inline, Display::Inline, Display::Inline};
+    int k = keyword(t, n, {"none", "inline", "block", "inline-block", "list-item", "flex", "inline-flex", "grid",
+                           "inline-grid", "table", "inline-table", "table-row-group", "table-header-group",
+                           "table-footer-group", "table-row", "table-cell", "table-column", "table-column-group",
+                           "table-caption", "contents", "flow-root", "-internal-br", "-internal-wbr", "-webkit-box",
+                           "-webkit-inline-box", "ruby", "ruby-text", "ruby-base", "run-in"});
+    if (k < 0)
+        return false;
+    c.s.display = map[k];
+    return true;
+}
+
+ListStyleType listStyleTypeOf(const Token* t, std::size_t n, bool& ok)
+{
+    ok = true;
+    int k = keyword(t, n, {"none", "disc", "circle", "square", "decimal", "decimal-leading-zero", "lower-alpha", "upper-alpha",
+                           "lower-roman", "upper-roman", "lower-greek", "disclosure-open", "disclosure-closed",
+                           "lower-latin", "upper-latin"});
+    if (k == 13)
+        return ListStyleType::LowerAlpha;
+    if (k == 14)
+        return ListStyleType::UpperAlpha;
+    if (k >= 0)
+        return ListStyleType(k);
+    if (n == 1 && t->type == TokenType::Ident)
+        return ListStyleType::Decimal;  // the other counter styles
+    ok = false;
+    return ListStyleType::Disc;
+}
+
+/// Apply one longhand. False when the value is not valid for it.
+bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
+{
+    using P = PropertyId;
+    ComputedStyle& s = c.s;
+    int k;
+    switch (id) {
+    case P::Display:
+        return display(c, t, n);
+    case P::Position:
+        k = keyword(t, n, {"static", "relative", "absolute", "fixed", "sticky", "-webkit-sticky"});
+        if (k < 0)
+            return false;
+        s.position = k == 5 ? Position::Sticky : Position(k);
+        return true;
+    case P::Float:
+        k = keyword(t, n, {"none", "left", "right", "inline-start", "inline-end"});
+        if (k < 0)
+            return false;
+        s.floating = k == 3 ? FloatType::Left : k == 4 ? FloatType::Right : FloatType(k);
+        return true;
+    case P::Clear:
+        k = keyword(t, n, {"none", "left", "right", "both", "inline-start", "inline-end"});
+        if (k < 0)
+            return false;
+        s.clear = k == 4 ? Clear::Left : k == 5 ? Clear::Right : Clear(k);
+        return true;
+    case P::BoxSizing:
+        k = keyword(t, n, {"content-box", "border-box"});
+        if (k < 0)
+            return false;
+        s.boxSizing = BoxSizing(k);
+        return true;
+    case P::Visibility:
+        k = keyword(t, n, {"visible", "hidden", "collapse"});
+        if (k < 0)
+            return false;
+        s.visibility = Visibility(k);
+        return true;
+    case P::OverflowX:
+    case P::OverflowY:
+        k = keyword(t, n, {"visible", "hidden", "clip", "scroll", "auto", "overlay", "-webkit-paged-x", "-webkit-paged-y"});
+        if (k < 0)
+            return false;
+        (id == P::OverflowX ? s.overflowX : s.overflowY) = k >= 5 ? Overflow::Auto : Overflow(k);
+        return true;
+    case P::ZIndex:
+        if (keyword(t, n, {"auto"}) == 0) {
+            s.zIndexAuto = true;
+            s.zIndex = 0;
+            return true;
+        }
+        if (!integer(t, n, k))
+            return false;
+        s.zIndexAuto = false;
+        s.zIndex = k;
+        return true;
+    case P::Opacity: {
+        double v;
+        if (n == 1 && t->type == TokenType::Percentage)
+            v = t->number / 100;
+        else if (!css::parseNumber(t, n, v))
+            return false;
+        s.opacity = float(std::clamp(v, 0.0, 1.0));
+        return true;
+    }
+    case P::Top:
+    case P::Right:
+    case P::Bottom:
+    case P::Left: {
+        Length l;
+        if (keyword(t, n, {"auto"}) != 0 && !length(c, t, n, l))
+            return false;
+        (id == P::Top ? s.top : id == P::Right ? s.right : id == P::Bottom ? s.bottom : s.left) = l;
+        return true;
+    }
+    case P::Width:
+        return sizeLength(c, t, n, s.width, false);
+    case P::Height:
+        return sizeLength(c, t, n, s.height, false);
+    case P::MinWidth:
+        return sizeLength(c, t, n, s.minWidth, false);
+    case P::MinHeight:
+        return sizeLength(c, t, n, s.minHeight, false);
+    case P::MaxWidth:
+        return sizeLength(c, t, n, s.maxWidth, true) && !(s.maxWidth.isAuto() && keyword(t, n, {"auto"}) == 0);
+    case P::MaxHeight:
+        return sizeLength(c, t, n, s.maxHeight, true) && !(s.maxHeight.isAuto() && keyword(t, n, {"auto"}) == 0);
+    case P::MarginTop:
+    case P::MarginRight:
+    case P::MarginBottom:
+    case P::MarginLeft: {
+        Length l;
+        if (keyword(t, n, {"auto"}) != 0 && !length(c, t, n, l))
+            return false;
+        s.margin[int(id) - int(P::MarginTop)] = l;
+        return true;
+    }
+    case P::PaddingTop:
+    case P::PaddingRight:
+    case P::PaddingBottom:
+    case P::PaddingLeft:
+        return length(c, t, n, s.padding[int(id) - int(P::PaddingTop)], false);
+    case P::BorderTopWidth:
+    case P::BorderRightWidth:
+    case P::BorderBottomWidth:
+    case P::BorderLeftWidth:
+        return borderWidth(c, t, n, s.borderWidth[int(id) - int(P::BorderTopWidth)]);
+    case P::BorderTopStyle:
+    case P::BorderRightStyle:
+    case P::BorderBottomStyle:
+    case P::BorderLeftStyle:
+        return borderStyle(t, n, s.borderStyle[int(id) - int(P::BorderTopStyle)]);
+    case P::BorderTopColor:
+    case P::BorderRightColor:
+    case P::BorderBottomColor:
+    case P::BorderLeftColor:
+        return color(c, t, n, s.borderColor[int(id) - int(P::BorderTopColor)]);
+    case P::BorderTopLeftRadius:
+    case P::BorderTopRightRadius:
+    case P::BorderBottomRightRadius:
+    case P::BorderBottomLeftRadius: {
+        Part parts[2];
+        std::size_t count = splitValues(t, n, parts, 2);
+        if (count < 1 || count > 2)
+            return false;
+        return length(c, parts[0].t, parts[0].n, s.radius[int(id) - int(P::BorderTopLeftRadius)], false);
+    }
+    case P::OutlineWidth:
+        return borderWidth(c, t, n, s.outlineWidth);
+    case P::OutlineStyle:
+        return borderStyle(t, n, s.outlineStyle, true);
+    case P::OutlineColor:
+        if (keyword(t, n, {"invert"}) == 0) {
+            s.outlineColor = s.color;
+            return true;
+        }
+        return color(c, t, n, s.outlineColor);
+    case P::OutlineOffset: {
+        Length l;
+        if (!length(c, t, n, l) || l.kind != Length::Fixed)
+            return false;
+        s.outlineOffset = l.px;
+        return true;
+    }
+    case P::Color: {
+        bool current = false;
+        Color col;
+        if (!css::parseColor(t, n, col, &current))
+            return false;
+        s.color = current ? c.parent.color : col;
+        return true;
+    }
+    case P::BackgroundColor:
+        return color(c, t, n, s.backgroundColor);
+    case P::BackgroundImage:
+        return backgroundImage(c, t, n, s.backgroundImage);
+    case P::BackgroundRepeat: {
+        Part parts[2];
+        std::size_t count = 0, k2 = 0;
+        while (k2 < n && count < 2) {
+            if (isWs(t[k2])) {
+                ++k2;
+                continue;
+            }
+            if (t[k2].type == TokenType::Comma)
+                break;
+            parts[count++] = Part{t + k2, 1};
+            ++k2;
+        }
+        if (count == 0)
+            return false;
+        int a = keyword(parts[0].t, 1, {"repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"});
+        if (a < 0)
+            return false;
+        if (count == 1) {
+            s.backgroundRepeat = a >= 4 ? BackgroundRepeat::Repeat : BackgroundRepeat(a);
+            return true;
+        }
+        int b = keyword(parts[1].t, 1, {"repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"});
+        if (b < 0 || a == 1 || a == 2 || b == 1 || b == 2)
+            return false;
+        const bool rx = a != 3, ry = b != 3;
+        s.backgroundRepeat = rx && ry ? BackgroundRepeat::Repeat : rx ? BackgroundRepeat::RepeatX
+                             : ry ? BackgroundRepeat::RepeatY : BackgroundRepeat::NoRepeat;
+        return true;
+    }
+    case P::BackgroundPositionX:
+        return position(c, t, n, s.backgroundPositionX, false);
+    case P::BackgroundPositionY:
+        return position(c, t, n, s.backgroundPositionY, true);
+    case P::BackgroundSize: {
+        k = keyword(t, n, {"cover", "contain"});
+        if (k >= 0) {
+            s.backgroundSizeKind = k == 0 ? BackgroundSizeKind::Cover : BackgroundSizeKind::Contain;
+            return true;
+        }
+        Part parts[3];
+        std::size_t count = 0, k2 = 0;
+        while (k2 < n && count < 3) {
+            if (isWs(t[k2])) {
+                ++k2;
+                continue;
+            }
+            if (t[k2].type == TokenType::Comma)
+                break;
+            std::size_t e = css::valueEnd(t, k2, n);
+            parts[count++] = Part{t + k2, e - k2};
+            k2 = e;
+        }
+        if (count == 0 || count > 2)
+            return false;
+        Length w, h;
+        if (keyword(parts[0].t, parts[0].n, {"auto"}) != 0 && !length(c, parts[0].t, parts[0].n, w, false))
+            return false;
+        if (count == 2 && keyword(parts[1].t, parts[1].n, {"auto"}) != 0 && !length(c, parts[1].t, parts[1].n, h, false))
+            return false;
+        s.backgroundSizeKind = BackgroundSizeKind::Lengths;
+        s.backgroundSizeW = w;
+        s.backgroundSizeH = h;
+        return true;
+    }
+    case P::BackgroundClip:
+        k = keyword(t, n, {"border-box", "padding-box", "content-box", "text"});
+        if (k < 0)
+            return false;
+        s.backgroundClip = BackgroundClip(k);
+        return true;
+    case P::FontFamily:
+        return fontFamily(c, t, n);
+    case P::FontSize:
+        return fontSize(c, t, n);
+    case P::FontWeight:
+        return fontWeight(c, t, n);
+    case P::FontStyle: {
+        Part parts[2];
+        std::size_t count = splitValues(t, n, parts, 2);
+        if (count < 1)
+            return false;
+        k = keyword(parts[0].t, parts[0].n, {"normal", "italic", "oblique"});
+        if (k < 0)
+            return false;
+        s.italic = k > 0;
+        return true;
+    }
+    case P::FontVariant:
+        k = keyword(t, n, {"normal", "small-caps", "none"});
+        if (k < 0) {
+            // The other variants (numeric, ligatures) are accepted and not kept.
+            for (std::size_t i = 0; i < n; ++i)
+                if (!isWs(t[i]) && t[i].type != TokenType::Ident)
+                    return false;
+            return true;
+        }
+        s.smallCaps = k == 1;
+        return true;
+    case P::LineHeight:
+        return lineHeight(c, t, n);
+    case P::TextAlign:
+        k = keyword(t, n, {"start", "left", "right", "center", "justify", "end", "-webkit-center", "-internal-center",
+                           "-webkit-left", "-webkit-right", "match-parent", "-webkit-auto", "-moz-center"});
+        if (k < 0)
+            return false;
+        if (k <= 5)
+            s.textAlign = TextAlign(k);
+        else if (k == 6 || k == 7 || k == 12)
+            s.textAlign = TextAlign::Center;
+        else if (k == 8)
+            s.textAlign = TextAlign::Left;
+        else if (k == 9)
+            s.textAlign = TextAlign::Right;
+        else if (k == 10)
+            s.textAlign = c.parent.textAlign;
+        else
+            s.textAlign = TextAlign::Start;
+        return true;
+    case P::TextDecorationLine: {
+        if (keyword(t, n, {"none"}) == 0) {
+            s.textDecorationLine = DecorationNone;
+            return true;
+        }
+        std::uint8_t lines = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (isWs(t[i]))
+                continue;
+            int w = keyword(t + i, 1, {"underline", "overline", "line-through", "blink", "spelling-error", "grammar-error"});
+            if (w < 0)
+                return false;
+            if (w <= 2)
+                lines |= std::uint8_t(1 << w);
+        }
+        s.textDecorationLine = lines;
+        return true;
+    }
+    case P::TextDecorationColor: {
+        bool current = false;
+        if (!color(c, t, n, s.textDecorationColor, &current))
+            return false;
+        s.textDecorationColorCurrent = current;
+        c.decorationColorSet = true;
+        return true;
+    }
+    case P::TextDecorationStyle:
+        return keyword(t, n, {"solid", "double", "dotted", "dashed", "wavy"}) >= 0;
+    case P::TextTransform:
+        k = keyword(t, n, {"none", "uppercase", "lowercase", "capitalize", "full-width"});
+        if (k < 0)
+            return false;
+        s.textTransform = k == 4 ? TextTransform::None : TextTransform(k);
+        return true;
+    case P::TextIndent: {
+        Part parts[3];
+        std::size_t count = splitValues(t, n, parts, 3);
+        if (count < 1)
+            return false;
+        return length(c, parts[0].t, parts[0].n, s.textIndent);
+    }
+    case P::TextOverflow:
+        k = keyword(t, n, {"clip", "ellipsis"});
+        if (k < 0)
+            return false;
+        s.textOverflow = TextOverflow(k);
+        return true;
+    case P::WhiteSpace:
+        k = keyword(t, n, {"normal", "pre", "nowrap", "pre-wrap", "pre-line", "break-spaces", "-webkit-nowrap"});
+        if (k < 0)
+            return false;
+        s.whiteSpace = k == 6 ? WhiteSpace::Nowrap : WhiteSpace(k);
+        return true;
+    case P::WordBreak:
+        k = keyword(t, n, {"normal", "break-all", "keep-all", "break-word", "auto-phrase"});
+        if (k < 0)
+            return false;
+        s.wordBreak = k == 3 || k == 4 ? WordBreak::Normal : WordBreak(k);
+        if (k == 3)
+            s.overflowWrapAnywhere = true;
+        return true;
+    case P::OverflowWrap:
+        k = keyword(t, n, {"normal", "break-word", "anywhere"});
+        if (k < 0)
+            return false;
+        s.overflowWrapAnywhere = k > 0;
+        return true;
+    case P::LetterSpacing:
+    case P::WordSpacing: {
+        float& f = id == P::LetterSpacing ? s.letterSpacing : s.wordSpacing;
+        if (keyword(t, n, {"normal"}) == 0) {
+            f = 0;
+            return true;
+        }
+        Length l;
+        if (!length(c, t, n, l))
+            return false;
+        f = l.resolve(s.fontSize, 0);
+        return true;
+    }
+    case P::VerticalAlign:
+        k = keyword(t, n, {"baseline", "sub", "super", "top", "text-top", "middle", "bottom", "text-bottom"});
+        if (k >= 0) {
+            s.verticalAlign = VerticalAlign(k);
+            return true;
+        }
+        if (!length(c, t, n, s.verticalAlignLength))
+            return false;
+        s.verticalAlign = VerticalAlign::Length;
+        return true;
+    case P::ListStyleType: {
+        if (n == 1 && t->type == TokenType::String) {
+            s.listStyleType = ListStyleType::String;
+            s.listStyleString = arenaString(c.arena, t->text);
+            return true;
+        }
+        bool ok;
+        s.listStyleType = listStyleTypeOf(t, n, ok);
+        return ok;
+    }
+    case P::ListStylePosition:
+        k = keyword(t, n, {"outside", "inside"});
+        if (k < 0)
+            return false;
+        s.listStyleInside = k == 1;
+        return true;
+    case P::ListStyleImage:
+        if (keyword(t, n, {"none"}) == 0) {
+            s.listStyleImage = nullptr;
+            return true;
+        }
+        if (!isUrl(t, n))
+            return false;
+        s.listStyleImage = absoluteUrl(c, urlText(t, n));
+        return true;
+    case P::FlexDirection:
+        k = keyword(t, n, {"row", "row-reverse", "column", "column-reverse"});
+        if (k < 0)
+            return false;
+        s.flexDirection = FlexDirection(k);
+        return true;
+    case P::FlexWrap:
+        k = keyword(t, n, {"nowrap", "wrap", "wrap-reverse"});
+        if (k < 0)
+            return false;
+        s.flexWrap = FlexWrap(k);
+        return true;
+    case P::FlexGrow:
+    case P::FlexShrink: {
+        double v;
+        if (!css::parseNumber(t, n, v) || v < 0)
+            return false;
+        (id == P::FlexGrow ? s.flexGrow : s.flexShrink) = float(v);
+        return true;
+    }
+    case P::FlexBasis:
+        s.flexBasisContent = false;
+        if (keyword(t, n, {"content"}) == 0) {
+            s.flexBasis = Length();
+            s.flexBasisContent = true;
+            return true;
+        }
+        return sizeLength(c, t, n, s.flexBasis, false);
+    case P::Order:
+        return integer(t, n, s.order);
+    case P::JustifyContent:
+        return align(t, n, s.justifyContent);
+    case P::AlignItems:
+        return align(t, n, s.alignItems);
+    case P::AlignSelf:
+        return align(t, n, s.alignSelf);
+    case P::AlignContent:
+        return align(t, n, s.alignContent);
+    case P::JustifyItems:
+        return align(t, n, s.justifyItems);
+    case P::JustifySelf:
+        return align(t, n, s.justifySelf);
+    case P::RowGap:
+    case P::ColumnGap: {
+        Length& l = id == P::RowGap ? s.rowGap : s.columnGap;
+        if (keyword(t, n, {"normal"}) == 0) {
+            l = Length();
+            return true;
+        }
+        return length(c, t, n, l, false);
+    }
+    case P::GridTemplateColumns:
+        return trackList(c, t, n, s.gridColumns);
+    case P::GridTemplateRows:
+        return trackList(c, t, n, s.gridRows);
+    case P::GridAutoColumns:
+        return keyword(t, n, {"none"}) != 0 && trackList(c, t, n, s.gridAutoColumns);
+    case P::GridAutoRows:
+        return keyword(t, n, {"none"}) != 0 && trackList(c, t, n, s.gridAutoRows);
+    case P::GridTemplateAreas: {
+        if (keyword(t, n, {"none"}) == 0) {
+            s.gridAreas = nullptr;
+            return true;
+        }
+        std::string text;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (isWs(t[i]))
+                continue;
+            if (t[i].type != TokenType::String)
+                return false;
+            if (!text.empty())
+                text += '\n';
+            text += t[i].text;
+        }
+        s.gridAreas = arenaString(c.arena, text);
+        return true;
+    }
+    case P::GridAutoFlow: {
+        bool column = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (isWs(t[i]))
+                continue;
+            int w = keyword(t + i, 1, {"row", "column", "dense"});
+            if (w < 0)
+                return false;
+            if (w == 1)
+                column = true;
+        }
+        s.gridAutoFlowColumn = column;
+        return true;
+    }
+    case P::GridColumnStart:
+        return gridLine(c, t, n, s.gridColumnStart, &s.gridColumnStartName);
+    case P::GridColumnEnd:
+        return gridLine(c, t, n, s.gridColumnEnd, nullptr);
+    case P::GridRowStart:
+        return gridLine(c, t, n, s.gridRowStart, &s.gridRowStartName);
+    case P::GridRowEnd:
+        return gridLine(c, t, n, s.gridRowEnd, nullptr);
+    case P::Content:
+        return content(c, t, n);
+    case P::Cursor: {
+        // A list of images with a keyword at the end.
+        const Token* last = nullptr;
+        for (std::size_t i = 0; i < n; ++i)
+            if (t[i].type == TokenType::Ident)
+                last = t + i;
+        if (!last)
+            return false;
+        k = keyword(last, 1, {"auto", "default", "pointer", "text", "move", "not-allowed", "wait", "crosshair", "help", "grab",
+                              "grabbing", "ew-resize", "ns-resize", "none", "progress", "col-resize", "row-resize",
+                              "e-resize", "w-resize", "n-resize", "s-resize", "vertical-text", "copy", "alias",
+                              "context-menu", "cell", "no-drop", "all-scroll", "zoom-in", "zoom-out", "nesw-resize",
+                              "nwse-resize", "ne-resize", "nw-resize", "se-resize", "sw-resize", "hand"});
+        if (k < 0)
+            return false;
+        static const Cursor map[] = {Cursor::Auto, Cursor::Default, Cursor::Pointer, Cursor::Text, Cursor::Move,
+                                     Cursor::NotAllowed, Cursor::Wait, Cursor::Crosshair, Cursor::Help, Cursor::Grab,
+                                     Cursor::Grabbing, Cursor::ResizeEW, Cursor::ResizeNS, Cursor::None, Cursor::Wait,
+                                     Cursor::ResizeEW, Cursor::ResizeNS, Cursor::ResizeEW, Cursor::ResizeEW,
+                                     Cursor::ResizeNS, Cursor::ResizeNS, Cursor::Text, Cursor::Default, Cursor::Default,
+                                     Cursor::Default, Cursor::Crosshair, Cursor::NotAllowed, Cursor::Move,
+                                     Cursor::Default, Cursor::Default, Cursor::Default, Cursor::Default, Cursor::Default,
+                                     Cursor::Default, Cursor::Default, Cursor::Default, Cursor::Pointer};
+        s.cursor = map[k];
+        return true;
+    }
+    case P::PointerEvents:
+        if (n != 1 || t->type != TokenType::Ident)
+            return false;
+        s.pointerEventsNone = isIdent(*t, "none");
+        return true;
+    case P::BoxShadow:
+        return shadow(c, t, n, s.boxShadow, true);
+    case P::TextShadow:
+        return shadow(c, t, n, s.textShadow, false);
+    case P::Transform:
+        return transform(c, t, n, s.transform);
+    case P::BorderCollapse:
+        k = keyword(t, n, {"separate", "collapse"});
+        if (k < 0)
+            return false;
+        s.borderCollapse = k == 1;
+        return true;
+    case P::BorderSpacing: {
+        Part parts[2];
+        std::size_t count = splitValues(t, n, parts, 2);
+        if (count < 1 || count > 2)
+            return false;
+        Length h, v;
+        if (!length(c, parts[0].t, parts[0].n, h, false) || h.kind != Length::Fixed)
+            return false;
+        v = h;
+        if (count == 2 && (!length(c, parts[1].t, parts[1].n, v, false) || v.kind != Length::Fixed))
+            return false;
+        s.borderSpacingH = h.px;
+        s.borderSpacingV = v.px;
+        return true;
+    }
+    case P::TableLayout:
+        k = keyword(t, n, {"auto", "fixed"});
+        if (k < 0)
+            return false;
+        s.tableLayoutFixed = k == 1;
+        return true;
+    case P::CaptionSide:
+        k = keyword(t, n, {"top", "bottom"});
+        if (k < 0)
+            return false;
+        s.captionBottom = k == 1;
+        return true;
+    case P::ObjectFit:
+        k = keyword(t, n, {"fill", "contain", "cover", "none", "scale-down"});
+        if (k < 0)
+            return false;
+        s.objectFit = ObjectFit(k);
+        return true;
+    case P::AspectRatio: {
+        if (keyword(t, n, {"auto"}) == 0) {
+            s.aspectRatio = 0;
+            return true;
+        }
+        Part parts[4];
+        std::size_t count = splitValues(t, n, parts, 4);
+        double a = 0, b = 1;
+        std::size_t i = 0;
+        if (i < count && keyword(parts[i].t, parts[i].n, {"auto"}) == 0)
+            ++i;
+        if (i >= count || !css::parseNumber(parts[i].t, parts[i].n, a))
+            return false;
+        ++i;
+        if (i < count && parts[i].t->type == TokenType::Delim && parts[i].t->delim == '/') {
+            if (i + 1 >= count || !css::parseNumber(parts[i + 1].t, parts[i + 1].n, b) || b <= 0)
+                return false;
+        }
+        s.aspectRatio = a > 0 ? float(a / b) : 0;
+        return true;
+    }
+    case P::Direction:
+        k = keyword(t, n, {"ltr", "rtl"});
+        if (k < 0)
+            return false;
+        s.rtl = k == 1;
+        return true;
+    case P::UserSelect:
+        if (n != 1 || t->type != TokenType::Ident)
+            return false;
+        s.userSelectNone = isIdent(*t, "none");
+        return true;
+    case P::WebkitLineClamp:
+        if (keyword(t, n, {"none"}) == 0) {
+            s.lineClamp = 0;
+            return true;
+        }
+        if (!integer(t, n, k) || k < 1)
+            return false;
+        s.lineClamp = std::uint8_t(std::min(k, 255));
+        return true;
+    case P::TabSize: {
+        double v;
+        if (css::parseNumber(t, n, v) && v >= 0) {
+            s.tabSize = float(v);
+            return true;
+        }
+        Length l;
+        if (!length(c, t, n, l, false) || l.kind != Length::Fixed)
+            return false;
+        s.tabSize = l.px / std::max(1.f, s.fontSize * 0.5f);
+        return true;
+    }
+    case P::Filter:
+    case P::ClipPath:
+        s.hasFilterOrClip = keyword(t, n, {"none"}) != 0;
+        return true;
+    case P::Quotes:
+    case P::CounterReset:
+    case P::CounterIncrement:
+    case P::Resize:
+    case P::Appearance:
+    case P::ColumnCount:
+    case P::Isolation:
+    case P::Contain:
+    case P::ContentVisibility:
+    case P::ColorScheme:
+    case P::AccentColor:
+    case P::CaretColor:
+    case P::Hyphens:
+        return true;  // accepted, not used
+    default:
+        return false;
+    }
+}
+
+/// Copy one property's computed value (for inherit and initial).
+void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s)
+{
+    using P = PropertyId;
+    switch (id) {
+    case P::Display: d.display = s.display; break;
+    case P::Position: d.position = s.position; break;
+    case P::Float: d.floating = s.floating; break;
+    case P::Clear: d.clear = s.clear; break;
+    case P::BoxSizing: d.boxSizing = s.boxSizing; break;
+    case P::Visibility: d.visibility = s.visibility; break;
+    case P::OverflowX: d.overflowX = s.overflowX; break;
+    case P::OverflowY: d.overflowY = s.overflowY; break;
+    case P::ZIndex: d.zIndex = s.zIndex, d.zIndexAuto = s.zIndexAuto; break;
+    case P::Opacity: d.opacity = s.opacity; break;
+    case P::Top: d.top = s.top; break;
+    case P::Right: d.right = s.right; break;
+    case P::Bottom: d.bottom = s.bottom; break;
+    case P::Left: d.left = s.left; break;
+    case P::Width: d.width = s.width; break;
+    case P::Height: d.height = s.height; break;
+    case P::MinWidth: d.minWidth = s.minWidth; break;
+    case P::MinHeight: d.minHeight = s.minHeight; break;
+    case P::MaxWidth: d.maxWidth = s.maxWidth; break;
+    case P::MaxHeight: d.maxHeight = s.maxHeight; break;
+    case P::MarginTop:
+    case P::MarginRight:
+    case P::MarginBottom:
+    case P::MarginLeft: d.margin[int(id) - int(P::MarginTop)] = s.margin[int(id) - int(P::MarginTop)]; break;
+    case P::PaddingTop:
+    case P::PaddingRight:
+    case P::PaddingBottom:
+    case P::PaddingLeft: d.padding[int(id) - int(P::PaddingTop)] = s.padding[int(id) - int(P::PaddingTop)]; break;
+    case P::BorderTopWidth:
+    case P::BorderRightWidth:
+    case P::BorderBottomWidth:
+    case P::BorderLeftWidth:
+        d.borderWidth[int(id) - int(P::BorderTopWidth)] = s.borderWidth[int(id) - int(P::BorderTopWidth)];
+        break;
+    case P::BorderTopStyle:
+    case P::BorderRightStyle:
+    case P::BorderBottomStyle:
+    case P::BorderLeftStyle:
+        d.borderStyle[int(id) - int(P::BorderTopStyle)] = s.borderStyle[int(id) - int(P::BorderTopStyle)];
+        break;
+    case P::BorderTopColor:
+    case P::BorderRightColor:
+    case P::BorderBottomColor:
+    case P::BorderLeftColor:
+        d.borderColor[int(id) - int(P::BorderTopColor)] = s.borderColor[int(id) - int(P::BorderTopColor)];
+        break;
+    case P::BorderTopLeftRadius:
+    case P::BorderTopRightRadius:
+    case P::BorderBottomRightRadius:
+    case P::BorderBottomLeftRadius:
+        d.radius[int(id) - int(P::BorderTopLeftRadius)] = s.radius[int(id) - int(P::BorderTopLeftRadius)];
+        break;
+    case P::OutlineWidth: d.outlineWidth = s.outlineWidth; break;
+    case P::OutlineStyle: d.outlineStyle = s.outlineStyle; break;
+    case P::OutlineColor: d.outlineColor = s.outlineColor; break;
+    case P::OutlineOffset: d.outlineOffset = s.outlineOffset; break;
+    case P::Color: d.color = s.color; break;
+    case P::BackgroundColor: d.backgroundColor = s.backgroundColor; break;
+    case P::BackgroundImage: d.backgroundImage = s.backgroundImage; break;
+    case P::BackgroundRepeat: d.backgroundRepeat = s.backgroundRepeat; break;
+    case P::BackgroundPositionX: d.backgroundPositionX = s.backgroundPositionX; break;
+    case P::BackgroundPositionY: d.backgroundPositionY = s.backgroundPositionY; break;
+    case P::BackgroundSize:
+        d.backgroundSizeKind = s.backgroundSizeKind, d.backgroundSizeW = s.backgroundSizeW, d.backgroundSizeH = s.backgroundSizeH;
+        break;
+    case P::BackgroundClip: d.backgroundClip = s.backgroundClip; break;
+    case P::FontFamily: d.fontFamily = s.fontFamily; break;
+    case P::FontSize: d.fontSize = s.fontSize; break;
+    case P::FontWeight: d.fontWeight = s.fontWeight; break;
+    case P::FontStyle: d.italic = s.italic; break;
+    case P::FontVariant: d.smallCaps = s.smallCaps; break;
+    case P::LineHeight: d.lineHeight = s.lineHeight, d.lineHeightFactor = s.lineHeightFactor; break;
+    case P::TextAlign: d.textAlign = s.textAlign; break;
+    case P::TextDecorationLine: d.textDecorationLine = s.textDecorationLine; break;
+    case P::TextDecorationColor:
+        d.textDecorationColor = s.textDecorationColor, d.textDecorationColorCurrent = s.textDecorationColorCurrent;
+        break;
+    case P::TextTransform: d.textTransform = s.textTransform; break;
+    case P::TextIndent: d.textIndent = s.textIndent; break;
+    case P::TextOverflow: d.textOverflow = s.textOverflow; break;
+    case P::WhiteSpace: d.whiteSpace = s.whiteSpace; break;
+    case P::WordBreak: d.wordBreak = s.wordBreak; break;
+    case P::OverflowWrap: d.overflowWrapAnywhere = s.overflowWrapAnywhere; break;
+    case P::LetterSpacing: d.letterSpacing = s.letterSpacing; break;
+    case P::WordSpacing: d.wordSpacing = s.wordSpacing; break;
+    case P::VerticalAlign: d.verticalAlign = s.verticalAlign, d.verticalAlignLength = s.verticalAlignLength; break;
+    case P::ListStyleType: d.listStyleType = s.listStyleType, d.listStyleString = s.listStyleString; break;
+    case P::ListStylePosition: d.listStyleInside = s.listStyleInside; break;
+    case P::ListStyleImage: d.listStyleImage = s.listStyleImage; break;
+    case P::FlexDirection: d.flexDirection = s.flexDirection; break;
+    case P::FlexWrap: d.flexWrap = s.flexWrap; break;
+    case P::FlexGrow: d.flexGrow = s.flexGrow; break;
+    case P::FlexShrink: d.flexShrink = s.flexShrink; break;
+    case P::FlexBasis: d.flexBasis = s.flexBasis, d.flexBasisContent = s.flexBasisContent; break;
+    case P::Order: d.order = s.order; break;
+    case P::JustifyContent: d.justifyContent = s.justifyContent; break;
+    case P::AlignItems: d.alignItems = s.alignItems; break;
+    case P::AlignSelf: d.alignSelf = s.alignSelf; break;
+    case P::AlignContent: d.alignContent = s.alignContent; break;
+    case P::JustifyItems: d.justifyItems = s.justifyItems; break;
+    case P::JustifySelf: d.justifySelf = s.justifySelf; break;
+    case P::RowGap: d.rowGap = s.rowGap; break;
+    case P::ColumnGap: d.columnGap = s.columnGap; break;
+    case P::GridTemplateColumns: d.gridColumns = s.gridColumns; break;
+    case P::GridTemplateRows: d.gridRows = s.gridRows; break;
+    case P::GridTemplateAreas: d.gridAreas = s.gridAreas; break;
+    case P::GridAutoFlow: d.gridAutoFlowColumn = s.gridAutoFlowColumn; break;
+    case P::GridAutoColumns: d.gridAutoColumns = s.gridAutoColumns; break;
+    case P::GridAutoRows: d.gridAutoRows = s.gridAutoRows; break;
+    case P::GridColumnStart: d.gridColumnStart = s.gridColumnStart, d.gridColumnStartName = s.gridColumnStartName; break;
+    case P::GridColumnEnd: d.gridColumnEnd = s.gridColumnEnd; break;
+    case P::GridRowStart: d.gridRowStart = s.gridRowStart, d.gridRowStartName = s.gridRowStartName; break;
+    case P::GridRowEnd: d.gridRowEnd = s.gridRowEnd; break;
+    case P::Content: d.content = s.content, d.contentImage = s.contentImage; break;
+    case P::Cursor: d.cursor = s.cursor; break;
+    case P::PointerEvents: d.pointerEventsNone = s.pointerEventsNone; break;
+    case P::BoxShadow: d.boxShadow = s.boxShadow; break;
+    case P::TextShadow: d.textShadow = s.textShadow; break;
+    case P::Transform: d.transform = s.transform; break;
+    case P::BorderCollapse: d.borderCollapse = s.borderCollapse; break;
+    case P::BorderSpacing: d.borderSpacingH = s.borderSpacingH, d.borderSpacingV = s.borderSpacingV; break;
+    case P::TableLayout: d.tableLayoutFixed = s.tableLayoutFixed; break;
+    case P::CaptionSide: d.captionBottom = s.captionBottom; break;
+    case P::ObjectFit: d.objectFit = s.objectFit; break;
+    case P::AspectRatio: d.aspectRatio = s.aspectRatio; break;
+    case P::Direction: d.rtl = s.rtl; break;
+    case P::UserSelect: d.userSelectNone = s.userSelectNone; break;
+    case P::WebkitLineClamp: d.lineClamp = s.lineClamp; break;
+    case P::TabSize: d.tabSize = s.tabSize; break;
+    case P::Filter:
+    case P::ClipPath: d.hasFilterOrClip = s.hasFilterOrClip; break;
+    default: break;
+    }
+}
+
+void inheritFrom(ComputedStyle& d, const ComputedStyle& p)
+{
+    d.color = p.color;
+    d.fontFamily = p.fontFamily;
+    d.fontSize = p.fontSize;
+    d.fontWeight = p.fontWeight;
+    d.italic = p.italic;
+    d.smallCaps = p.smallCaps;
+    d.lineHeight = p.lineHeight;
+    d.lineHeightFactor = p.lineHeightFactor;
+    d.textAlign = p.textAlign;
+    d.whiteSpace = p.whiteSpace;
+    d.textTransform = p.textTransform;
+    d.textIndent = p.textIndent;
+    d.letterSpacing = p.letterSpacing;
+    d.wordSpacing = p.wordSpacing;
+    d.visibility = p.visibility;
+    d.listStyleType = p.listStyleType;
+    d.listStyleInside = p.listStyleInside;
+    d.listStyleString = p.listStyleString;
+    d.listStyleImage = p.listStyleImage;
+    d.cursor = p.cursor;
+    d.pointerEventsNone = p.pointerEventsNone;
+    d.wordBreak = p.wordBreak;
+    d.overflowWrapAnywhere = p.overflowWrapAnywhere;
+    d.borderCollapse = p.borderCollapse;
+    d.borderSpacingH = p.borderSpacingH;
+    d.borderSpacingV = p.borderSpacingV;
+    d.captionBottom = p.captionBottom;
+    d.rtl = p.rtl;
+    d.userSelectNone = p.userSelectNone;
+    d.textShadow = p.textShadow;
+    d.tabSize = p.tabSize;
+    d.vars = p.vars;
+    d.decorationsInEffect = p.decorationsInEffect;
+    d.decorationColorInEffect = p.decorationColorInEffect;
+    d.isLink = p.isLink;
+    d.font = p.font;
+}
+
+ComputedStyle makeInitial()
+{
+    ComputedStyle s;
+    for (Color& c : s.borderColor)
+        c = s.color;
+    s.outlineColor = s.color;
+    s.textDecorationColor = s.color;
+    return s;
+}
+
+const PropertyId kFontProperties[] = {PropertyId::FontSize, PropertyId::FontFamily, PropertyId::FontWeight,
+                                      PropertyId::FontStyle, PropertyId::FontVariant};
+
+bool isFontProperty(PropertyId id)
+{
+    return std::find(std::begin(kFontProperties), std::end(kFontProperties), id) != std::end(kFontProperties);
+}
+
+// ----------------------------------------------------------------------------------- presentational hints ---
+
+// The value of a legacy dimension attribute ("100", "50%", "100px"): "100px", "50%", or empty.
+std::string dimension(std::string_view v)
+{
+    v = trimSpace(v);
+    std::size_t k = 0;
+    while (k < v.size() && (isAsciiDigit(v[k]) || v[k] == '.'))
+        ++k;
+    if (k == 0)
+        return std::string();
+    std::string number(v.substr(0, k));
+    if (k < v.size() && v[k] == '%')
+        return number + "%";
+    return number + "px";
+}
+
+std::string legacyColor(std::string_view v)
+{
+    v = trimSpace(v);
+    if (v.empty())
+        return std::string();
+    bool hex = v.size() == 6 || v.size() == 3;
+    for (char ch : v)
+        hex = hex && isAsciiHex(ch);
+    if (hex)
+        return "#" + std::string(v);
+    for (char ch : v)
+        if (!(isAsciiAlpha(ch) || isAsciiDigit(ch) || ch == '#' || ch == '(' || ch == ')' || ch == ',' || ch == ' ' || ch == '.'))
+            return std::string();
+    return std::string(v);
+}
+
+std::string hintsFor(const Element& e)
+{
+    if (!e.isHtml() || e.attributes().size() == 0)
+        return std::string();
+    std::string out;
+    auto add = [&](const char* prop, const std::string& value) {
+        if (value.empty())
+            return;
+        out += prop;
+        out += ':';
+        out += value;
+        out += ';';
+    };
+    auto attr = [&](Atom name) { return e.attribute(name); };
+    auto has = [&](Atom name) { return e.hasAttribute(name); };
+    const Atom tag = e.localName();
+    const bool sized = tag == names::img || tag == names::table || tag == names::td || tag == names::th || tag == names::col || tag == names::iframe || tag == names::embed ||
+                       tag == names::object || tag == names::video || tag == names::canvas || tag == names::hr || tag == names::colgroup ||
+                       (tag == names::input && equalsIgnoringCase(e.attribute(names::type), "image"));
+    if (sized) {
+        if (has(names::width))
+            add("width", dimension(attr(names::width)));
+        if (has(names::height) && tag != names::hr)
+            add("height", dimension(attr(names::height)));
+    }
+    if (tag == names::body || tag == names::table || tag == names::td || tag == names::th || tag == names::tr || tag == names::tbody || tag == names::thead || tag == names::tfoot) {
+        if (has(names::bgcolor))
+            add("background-color", legacyColor(attr(names::bgcolor)));
+        if (has(names::background))
+            add("background-image", "url(\"" + std::string(attr(names::background)) + "\")");
+    }
+    if (tag == names::body && has(names::text))
+        add("color", legacyColor(attr(names::text)));
+    if (tag == names::font) {
+        if (has(names::color))
+            add("color", legacyColor(attr(names::color)));
+        if (has(names::face))
+            add("font-family", std::string(attr(names::face)));
+        if (has(names::size)) {
+            std::string_view v = trimSpace(attr(names::size));
+            int base = 3, value = 0;
+            bool relative = !v.empty() && (v[0] == '+' || v[0] == '-');
+            std::size_t k = relative ? 1 : 0;
+            while (k < v.size() && isAsciiDigit(v[k]))
+                value = value * 10 + (v[k++] - '0');
+            if (k > (relative ? 1u : 0u)) {
+                int sizeIndex = relative ? (v[0] == '+' ? base + value : base - value) : value;
+                sizeIndex = std::clamp(sizeIndex, 1, 7);
+                static const char* sizes[] = {"", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"};
+                add("font-size", sizes[sizeIndex]);
+            }
+        }
+    }
+    if (has(names::align)) {
+        std::string a = asciiLower(trimSpace(attr(names::align)));
+        if (tag == names::img || tag == names::iframe || tag == names::embed || tag == names::object || tag == names::input || tag == names::video) {
+            if (a == "left" || a == "right")
+                add("float", a);
+            else if (a == "middle" || a == "absmiddle" || a == "center")
+                add("vertical-align", "middle");
+            else if (a == "top" || a == "bottom" || a == "texttop")
+                add("vertical-align", a == "texttop" ? "text-top" : a);
+        } else if (tag == names::table || tag == names::hr) {
+            if (a == "center")
+                out += "margin-left:auto;margin-right:auto;";
+            else if (a == "left" || a == "right")
+                add(tag == names::table ? "float" : "margin-left", tag == names::table ? a : (a == "right" ? "auto" : "0"));
+        } else if (a == "center" || a == "middle") {
+            add("text-align", "-internal-center");
+        } else if (a == "left" || a == "right" || a == "justify") {
+            add("text-align", a);
+        }
+    }
+    if ((tag == names::td || tag == names::th || tag == names::tr || tag == names::tbody || tag == names::thead || tag == names::tfoot || tag == names::col) && has(names::valign)) {
+        std::string v = asciiLower(trimSpace(attr(names::valign)));
+        if (v == "top" || v == "middle" || v == "bottom" || v == "baseline")
+            add("vertical-align", v);
+    }
+    if ((tag == names::td || tag == names::th) && has(names::nowrap))
+        add("white-space", "nowrap");
+    if (tag == names::table) {
+        if (has(names::cellspacing))
+            add("border-spacing", dimension(attr(names::cellspacing)));
+        if (has(names::border)) {
+            std::string w = dimension(attr(names::border));
+            if (w.empty())
+                w = "1px";
+            add("border-width", w);
+            if (w != "0px")
+                add("border-style", "outset");
+        }
+    }
+    if (tag == names::td || tag == names::th) {
+        // names::cellpadding of the table.
+        for (const Element* p = e.parentElement(); p; p = p->parentElement()) {
+            if (p->localName() == names::table) {
+                if (p->hasAttribute(names::cellpadding))
+                    add("padding", dimension(p->attribute(names::cellpadding)));
+                break;
+            }
+        }
+    }
+    if ((tag == names::img || tag == names::object) && has(names::border)) {
+        std::string w = dimension(attr(names::border));
+        if (!w.empty())
+            out += "border-width:" + w + ";border-style:solid;";
+    }
+    if (tag == names::hr) {
+        if (has(names::width))
+            add("width", dimension(attr(names::width)));
+        if (has(names::size)) {
+            std::string h = dimension(attr(names::size));
+            if (!h.empty())
+                out += "height:" + h + ";border-width:0;";
+        }
+        if (has(names::color)) {
+            std::string value = legacyColor(attr(names::color));
+            if (!value.empty())
+                out += "border-style:solid;border-color:" + value + ";background-color:" + value + ";";
+        }
+    }
+    if ((tag == names::ul || tag == names::ol || tag == names::li) && has(names::type)) {
+        std::string_view v = trimSpace(attr(names::type));
+        const char* t = v == "1" ? "decimal" : v == "a" ? "lower-alpha" : v == "A" ? "upper-alpha" : v == "i" ? "lower-roman"
+                        : v == "I" ? "upper-roman" : equalsIgnoringCase(v, "disc") ? "disc"
+                        : equalsIgnoringCase(v, "circle") ? "circle" : equalsIgnoringCase(v, "square") ? "square" : "";
+        if (*t)
+            add("list-style-type", t);
+    }
+    if (has(names::dir_attr)) {
+        std::string d = asciiLower(trimSpace(attr(names::dir_attr)));
+        if (d == "rtl" || d == "ltr")
+            add("direction", d);
+    }
+    if (tag == names::iframe) {
+        Atom frameborder = e.document().atoms().find("frameborder");
+        if (frameborder && e.attribute(frameborder) == "0")
+            add("border", "none");
+    }
+    if (tag == names::textarea || tag == names::input || tag == names::select) {
+        // Nothing beyond the browser's style sheet.
+    }
+    return out;
+}
+
+// ------------------------------------------------------------------------------------------------- cascade ---
+
+struct RuleRef
+{
+    const css::Selector* selector;
+    const css::StyleRule* rule;
+    std::uint32_t order;
+    std::uint16_t sheet;  ///< index into Impl::sheets
+    bool userAgent;
+};
+
+struct SheetEntry
+{
+    const css::StyleSheet* sheet;
+    std::vector<std::int8_t> conditions;  ///< -1: not evaluated yet
+};
+
+struct Applied
+{
+    const css::Declaration* decl;
+    const Token* tokens;  ///< the token array of the declaration's sheet or block
+    const Url* base;
+    std::uint16_t shorthandSlot;  ///< 0xFFFF: a longhand; else the index of the expanded shorthand
+};
+
+}  // namespace
+
+struct StyleResolver::Impl
+{
+    Document& doc;
+    StyleEnvironment env;
+    mem::Arena& arena;
+    std::vector<SheetEntry> sheets;
+    std::unordered_map<const AtomData*, std::vector<RuleRef>> byId, byClass, byTag;
+    std::vector<RuleRef> universal;
+    std::uint32_t order = 0;
+    float rootFontSize = 16;
+    Url documentUrl;
+
+    // Per element; kept to reuse their memory.
+    std::vector<const RuleRef*> matched;
+    std::vector<const RuleRef*> before, after;
+    std::vector<Applied> applied;
+    std::vector<Token> substituted;
+
+    Impl(Document& d, const StyleEnvironment& e, mem::Arena& a) : doc(d), env(e), arena(a) {}
+
+    void addSheet(const css::StyleSheet& sheet, bool userAgent, int depth)
+    {
+        if (depth > 8 || !css::evaluate(sheet.media, env.media))
+            return;
+        for (const css::ImportRule& imp : sheet.imports) {
+            if (!imp.sheet || !css::evaluate(imp.media, env.media))
+                continue;
+            bool ok = true;
+            for (const auto& list : sheet.conditions[imp.condition])
+                ok = ok && css::evaluate(list, env.media);
+            if (ok)
+                addSheet(*imp.sheet, userAgent, depth + 1);
+        }
+        const std::uint16_t index = std::uint16_t(sheets.size());
+        sheets.push_back(SheetEntry{&sheet, std::vector<std::int8_t>(sheet.conditions.size(), -1)});
+        sheets.back().conditions[0] = 1;
+        for (const css::StyleRule& rule : sheet.rules) {
+            for (const css::Selector& sel : rule.selectors) {
+                RuleRef ref{&sel, &rule, order++, index, userAgent};
+                if (sel.compounds.empty())
+                    continue;
+                const css::Compound& last = sel.compounds.back();
+                const css::SimpleSelector* key = nullptr;
+                for (const css::SimpleSelector& s : last.simples) {
+                    if (s.match == css::Match::Id) {
+                        key = &s;
+                        break;
+                    }
+                    if (s.match == css::Match::Class && (!key || key->match == css::Match::Tag))
+                        key = &s;
+                    else if (s.match == css::Match::Tag && !key)
+                        key = &s;
+                }
+                if (!key)
+                    universal.push_back(ref);
+                else if (key->match == css::Match::Id)
+                    byId[key->name.data()].push_back(ref);
+                else if (key->match == css::Match::Class)
+                    byClass[key->name.data()].push_back(ref);
+                else
+                    byTag[key->name.data()].push_back(ref);
+            }
+        }
+    }
+
+    bool conditionHolds(const RuleRef& r)
+    {
+        SheetEntry& entry = sheets[r.sheet];
+        std::int8_t& cached = entry.conditions[r.rule->condition];
+        if (cached < 0) {
+            bool ok = true;
+            for (const auto& list : entry.sheet->conditions[r.rule->condition])
+                ok = ok && css::evaluate(list, env.media);
+            cached = ok ? 1 : 0;
+        }
+        return cached == 1;
+    }
+
+    void collect(const Element& e)
+    {
+        matched.clear();
+        before.clear();
+        after.clear();
+        css::MatchContext context;
+        auto consider = [&](const std::vector<RuleRef>& list) {
+            for (const RuleRef& r : list) {
+                if (!conditionHolds(r) || !css::matches(*r.selector, e, context))
+                    continue;
+                switch (r.selector->pseudoElement) {
+                case css::Pseudo::None: matched.push_back(&r); break;
+                case css::Pseudo::Before: before.push_back(&r); break;
+                case css::Pseudo::After: after.push_back(&r); break;
+                default: break;
+                }
+            }
+        };
+        auto lookup = [&](std::unordered_map<const AtomData*, std::vector<RuleRef>>& map, Atom key) {
+            if (!key)
+                return;
+            auto it = map.find(key.data());
+            if (it != map.end())
+                consider(it->second);
+        };
+        lookup(byId, e.id());
+        for (Atom c : e.classes())
+            lookup(byClass, c);
+        lookup(byTag, e.localName());
+        consider(universal);
+    }
+
+    static void sortRules(std::vector<const RuleRef*>& list)
+    {
+        std::sort(list.begin(), list.end(), [](const RuleRef* a, const RuleRef* b) {
+            if (a->userAgent != b->userAgent)
+                return a->userAgent;
+            if (a->selector->specificity != b->selector->specificity)
+                return a->selector->specificity < b->selector->specificity;
+            return a->order < b->order;
+        });
+    }
+
+    // The declarations in cascade order, lowest first.
+    void orderDeclarations(const std::vector<const RuleRef*>& rules, const css::DeclarationBlock* inlineStyle,
+               const css::DeclarationBlock* hints)
+    {
+        applied.clear();
+        auto addRule = [&](const RuleRef* r, bool important) {
+            const css::StyleSheet& sheet = *sheets[r->sheet].sheet;
+            for (std::uint32_t k = 0; k < r->rule->declCount; ++k) {
+                const css::Declaration& d = sheet.decls[r->rule->declBegin + k];
+                if (d.important == important)
+                    applied.push_back(Applied{&d, sheet.tokens.data(), &sheet.baseUrl, 0xFFFF});
+            }
+        };
+        auto addBlock = [&](const css::DeclarationBlock* block, bool important) {
+            if (!block)
+                return;
+            for (const css::Declaration& d : block->decls)
+                if (d.important == important)
+                    applied.push_back(Applied{&d, block->tokens.data(), &documentUrl, 0xFFFF});
+        };
+        // Normal: the browser, the hints, the page, the style attribute.
+        for (const RuleRef* r : rules)
+            if (r->userAgent)
+                addRule(r, false);
+        addBlock(hints, false);
+        for (const RuleRef* r : rules)
+            if (!r->userAgent)
+                addRule(r, false);
+        addBlock(inlineStyle, false);
+        // Important: the page, the style attribute, then the browser.
+        for (const RuleRef* r : rules)
+            if (!r->userAgent)
+                addRule(r, true);
+        addBlock(inlineStyle, true);
+        for (const RuleRef* r : rules)
+            if (r->userAgent)
+                addRule(r, true);
+    }
+
+    // ---- custom properties ----
+
+    static const CustomProperty* findVar(const CustomProperties* vars, Atom name)
+    {
+        if (!vars)
+            return nullptr;
+        const CustomProperty* b = vars->items;
+        const CustomProperty* e = vars->items + vars->count;
+        auto it = std::lower_bound(b, e, name.data(), [](const CustomProperty& p, const AtomData* n) { return p.name.data() < n; });
+        return it != e && it->name == name ? it : nullptr;
+    }
+
+    // Replace var() and env() in [t, t+n) into `out`. False when a var() has no value and no fallback.
+    bool substitute(const Token* t, std::size_t n, const CustomProperties* vars, std::vector<Token>& out, int depth)
+    {
+        if (depth > 16)
+            return false;
+        for (std::size_t k = 0; k < n; ++k) {
+            const Token& tok = t[k];
+            const bool isVar = tok.type == TokenType::Function && equalsIgnoringCase(tok.text, "var");
+            const bool isEnv = tok.type == TokenType::Function && equalsIgnoringCase(tok.text, "env");
+            if (!isVar && !isEnv) {
+                out.push_back(tok);
+                continue;
+            }
+            std::size_t close = css::valueEnd(t, k, n) - 1;  // the ")"
+            std::size_t j = k + 1;
+            while (j < close && isWs(t[j]))
+                ++j;
+            std::size_t comma = j;
+            while (comma < close && t[comma].type != TokenType::Comma)
+                ++comma;
+            bool done = false;
+            if (isVar && j < close && t[j].type == TokenType::Ident) {
+                Atom name = doc.atoms().find(t[j].text);
+                if (const CustomProperty* p = name ? findVar(vars, name) : nullptr) {
+                    if (!substitute(p->tokens, p->count, vars, out, depth + 1))
+                        return false;
+                    done = true;
+                }
+            }
+            if (!done && isEnv && j < close && t[j].type == TokenType::Ident &&
+                startsWithIgnoringCase(t[j].text, "safe-area-inset-")) {
+                Token zero;
+                zero.type = TokenType::Dimension;
+                zero.unit = Unit::Px;
+                zero.number = 0;
+                zero.text = "px";
+                out.push_back(zero);
+                done = true;
+            }
+            if (!done) {
+                if (comma >= close)
+                    return false;
+                if (!substitute(t + comma + 1, close - comma - 1, vars, out, depth + 1))
+                    return false;
+            }
+            k = close;
+        }
+        return true;
+    }
+
+    const CustomProperties* computeVars(const CustomProperties* inherited)
+    {
+        // The custom declarations that win, by name.
+        std::vector<const Applied*> winners;
+        for (const Applied& a : applied) {
+            if (a.decl->id != PropertyId::Custom)
+                continue;
+            auto it = std::find_if(winners.begin(), winners.end(), [&](const Applied* w) { return w->decl->custom == a.decl->custom; });
+            if (it != winners.end())
+                *it = &a;
+            else
+                winners.push_back(&a);
+        }
+        if (winners.empty())
+            return inherited;
+        // Merge with the inherited ones, sorted by name pointer.
+        std::vector<CustomProperty> items;
+        if (inherited)
+            items.assign(inherited->items, inherited->items + inherited->count);
+        auto set = [&](Atom name, const Token* tokens, std::uint32_t count) {
+            auto it = std::lower_bound(items.begin(), items.end(), name.data(),
+                                       [](const CustomProperty& p, const AtomData* n) { return p.name.data() < n; });
+            if (it != items.end() && it->name == name) {
+                it->tokens = tokens;
+                it->count = count;
+            } else {
+                items.insert(it, CustomProperty{name, tokens, count});
+            }
+        };
+        auto remove = [&](Atom name) {
+            auto it = std::find_if(items.begin(), items.end(), [&](const CustomProperty& p) { return p.name == name; });
+            if (it != items.end())
+                items.erase(it);
+        };
+        // Values without var() first, so the others can use them.
+        for (int pass = 0; pass < 2; ++pass) {
+            for (const Applied* w : winners) {
+                const css::Declaration& d = *w->decl;
+                const Token* t = w->tokens + d.begin;
+                if (d.hasVar != (pass == 1))
+                    continue;
+                if (isCssWide(t + (d.count && isWs(t[0]) ? 1 : 0), d.count - (d.count && isWs(t[0]) ? 1 : 0))) {
+                    std::string_view word = t[d.count && isWs(t[0]) ? 1 : 0].text;
+                    if (equalsIgnoringCase(word, "initial"))
+                        remove(d.custom);
+                    else if (const CustomProperty* p = findVar(inherited, d.custom))
+                        set(d.custom, p->tokens, p->count);
+                    else
+                        remove(d.custom);
+                    continue;
+                }
+                if (!d.hasVar) {
+                    set(d.custom, t, d.count);
+                    continue;
+                }
+                // Resolve against the values so far; the result lives in the arena.
+                CustomProperties* view = nullptr;
+                if (!items.empty()) {
+                    view = static_cast<CustomProperties*>(arena.allocate(
+                        sizeof(CustomProperties) + sizeof(CustomProperty) * (items.size() - 1), alignof(CustomProperties)));
+                    view->count = std::uint32_t(items.size());
+                    std::copy(items.begin(), items.end(), view->items);
+                }
+                std::vector<Token> out;
+                if (!substitute(t, d.count, view, out, 0)) {
+                    remove(d.custom);
+                    continue;
+                }
+                Token* stored = arena.allocateArray<Token>(std::max<std::size_t>(out.size(), 1));
+                std::copy(out.begin(), out.end(), stored);
+                set(d.custom, stored, std::uint32_t(out.size()));
+            }
+        }
+        if (items.empty())
+            return nullptr;
+        auto* result = static_cast<CustomProperties*>(
+            arena.allocate(sizeof(CustomProperties) + sizeof(CustomProperty) * (items.size() - 1), alignof(CustomProperties)));
+        result->count = std::uint32_t(items.size());
+        std::copy(items.begin(), items.end(), result->items);
+        return result;
+    }
+
+    // ---- computing ----
+
+    ComputedStyle* compute(const Element& element, const ComputedStyle* parentStyle, const std::vector<const RuleRef*>& rules,
+                           const css::DeclarationBlock* inlineStyle, const css::DeclarationBlock* hints, bool pseudo)
+    {
+        static const ComputedStyle& initial = StyleResolver::initialStyle();
+        const ComputedStyle& parent = parentStyle ? *parentStyle : initial;
+        auto* s = arena.create<ComputedStyle>(initial);
+        if (parentStyle)
+            inheritFrom(*s, parent);
+        orderDeclarations(rules, inlineStyle, hints);
+        s->vars = computeVars(parent.vars);
+
+        // The winner of each longhand.
+        static thread_local std::vector<const Applied*> winner;
+        winner.assign(css::kLonghandCount, nullptr);
+        // Shorthands with var(): expanded once each, here.
+        struct Expanded
+        {
+            std::vector<Token> tokens;
+            std::vector<std::pair<PropertyId, std::pair<std::uint32_t, std::uint32_t>>> parts;
+            bool valid = false;
+        };
+        std::vector<Expanded> expanded;
+        static thread_local std::vector<Applied> shorthandApplied;
+        shorthandApplied.clear();
+        shorthandApplied.reserve(applied.size());
+        for (const Applied& a : applied) {
+            const PropertyId id = a.decl->id;
+            if (css::isLonghand(id)) {
+                winner[std::size_t(id)] = &a;
+            } else if (css::isShorthand(id)) {
+                Expanded ex;
+                const bool ok = substitute(a.tokens + a.decl->begin, a.decl->count, s->vars, ex.tokens, 0);
+                if (ok) {
+                    // Trim the ends.
+                    while (!ex.tokens.empty() && isWs(ex.tokens.back()))
+                        ex.tokens.pop_back();
+                    std::size_t lead = 0;
+                    while (lead < ex.tokens.size() && isWs(ex.tokens[lead]))
+                        ++lead;
+                    ex.tokens.erase(ex.tokens.begin(), ex.tokens.begin() + std::ptrdiff_t(lead));
+                    ex.tokens.reserve(ex.tokens.size() + 16);
+                    ex.valid = !ex.tokens.empty() &&
+                               css::expandShorthand(id, ex.tokens, 0, std::uint32_t(ex.tokens.size()),
+                                                    [&](PropertyId p, std::uint32_t b, std::uint32_t c) {
+                                                        ex.parts.push_back({p, {b, c}});
+                                                    });
+                }
+                if (!ex.valid) {
+                    // Invalid at computed-value time: its longhands are unset.
+                    Token unset;
+                    unset.type = TokenType::Ident;
+                    unset.text = "unset";
+                    ex.tokens.assign(1, unset);
+                    ex.parts.clear();
+                    std::vector<Token> probe(1, unset);
+                    css::expandShorthand(id, probe, 0, 1, [&](PropertyId p, std::uint32_t, std::uint32_t) {
+                        ex.parts.push_back({p, {0, 1}});
+                    });
+                }
+                const std::uint16_t slot = std::uint16_t(expanded.size());
+                expanded.push_back(std::move(ex));
+                Applied copy = a;
+                copy.shorthandSlot = slot;
+                shorthandApplied.push_back(copy);
+                for (const auto& part : expanded.back().parts)
+                    winner[std::size_t(part.first)] = &shorthandApplied.back();
+            }
+        }
+
+        Ctx c{*s, parent, arena, &documentUrl, css::LengthContext(), &element};
+        c.lc.rootFontSize = rootFontSize;
+        c.lc.viewportWidth = env.media.width;
+        c.lc.viewportHeight = env.media.height;
+        std::bitset<css::kLonghandCount> specified;
+
+        auto run = [&](PropertyId id) {
+            const Applied* a = winner[std::size_t(id)];
+            if (!a)
+                return;
+            specified.set(std::size_t(id));
+            const Token* t;
+            std::size_t n;
+            bool fromVar = false;
+            if (a->shorthandSlot != 0xFFFF) {
+                const Expanded& ex = expanded[a->shorthandSlot];
+                auto it = std::find_if(ex.parts.begin(), ex.parts.end(), [&](const auto& p) { return p.first == id; });
+                if (it == ex.parts.end())
+                    return;
+                t = ex.tokens.data() + it->second.first;
+                n = it->second.second;
+                fromVar = true;
+            } else if (a->decl->hasVar) {
+                substituted.clear();
+                if (!substitute(a->tokens + a->decl->begin, a->decl->count, s->vars, substituted, 0)) {
+                    substituted.clear();
+                    Token unset;
+                    unset.type = TokenType::Ident;
+                    unset.text = "unset";
+                    substituted.push_back(unset);
+                }
+                while (!substituted.empty() && isWs(substituted.back()))
+                    substituted.pop_back();
+                std::size_t lead = 0;
+                while (lead < substituted.size() && isWs(substituted[lead]))
+                    ++lead;
+                t = substituted.data() + lead;
+                n = substituted.size() - lead;
+                fromVar = true;
+            } else {
+                t = a->tokens + a->decl->begin;
+                n = a->decl->count;
+            }
+            c.base = a->base;
+            int wide = keyword(t, n, {"inherit", "initial", "unset", "revert", "revert-layer"});
+            if (wide < 0 && !apply(id, t, n, c)) {
+                // Only values from var() can fail here; they act as unset.
+                wide = fromVar ? 2 : -1;
+                if (wide < 0)
+                    return;
+            }
+            if (wide < 0)
+                return;
+            const bool inherit = wide == 0 || ((wide == 2 || wide >= 3) && css::isInherited(id));
+            if (inherit) {
+                copyProperty(id, *s, parent);
+            } else {
+                copyProperty(id, *s, initial);
+                // The colors whose initial value is currentcolor.
+                if (id >= PropertyId::BorderTopColor && id <= PropertyId::BorderLeftColor)
+                    s->borderColor[int(id) - int(PropertyId::BorderTopColor)] = s->color;
+                else if (id == PropertyId::OutlineColor)
+                    s->outlineColor = s->color;
+                else if (id == PropertyId::TextDecorationColor)
+                    s->textDecorationColorCurrent = true;
+            }
+        };
+
+        // Font size first (em of the other properties), then the font, the color, and the rest.
+        c.lc.fontSize = parent.fontSize;
+        run(PropertyId::FontSize);
+        if (env.minimumFontSize > 0 && s->fontSize < env.minimumFontSize)
+            s->fontSize = env.minimumFontSize;
+        c.lc.fontSize = s->fontSize;
+        c.lc.lineHeight = s->fontSize * 1.2f;
+        for (PropertyId p : kFontProperties)
+            if (p != PropertyId::FontSize)
+                run(p);
+        run(PropertyId::LineHeight);
+        c.lc.lineHeight = s->usedLineHeight(s->fontSize * 1.2f);
+        run(PropertyId::Color);
+        for (std::size_t k = 0; k < css::kLonghandCount; ++k) {
+            const PropertyId id = PropertyId(k);
+            if (isFontProperty(id) || id == PropertyId::LineHeight || id == PropertyId::Color)
+                continue;
+            run(id);
+        }
+        for (PropertyId p : kFontProperties)
+            if (specified.test(std::size_t(p))) {
+                s->font = nullptr;
+                break;
+            }
+
+        // currentcolor where nothing was given.
+        for (int side = 0; side < 4; ++side)
+            if (!specified.test(std::size_t(PropertyId::BorderTopColor) + std::size_t(side)))
+                s->borderColor[side] = s->color;
+        if (!specified.test(std::size_t(PropertyId::OutlineColor)))
+            s->outlineColor = s->color;
+        if (s->textDecorationColorCurrent)
+            s->textDecorationColor = s->color;
+
+        finish(element, *s, parent, parentStyle == nullptr, pseudo);
+        return s;
+    }
+
+    void finish(const Element& element, ComputedStyle& s, const ComputedStyle& parent, bool isRoot, bool pseudo)
+    {
+        s.originalDisplay = s.display;
+        if (s.isOutOfFlow())
+            s.floating = FloatType::None;
+        // Blockification.
+        const bool flexOrGridItem = !isRoot && !pseudo &&
+                                    (parent.display == Display::Flex || parent.display == Display::InlineFlex ||
+                                     parent.display == Display::Grid || parent.display == Display::InlineGrid);
+        const bool pseudoInFlex = pseudo && (parent.display == Display::Flex || parent.display == Display::InlineFlex ||
+                                             parent.display == Display::Grid || parent.display == Display::InlineGrid);
+        if (isRoot || s.isFloating() || s.isOutOfFlow() || flexOrGridItem || pseudoInFlex) {
+            switch (s.display) {
+            case Display::Inline:
+            case Display::InlineBlock:
+            case Display::TableRowGroup:
+            case Display::TableHeaderGroup:
+            case Display::TableFooterGroup:
+            case Display::TableRow:
+            case Display::TableCell:
+            case Display::TableColumn:
+            case Display::TableColumnGroup:
+            case Display::TableCaption: s.display = Display::Block; break;
+            case Display::InlineFlex: s.display = Display::Flex; break;
+            case Display::InlineGrid: s.display = Display::Grid; break;
+            case Display::InlineTable: s.display = Display::Table; break;
+            case Display::Contents:
+                if (isRoot)
+                    s.display = Display::Block;
+                break;
+            default: break;
+            }
+        }
+        // Text decorations reach the in-flow inline descendants.
+        const bool atomic = s.display == Display::InlineBlock || s.display == Display::InlineFlex ||
+                            s.display == Display::InlineGrid || s.display == Display::InlineTable || s.isFloating() ||
+                            s.isOutOfFlow();
+        if (atomic) {
+            s.decorationsInEffect = DecorationNone;
+        }
+        if (s.textDecorationLine != DecorationNone) {
+            s.decorationsInEffect |= s.textDecorationLine;
+            s.decorationColorInEffect = s.textDecorationColorCurrent ? s.color : s.textDecorationColor;
+        }
+        if (!pseudo && (element.hasTag(names::a) || element.hasTag(names::area)) && element.hasAttribute(names::href))
+            s.isLink = true;
+    }
+};
+
+StyleResolver::StyleResolver(Document& doc, const StyleEnvironment& env, mem::Arena& arena,
+                             const std::vector<std::shared_ptr<css::StyleSheet>>& sheets)
+    : impl_(std::make_unique<Impl>(doc, env, arena))
+{
+    registerStyleValidator();
+    impl_->documentUrl = doc.baseUrl();
+    impl_->rootFontSize = env.rootFontSize;
+    impl_->addSheet(css::userAgentStyleSheet(), true, 0);
+    for (const auto& sheet : sheets)
+        if (sheet)
+            impl_->addSheet(*sheet, false, 0);
+}
+
+StyleResolver::~StyleResolver() = default;
+
+const ComputedStyle& StyleResolver::initialStyle()
+{
+    static const ComputedStyle s = makeInitial();
+    return s;
+}
+
+ComputedStyle* StyleResolver::inheritOnly(const ComputedStyle& parent)
+{
+    auto* s = impl_->arena.create<ComputedStyle>(initialStyle());
+    inheritFrom(*s, parent);
+    return s;
+}
+
+const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyle* parent)
+{
+    Impl& m = *impl_;
+    m.collect(element);
+    Impl::sortRules(m.matched);
+    std::unique_ptr<css::DeclarationBlock, void (*)(css::DeclarationBlock*)> hints(nullptr, css::destroyDeclarationBlock);
+    std::string hintText = hintsFor(element);
+    if (!hintText.empty())
+        hints.reset(css::parseDeclarationBlock(hintText, m.doc));
+    ComputedStyle* style = m.compute(element, parent, m.matched, element.inlineStyle(), hints.get(), false);
+    if (!parent)
+        m.rootFontSize = style->fontSize;
+    element.style = style;
+    element.beforeStyle = element.afterStyle = nullptr;
+    if (style->display == Display::None)
+        return style;
+    auto pseudo = [&](std::vector<const RuleRef*>& rules) -> const ComputedStyle* {
+        if (rules.empty())
+            return nullptr;
+        Impl::sortRules(rules);
+        // The rule lists are reused by compute: copy them first.
+        std::vector<const RuleRef*> copy = rules;
+        ComputedStyle* ps = m.compute(element, style, copy, nullptr, nullptr, true);
+        if (!ps->content || ps->display == Display::None)
+            return nullptr;
+        return ps;
+    };
+    std::vector<const RuleRef*> before = m.before, after = m.after;
+    element.beforeStyle = pseudo(before);
+    element.afterStyle = pseudo(after);
+    return style;
+}
+
+void StyleResolver::resolveDocument()
+{
+    Element* root = impl_->doc.documentElement();
+    // Every element gets a new style or none: the previous arena is about to be reused.
+    for (Node* n = impl_->doc.firstChild(); n; n = n->traverseNext()) {
+        if (Element* e = toElement(n)) {
+            e->style = e->beforeStyle = e->afterStyle = nullptr;
+            e->box = nullptr;
+        }
+    }
+    if (!root)
+        return;
+    resolve(*root, nullptr);
+    Node* n = root->firstChild();
+    while (n) {
+        Element* e = toElement(n);
+        if (!e) {
+            n = n->traverseNext(root);
+            continue;
+        }
+        const Element* parent = e->parentElement();
+        const ComputedStyle* parentStyle = parent ? parent->style : nullptr;
+        if (!parentStyle || parentStyle->display == Display::None ) {
+            n = n->traverseNextSkippingChildren(root);
+            continue;
+        }
+        resolve(*e, parentStyle);
+        n = e->style->display == Display::None ? n->traverseNextSkippingChildren(root) : n->traverseNext(root);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- validation ---
+
+bool validateStyleValue(PropertyId id, const Token* tokens, std::size_t count)
+{
+    if (isCssWide(tokens, count))
+        return true;
+    static thread_local mem::Arena* arena = new mem::Arena();
+    ComputedStyle s = StyleResolver::initialStyle();
+    Ctx c{s, StyleResolver::initialStyle(), *arena, nullptr, css::LengthContext(), nullptr};
+    // Borders do not take "auto" (it is valid for outline-style only).
+    const bool ok = apply(id, tokens, count, c) &&
+                    !(id >= PropertyId::BorderTopStyle && id <= PropertyId::BorderLeftStyle && keyword(tokens, count, {"auto"}) == 0);
+    arena->reset();
+    return ok;
+}
+
+void registerStyleValidator() { css::setValueValidator(&validateStyleValue); }
+
+void inheritStyle(ComputedStyle& style, const ComputedStyle& parent)
+{
+    style = StyleResolver::initialStyle();
+    inheritFrom(style, parent);
+}
+
+// ------------------------------------------------------------------------------------------- computed text ---
+
+namespace {
+
+std::string px(float v) { return formatNumber(v) + "px"; }
+
+std::string lengthText(const Length& l, const char* autoText = "auto")
+{
+    switch (l.kind) {
+    case Length::Fixed: return px(l.px);
+    case Length::Percent: return formatNumber(l.percent) + "%";
+    case Length::Calc: return "calc(" + formatNumber(l.percent) + "% + " + px(l.px) + ")";
+    case Length::None: return "none";
+    case Length::MinContent: return "min-content";
+    case Length::MaxContent: return "max-content";
+    case Length::FitContent: return "fit-content";
+    default: return autoText;
+    }
+}
+
+std::string colorText(Color c) { return css::serializeColor(c); }
+
+const char* displayText(Display d)
+{
+    static const char* names[] = {"none", "inline", "block", "inline-block", "list-item", "flex", "inline-flex", "grid",
+                                  "inline-grid", "table", "inline-table", "table-row-group", "table-header-group",
+                                  "table-footer-group", "table-row", "table-cell", "table-column", "table-column-group",
+                                  "table-caption", "contents", "flow-root", "inline", "inline"};
+    return names[int(d)];
+}
+
+const char* borderStyleText(BorderStyle b)
+{
+    static const char* names[] = {"none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset", "auto"};
+    return names[int(b)];
+}
+
+const char* alignText(Align a)
+{
+    static const char* names[] = {"auto", "normal", "stretch", "start", "end", "center", "baseline", "space-between",
+                                  "space-around", "space-evenly", "left", "right"};
+    return names[int(a)];
+}
+
+}  // namespace
+
+std::string computedValue(const ComputedStyle& s, std::string_view property)
+{
+    using P = PropertyId;
+    const PropertyId id = css::propertyByName(property);
+    static const char* sides[] = {"top", "right", "bottom", "left"};
+    (void)sides;
+    switch (id) {
+    case P::Display: return displayText(s.display);
+    case P::Position: {
+        static const char* n[] = {"static", "relative", "absolute", "fixed", "sticky"};
+        return n[int(s.position)];
+    }
+    case P::Float: return s.floating == FloatType::Left ? "left" : s.floating == FloatType::Right ? "right" : "none";
+    case P::Clear: {
+        static const char* n[] = {"none", "left", "right", "both"};
+        return n[int(s.clear)];
+    }
+    case P::BoxSizing: return s.boxSizing == BoxSizing::BorderBox ? "border-box" : "content-box";
+    case P::Visibility: {
+        static const char* n[] = {"visible", "hidden", "collapse"};
+        return n[int(s.visibility)];
+    }
+    case P::OverflowX:
+    case P::OverflowY: {
+        static const char* n[] = {"visible", "hidden", "clip", "scroll", "auto"};
+        return n[int(id == P::OverflowX ? s.overflowX : s.overflowY)];
+    }
+    case P::ZIndex: return s.zIndexAuto ? "auto" : std::to_string(s.zIndex);
+    case P::Opacity: return formatNumber(s.opacity);
+    case P::Top: return lengthText(s.top);
+    case P::Right: return lengthText(s.right);
+    case P::Bottom: return lengthText(s.bottom);
+    case P::Left: return lengthText(s.left);
+    case P::Width: return lengthText(s.width);
+    case P::Height: return lengthText(s.height);
+    case P::MinWidth: return lengthText(s.minWidth);
+    case P::MinHeight: return lengthText(s.minHeight);
+    case P::MaxWidth: return lengthText(s.maxWidth, "none");
+    case P::MaxHeight: return lengthText(s.maxHeight, "none");
+    case P::MarginTop:
+    case P::MarginRight:
+    case P::MarginBottom:
+    case P::MarginLeft: return lengthText(s.margin[int(id) - int(P::MarginTop)]);
+    case P::PaddingTop:
+    case P::PaddingRight:
+    case P::PaddingBottom:
+    case P::PaddingLeft: return lengthText(s.padding[int(id) - int(P::PaddingTop)]);
+    case P::BorderTopWidth:
+    case P::BorderRightWidth:
+    case P::BorderBottomWidth:
+    case P::BorderLeftWidth: return px(s.usedBorder(int(id) - int(P::BorderTopWidth)));
+    case P::BorderTopStyle:
+    case P::BorderRightStyle:
+    case P::BorderBottomStyle:
+    case P::BorderLeftStyle: return borderStyleText(s.borderStyle[int(id) - int(P::BorderTopStyle)]);
+    case P::BorderTopColor:
+    case P::BorderRightColor:
+    case P::BorderBottomColor:
+    case P::BorderLeftColor: return colorText(s.borderColor[int(id) - int(P::BorderTopColor)]);
+    case P::BorderTopLeftRadius:
+    case P::BorderTopRightRadius:
+    case P::BorderBottomRightRadius:
+    case P::BorderBottomLeftRadius: return lengthText(s.radius[int(id) - int(P::BorderTopLeftRadius)]);
+    case P::OutlineStyle: return borderStyleText(s.outlineStyle);
+    case P::OutlineWidth: return px(s.outlineStyle == BorderStyle::None ? 0 : s.outlineWidth);
+    case P::OutlineColor: return colorText(s.outlineColor);
+    case P::Color: return colorText(s.color);
+    case P::BackgroundColor: return colorText(s.backgroundColor);
+    case P::BackgroundImage:
+        if (s.backgroundImage.url)
+            return "url(\"" + std::string(s.backgroundImage.url) + "\")";
+        return s.backgroundImage.gradient ? "linear-gradient()" : "none";
+    case P::FontFamily: return s.fontFamily;
+    case P::FontSize: return px(s.fontSize);
+    case P::FontWeight: return std::to_string(s.fontWeight);
+    case P::FontStyle: return s.italic ? "italic" : "normal";
+    case P::FontVariant: return s.smallCaps ? "small-caps" : "normal";
+    case P::LineHeight:
+        if (s.lineHeightFactor > 0)
+            return px(s.lineHeightFactor * s.fontSize);
+        return s.lineHeight >= 0 ? px(s.lineHeight) : "normal";
+    case P::TextAlign: {
+        static const char* n[] = {"start", "left", "right", "center", "justify", "end"};
+        return n[int(s.textAlign)];
+    }
+    case P::TextDecorationLine: {
+        std::string out;
+        if (s.textDecorationLine & DecorationUnderline)
+            out += "underline";
+        if (s.textDecorationLine & DecorationOverline)
+            out += out.empty() ? "overline" : " overline";
+        if (s.textDecorationLine & DecorationLineThrough)
+            out += out.empty() ? "line-through" : " line-through";
+        return out.empty() ? "none" : out;
+    }
+    case P::TextTransform: {
+        static const char* n[] = {"none", "uppercase", "lowercase", "capitalize"};
+        return n[int(s.textTransform)];
+    }
+    case P::WhiteSpace: {
+        static const char* n[] = {"normal", "pre", "nowrap", "pre-wrap", "pre-line", "break-spaces"};
+        return n[int(s.whiteSpace)];
+    }
+    case P::LetterSpacing: return s.letterSpacing == 0 ? "normal" : px(s.letterSpacing);
+    case P::WordSpacing: return px(s.wordSpacing);
+    case P::FlexDirection: {
+        static const char* n[] = {"row", "row-reverse", "column", "column-reverse"};
+        return n[int(s.flexDirection)];
+    }
+    case P::FlexWrap: {
+        static const char* n[] = {"nowrap", "wrap", "wrap-reverse"};
+        return n[int(s.flexWrap)];
+    }
+    case P::FlexGrow: return formatNumber(s.flexGrow);
+    case P::FlexShrink: return formatNumber(s.flexShrink);
+    case P::FlexBasis: return s.flexBasisContent ? "content" : lengthText(s.flexBasis);
+    case P::Order: return std::to_string(s.order);
+    case P::JustifyContent: return alignText(s.justifyContent);
+    case P::AlignItems: return alignText(s.alignItems);
+    case P::AlignSelf: return alignText(s.alignSelf);
+    case P::AlignContent: return alignText(s.alignContent);
+    case P::RowGap: return lengthText(s.rowGap, "normal");
+    case P::ColumnGap: return lengthText(s.columnGap, "normal");
+    case P::Cursor: {
+        static const char* n[] = {"auto", "default", "pointer", "text", "move", "not-allowed", "wait", "crosshair", "help",
+                                  "grab", "grabbing", "ew-resize", "ns-resize", "none"};
+        return n[int(s.cursor)];
+    }
+    case P::PointerEvents: return s.pointerEventsNone ? "none" : "auto";
+    case P::Transform: return s.transform ? "matrix()" : "none";
+    case P::Direction: return s.rtl ? "rtl" : "ltr";
+    case P::ListStyleType: {
+        static const char* n[] = {"none", "disc", "circle", "square", "decimal", "decimal-leading-zero", "lower-alpha",
+                                  "upper-alpha", "lower-roman", "upper-roman", "lower-greek", "disclosure-open",
+                                  "disclosure-closed", "string"};
+        return n[int(s.listStyleType)];
+    }
+    case P::VerticalAlign: {
+        static const char* n[] = {"baseline", "sub", "super", "top", "text-top", "middle", "bottom", "text-bottom"};
+        return s.verticalAlign == VerticalAlign::Length ? lengthText(s.verticalAlignLength) : n[int(s.verticalAlign)];
+    }
+    case P::Content: return s.content ? "\"" + std::string(s.content) + "\"" : "none";
+    case P::Custom: {
+        if (!s.vars)
+            return std::string();
+        for (std::uint32_t k = 0; k < s.vars->count; ++k) {
+            if (s.vars->items[k].name.view() == property) {
+                std::string out;
+                css::serializeTokens(s.vars->items[k].tokens, s.vars->items[k].count, out);
+                return std::string(trimSpace(out));
+            }
+        }
+        return std::string();
+    }
+    default: return std::string();
+    }
+}
+
+}  // namespace webkit

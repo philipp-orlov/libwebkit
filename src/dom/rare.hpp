@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The side data of elements that need it. Most elements have none, so it is not in Element itself.
+#pragma once
+
+#include <memory>
+
+#include "dom/node.hpp"
+
+namespace webkit {
+
+namespace css {
+struct StyleSheet;
+}
+struct ImageResource;
+
+struct ElementRare
+{
+    // Scrolling of an element with overflow other than visible.
+    float scrollLeft = 0;
+    float scrollTop = 0;
+
+    // Form controls: the value a user typed (input, textarea), the checked state, the selection, the caret.
+    DomString value;
+    bool valueDirty = false;    ///< the value is no longer the default (the attribute or the text)
+    bool checked = false;
+    bool checkedDirty = false;
+    int selectedIndex = -1;     ///< select
+    std::uint32_t caret = 0;    ///< in bytes of `value`
+    std::uint32_t selectionStart = 0;
+    std::uint32_t selectionEnd = 0;
+
+    // <template>: the contents, not in the tree.
+    Ref<DocumentFragment> templateContent;
+
+    // <style> and <link rel=stylesheet>: the sheet. <img>: the picture. Owned by the page's loaders as well.
+    std::shared_ptr<css::StyleSheet> sheet;
+    std::shared_ptr<ImageResource> image;
+
+    // <script>
+    bool scriptStarted = false;
+    bool parserInserted = false;
+};
+
+}  // namespace webkit

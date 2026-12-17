@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// Layout: from the styled DOM to the box tree with positions and sizes. Block flow (margins, floats, clearance),
+// inline flow (line breaking, alignment), flexbox, grid, tables, positioned boxes and intrinsic widths. The whole
+// tree is laid out again on each change, in one arena that is reset first.
+#pragma once
+
+#include <cstdint>
+#include <string_view>
+#include <vector>
+
+#include "layout/box.hpp"
+#include "mem/arena.hpp"
+#include "webkit/platform.hpp"
+
+namespace webkit {
+
+class Document;
+
+struct LayoutResult
+{
+    LayoutBox* root = nullptr;  ///< the box of the root element, at (0, 0)
+    float documentWidth = 0;    ///< the scrollable size of the page
+    float documentHeight = 0;
+};
+
+/// Lay out the document in a viewport of `width` x `height` CSS px.
+LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform& platform, float width, float height);
+
+/// The font of a style (made once and kept in the style).
+platform::Font* fontFor(const ComputedStyle& style, platform::Platform& platform);
+/// The width of text in a font, with the letter and word spacing of the style. Words are cached.
+float measureText(platform::Font& font, std::string_view text, const ComputedStyle& style);
+
+struct HitResult
+{
+    Element* element = nullptr;
+    LayoutBox* box = nullptr;
+    Node* textNode = nullptr;
+    std::uint32_t textOffset = 0;
+    float localX = 0, localY = 0;  ///< the point in the box's border box
+};
+
+/// The deepest box at (x, y) in page coordinates (scroll included by the caller).
+HitResult hitTest(LayoutBox* root, float x, float y, platform::Platform& platform);
+
+struct Rect
+{
+    float x = 0, y = 0, w = 0, h = 0;
+};
+
+/// The border box of an element's boxes in page coordinates (getBoundingClientRect before scrolling). False when
+/// the element has no box.
+bool elementRect(const Element& element, Rect& out);
+/// The rectangles of an element's boxes (getClientRects).
+void elementRects(const Element& element, std::vector<Rect>& out);
+/// The offset of a box in page coordinates.
+void boxOrigin(const LayoutBox* box, float& x, float& y);
+
+// ---------------------------------------------------------------------------------- inside the layout pass ---
+
+struct FloatBox
+{
+    float left, top, right, bottom;  ///< the margin box in the frame of the formatting context root
+    bool isLeft;
+};
+
+/// The floats of one block formatting context.
+struct FloatContext
+{
+    std::vector<FloatBox> floats;
+    /// The free span at [top, top + height) between `left` and `right` (all in the root's frame).
+    void available(float top, float height, float left, float right, float& outLeft, float& outRight) const;
+    /// The lowest bottom of the floats on a side (clearance).
+    float clearance(Clear clear) const;
+    /// Place a float of the margin-box size w x h at or below `top`; returns its left and top.
+    void place(bool isLeft, float w, float h, float top, float left, float right, float& outX, float& outY);
+};
+
+struct LayoutContext
+{
+    mem::Arena& arena;
+    platform::Platform& platform;
+    Document& doc;
+    float viewportWidth;
+    float viewportHeight;
+    LayoutBox* root = nullptr;
+};
+
+/// What a box is laid out in.
+struct Space
+{
+    float width = 0;             ///< the width of the containing block's content box
+    float height = -1;           ///< its height when it is known (percentages of height); -1: auto
+    FloatContext* floats = nullptr;
+    float bfcX = 0, bfcY = 0;    ///< where the box's border box is, estimated, in the frame of the floats' root
+    bool shrinkToFit = false;    ///< width auto means fit-content (floats, inline-blocks, positioned)
+    float forcedWidth = -1;      ///< the border-box width a flex, grid or table parent decided
+    float forcedHeight = -1;     ///< the border-box height a parent decided (stretch, rows)
+};
+
+// builder.cpp
+LayoutBox* buildBoxTree(LayoutContext& ctx, Document& doc);
+ComputedStyle* anonymousStyle(LayoutContext& ctx, const ComputedStyle& parent, Display display);
+
+// layout.cpp
+void layoutBox(LayoutContext& ctx, LayoutBox* box, const Space& space);
+void resolveBoxModel(LayoutContext& ctx, LayoutBox* box, float containingWidth);
+void computeWidth(LayoutContext& ctx, LayoutBox* box, const Space& space);
+float clampHeight(const LayoutBox* box, float borderBoxHeight, float containingHeight);
+/// The used border-box height from the style, or -1 for auto.
+float specifiedHeight(const LayoutBox* box, float containingHeight);
+void intrinsicWidths(LayoutContext& ctx, LayoutBox* box);
+void layoutPositionedChildren(LayoutContext& ctx, LayoutBox* containingBlock);
+void addPositioned(LayoutContext& ctx, LayoutBox* box);
+void layoutReplaced(LayoutContext& ctx, LayoutBox* box, const Space& space);
+float horizontalExtras(const LayoutBox* box);  ///< border + padding, left and right
+float verticalExtras(const LayoutBox* box);
+
+// block.cpp
+void layoutBlock(LayoutContext& ctx, LayoutBox* box, const Space& space);
+void layoutBlockChildren(LayoutContext& ctx, LayoutBox* box, const Space& inner, float& contentHeight);
+void placeFloat(LayoutContext& ctx, LayoutBox* box, FloatContext& floats, float containerBfcX, float containerBfcY,
+                float containerWidth, float top, float& outX, float& outY);
+
+// inline.cpp
+void layoutInlineContent(LayoutContext& ctx, LayoutBox* box, const Space& inner, float& contentHeight);
+void inlineIntrinsicWidths(LayoutContext& ctx, LayoutBox* box, float& minContent, float& maxContent);
+
+// flex.cpp
+void layoutFlex(LayoutContext& ctx, LayoutBox* box, const Space& space, float& contentHeight);
+void flexIntrinsicWidths(LayoutContext& ctx, LayoutBox* box, float& minContent, float& maxContent);
+
+// grid.cpp
+void layoutGrid(LayoutContext& ctx, LayoutBox* box, const Space& space, float& contentHeight);
+void gridIntrinsicWidths(LayoutContext& ctx, LayoutBox* box, float& minContent, float& maxContent);
+
+// table.cpp
+void layoutTable(LayoutContext& ctx, LayoutBox* box, const Space& space);
+void tableIntrinsicWidths(LayoutContext& ctx, LayoutBox* box, float& minContent, float& maxContent);
+
+}  // namespace webkit

@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The output of painting: a flat list of drawing commands in CSS px, in paint order. A platform draws it with its own
+// graphics library. The list keeps its memory from frame to frame.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace webkit {
+
+namespace platform {
+class Font;
+class Image;
+}
+
+struct RGBA
+{
+    std::uint8_t r = 0, g = 0, b = 0, a = 0;
+};
+
+struct DisplayGradient
+{
+    bool radial = false;
+    bool repeating = false;
+    float angle = 180;  ///< degrees; 0 points up, 90 to the right
+    std::uint8_t count = 0;
+    RGBA colors[10];
+    float stops[10];  ///< 0..1, increasing
+};
+
+enum class LineStyle : std::uint8_t
+{
+    Solid,
+    Dotted,
+    Dashed,
+    Double,
+    Wavy,
+};
+
+struct DisplayItem
+{
+    enum class Kind : std::uint8_t
+    {
+        Rect,             ///< fill x, y, w, h with color; radii when rounded
+        Border,           ///< the border of the box x, y, w, h: widths, colors, styles; radii
+        Text,             ///< text at x (start), y (baseline) in font and color
+        Image,            ///< image into x, y, w, h; tiles of tileW x tileH from the origin when tiled
+        Gradient,         ///< gradient into x, y, w, h
+        Shadow,           ///< box shadow of the box x, y, w, h: dx, dy, blur, spread, inset; radii
+        Line,             ///< a text decoration line from x, y, length w, thickness h
+        Clip,             ///< save, then clip to x, y, w, h (rounded with radii); ends at Restore
+        Opacity,          ///< save, then draw into a layer with alpha; ends at Restore
+        Transform,        ///< save, then apply the matrix m (about the origin); ends at Restore
+        Restore,
+    };
+    Kind kind = Kind::Rect;
+    LineStyle lineStyle = LineStyle::Solid;
+    bool inset = false;
+    bool tiled = false;
+    float x = 0, y = 0, w = 0, h = 0;
+    float radii[4] = {0, 0, 0, 0};  ///< top-left, top-right, bottom-right, bottom-left
+    RGBA color;
+    // Border.
+    float widths[4] = {0, 0, 0, 0};
+    RGBA colors[4];
+    LineStyle styles[4] = {LineStyle::Solid, LineStyle::Solid, LineStyle::Solid, LineStyle::Solid};
+    // Text.
+    platform::Font* font = nullptr;
+    std::uint32_t textOffset = 0;
+    std::uint32_t textLength = 0;
+    float letterSpacing = 0;
+    float wordSpacing = 0;
+    // Image (index into images) and Gradient (index into gradients).
+    std::uint32_t index = 0;
+    float tileW = 0, tileH = 0, originX = 0, originY = 0;
+    // Shadow.
+    float dx = 0, dy = 0, blur = 0, spread = 0;
+    // Opacity and Transform.
+    float alpha = 1;
+    float m[6] = {1, 0, 0, 1, 0, 0};
+};
+
+struct DisplayList
+{
+    std::vector<DisplayItem> items;
+    std::string text;  ///< the UTF-8 of all Text items
+    std::vector<std::shared_ptr<platform::Image>> images;
+    std::vector<DisplayGradient> gradients;
+    RGBA background{255, 255, 255, 255};  ///< the canvas behind everything
+    float width = 0, height = 0;          ///< the viewport
+
+    void clear()
+    {
+        items.clear();
+        text.clear();
+        images.clear();
+        gradients.clear();
+    }
+    std::string_view textOf(const DisplayItem& item) const { return std::string_view(text).substr(item.textOffset, item.textLength); }
+};
+
+}  // namespace webkit

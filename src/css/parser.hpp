@@ -1,0 +1,183 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// Style sheets and declaration blocks. A sheet keeps its tokens; a declaration is a property and a range of them,
+// so the cascade reads values without parsing text again. Shorthands are split into longhands here, unless they
+// hold var(), which can only be resolved per element. Media queries, @supports, @import, @font-face, @layer and
+// CSS nesting are read; @keyframes, @container and @page are skipped.
+#pragma once
+
+#include <deque>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "base/atom.hpp"
+#include "base/url.hpp"
+#include "css/properties.hpp"
+#include "css/selector.hpp"
+
+namespace webkit {
+class Document;
+class Element;
+}
+
+namespace webkit::css {
+
+struct Declaration
+{
+    PropertyId id = PropertyId::Unknown;
+    bool important = false;
+    bool hasVar = false;
+    Atom custom;  ///< the name of a custom property (--name)
+    std::uint32_t begin = 0;
+    std::uint32_t count = 0;
+};
+
+/// A style attribute (element.style).
+struct DeclarationBlock
+{
+    std::string source;
+    std::deque<std::string> storage;
+    std::vector<Token> tokens;
+    std::vector<Declaration> decls;
+};
+
+DeclarationBlock* parseDeclarationBlock(std::string_view text, Document& doc);
+void destroyDeclarationBlock(DeclarationBlock* block);
+std::string serializeDeclarationBlock(const DeclarationBlock& block);
+/// The value of a property in the block, as text ("" when it is not set).
+std::string blockPropertyValue(const DeclarationBlock& block, std::string_view name);
+bool blockPropertyImportant(const DeclarationBlock& block, std::string_view name);
+/// element.style.setProperty and removeProperty: they rewrite the style attribute.
+void setInlineProperty(Element& element, std::string_view name, std::string_view value, bool important);
+void removeInlineProperty(Element& element, std::string_view name);
+
+// ----------------------------------------------------------------------------------------------- media ---
+
+struct MediaFeature
+{
+    enum class Name : std::uint8_t
+    {
+        Width,
+        Height,
+        AspectRatio,
+        Orientation,
+        Resolution,
+        PrefersColorScheme,
+        PrefersReducedMotion,
+        Hover,
+        Pointer,
+        DisplayMode,
+        ForcedColors,
+        PrefersContrast,
+        Color,
+        Scripting,
+        Unknown,
+    };
+    enum class Op : std::uint8_t
+    {
+        Exists,
+        Eq,
+        Lt,
+        Le,
+        Gt,
+        Ge,
+    };
+    Name name = Name::Unknown;
+    Op op = Op::Exists;
+    float value = 0;      ///< px, dppx, or a ratio
+    std::string keyword;  ///< for keyword features
+    Op op2 = Op::Exists;  ///< the second half of "a < width < b"
+    float value2 = 0;
+};
+
+struct MediaQuery
+{
+    bool negate = false;
+    bool invalid = false;
+    enum class Type : std::uint8_t
+    {
+        All,
+        Screen,
+        Print,
+        Other,
+    } type = Type::All;
+    std::vector<MediaFeature> features;  ///< all must hold
+};
+
+/// An empty list matches everything.
+struct MediaQueryList
+{
+    std::vector<MediaQuery> queries;
+    bool empty() const { return queries.empty(); }
+};
+
+struct MediaEnvironment
+{
+    float width = 800;
+    float height = 600;
+    float devicePixelRatio = 1;
+    bool dark = false;
+    bool print = false;
+    bool reducedMotion = false;
+};
+
+bool parseMediaQueryList(const Token* tokens, std::size_t count, MediaQueryList& out);
+MediaQueryList parseMediaQueryList(std::string_view text);
+bool evaluate(const MediaQueryList& list, const MediaEnvironment& env);
+
+// ---------------------------------------------------------------------------------------------- sheets ---
+
+struct StyleSheet;
+
+struct StyleRule
+{
+    SelectorList selectors;
+    std::uint32_t declBegin = 0;
+    std::uint32_t declCount = 0;
+    std::uint32_t condition = 0;  ///< index into StyleSheet::conditions; 0: none
+};
+
+struct ImportRule
+{
+    Url url;
+    MediaQueryList media;
+    std::uint32_t condition = 0;
+    std::shared_ptr<StyleSheet> sheet;  ///< filled in by the loader
+};
+
+struct FontFaceRule
+{
+    std::string family;
+    std::vector<Url> sources;
+    int weight = 400;
+    bool italic = false;
+};
+
+struct StyleSheet
+{
+    Url baseUrl;
+    std::string source;
+    std::deque<std::string> storage;
+    std::vector<Token> tokens;
+    std::vector<Declaration> decls;
+    std::vector<StyleRule> rules;
+    std::vector<std::vector<MediaQueryList>> conditions{1};  ///< all lists of an entry must match
+    std::vector<ImportRule> imports;
+    std::vector<FontFaceRule> fontFaces;
+    MediaQueryList media;  ///< from the media attribute of <link> or <style>
+    bool userAgent = false;
+};
+
+std::shared_ptr<StyleSheet> parseStyleSheet(std::string text, const Url& baseUrl, AtomTable& atoms);
+
+/// The style sheet of the browser (src/css/html.css), parsed once.
+const StyleSheet& userAgentStyleSheet();
+
+/// Set by the style module: is this value valid for this longhand? Declarations that are not valid are dropped
+/// when the sheet is parsed, so an earlier fallback stays in force.
+using ValueValidator = bool (*)(PropertyId id, const Token* tokens, std::size_t count);
+void setValueValidator(ValueValidator validator);
+
+}  // namespace webkit::css

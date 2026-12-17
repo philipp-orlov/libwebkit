@@ -1,0 +1,151 @@
+# Copyright (c) 2026 Philipp Orlov
+# SPDX-License-Identifier: Apache-2.0
+
+# libwebkit: a web engine with the interface of Apple's WebKit (WKWebView and its delegates), in C++17.
+#   webkit             the library: HTML, CSS, layout, paint, the DOM for JavaScript (libscript), the loader (libhttp)
+#   webbrowser         the example: a browser for macOS (examples/webbrowser)
+# System code is behind src/platform/<system>. macOS is done; Linux and Windows use the headless platform until their
+# folders are filled in (see docs/porting.md).
+cmake_minimum_required(VERSION 3.16...3.28)
+project(libwebkit VERSION 0.1 LANGUAGES CXX)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    include(CTest)
+endif()
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(WEBKIT_BUILD_TESTS "Build the tests" ON)
+option(WEBKIT_BUILD_EXAMPLES "Build the example browser" ON)
+option(WEBKIT_WITH_TLS "https: TLS through libhttp (OpenSSL; SChannel on Windows)" ON)
+
+# The libraries are the git submodules in deps/ by default.
+set(WEBKIT_LIBS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps" CACHE PATH "The folder that holds libcore, libhttp and libscript")
+foreach(lib libcore libhttp libscript)
+    if(NOT EXISTS "${WEBKIT_LIBS_DIR}/${lib}/CMakeLists.txt")
+        message(FATAL_ERROR "${WEBKIT_LIBS_DIR}/${lib} is empty. Run: git submodule update --init")
+    endif()
+endforeach()
+
+set(CORE_BUILD_TESTS OFF CACHE BOOL "")
+set(HTTP_BUILD_EXAMPLES OFF CACHE BOOL "")
+set(HTTP_BUILD_TESTS OFF CACHE BOOL "")
+set(HTTP_LIBCORE_DIR "${WEBKIT_LIBS_DIR}/libcore" CACHE PATH "")
+set(SCRIPT_LIBCORE_DIR "${WEBKIT_LIBS_DIR}/libcore" CACHE PATH "")
+set(SCRIPT_BUILD_TESTS OFF CACHE BOOL "")
+set(SCRIPT_BUILD_EXAMPLES OFF CACHE BOOL "")
+set(SCRIPT_BUILD_TOOLS OFF CACHE BOOL "")
+# Pages run JavaScript only: the other front ends of libscript stay out of the binary.
+foreach(lang CSHARP TYPESCRIPT PYTHON C CPP LUA)
+    set(SCRIPT_LANG_${lang} OFF CACHE BOOL "")
+endforeach()
+if(WEBKIT_WITH_TLS)
+    set(HTTP_WITH_SSL ON CACHE BOOL "" FORCE)
+    if(WIN32)
+        set(HTTP_TLS_SCHANNEL ON CACHE BOOL "" FORCE)
+    elseif(APPLE AND NOT OPENSSL_ROOT_DIR AND EXISTS /opt/homebrew/opt/openssl@3)
+        set(OPENSSL_ROOT_DIR /opt/homebrew/opt/openssl@3 CACHE PATH "")
+        set(OPENSSL_USE_STATIC_LIBS ON CACHE BOOL "")
+    endif()
+endif()
+add_subdirectory("${WEBKIT_LIBS_DIR}/libscript" libscript EXCLUDE_FROM_ALL)
+add_subdirectory("${WEBKIT_LIBS_DIR}/libhttp" libhttp EXCLUDE_FROM_ALL)
+
+if(MSVC)
+    set(WEBKIT_WARNINGS /W4 /D_CRT_SECURE_NO_WARNINGS)
+else()
+    set(WEBKIT_WARNINGS -Wall -Wextra -Wno-unused-parameter)
+endif()
+
+# The user-agent style sheet and the script prelude go into the library as C++ strings.
+function(webkit_embed input output symbol)
+    add_custom_command(OUTPUT ${output}
+        COMMAND ${CMAKE_COMMAND} -DINPUT=${input} -DOUTPUT=${output} -DSYMBOL=${symbol} -P ${PROJECT_SOURCE_DIR}/cmake/embed.cmake
+        DEPENDS ${input} ${PROJECT_SOURCE_DIR}/cmake/embed.cmake)
+endfunction()
+webkit_embed(${PROJECT_SOURCE_DIR}/src/css/html.css ${PROJECT_BINARY_DIR}/generated/ua_css.cpp kUserAgentStyleSheet)
+webkit_embed(${PROJECT_SOURCE_DIR}/src/js/prelude.js ${PROJECT_BINARY_DIR}/generated/prelude_js.cpp kScriptPrelude)
+
+set(WEBKIT_SOURCES
+    src/base/atom.cpp
+    src/base/string.cpp
+    src/base/url.cpp
+    src/dom/node.cpp
+    src/dom/document.cpp
+    src/dom/event.cpp
+    src/dom/selector_query.cpp
+    src/html/entities.cpp
+    src/html/tokenizer.cpp
+    src/html/parser.cpp
+    src/html/serializer.cpp
+    src/css/tokenizer.cpp
+    src/css/parser.cpp
+    src/css/values.cpp
+    src/css/selector.cpp
+    src/css/properties.cpp
+    src/style/resolver.cpp
+    src/layout/builder.cpp
+    src/layout/block.cpp
+    src/layout/inline.cpp
+    src/layout/flex.cpp
+    src/layout/grid.cpp
+    src/layout/table.cpp
+    src/layout/layout.cpp
+    src/paint/painter.cpp
+    src/net/loader.cpp
+    src/net/cookies.cpp
+    src/js/bindings.cpp
+    src/js/bindings_node.cpp
+    src/js/bindings_window.cpp
+    src/page/page.cpp
+    src/page/input.cpp
+    src/webview.cpp
+    src/platform/headless.cpp
+    ${PROJECT_BINARY_DIR}/generated/ua_css.cpp
+    ${PROJECT_BINARY_DIR}/generated/prelude_js.cpp
+)
+if(APPLE)
+    enable_language(OBJCXX)
+    list(APPEND WEBKIT_SOURCES
+        src/platform/mac/platform_mac.mm
+        src/platform/mac/view_mac.mm)
+elseif(WIN32)
+    list(APPEND WEBKIT_SOURCES src/platform/windows/platform_windows.cpp)
+else()
+    list(APPEND WEBKIT_SOURCES src/platform/linux/platform_linux.cpp)
+endif()
+
+# TEMPORARY while the sources are written: build the ones that exist.
+set(_present)
+foreach(f ${WEBKIT_SOURCES})
+    if(EXISTS "${PROJECT_SOURCE_DIR}/${f}" OR f MATCHES "generated")
+        list(APPEND _present ${f})
+    endif()
+endforeach()
+set(WEBKIT_SOURCES ${_present})
+add_library(webkit STATIC ${WEBKIT_SOURCES})
+add_library(webkit::webkit ALIAS webkit)
+target_include_directories(webkit PUBLIC include PRIVATE src)
+target_link_libraries(webkit PUBLIC http script::script core::mem core::base PRIVATE core::net core::sched)
+if(TARGET core::zip)
+    target_link_libraries(webkit PRIVATE core::zip)
+    target_compile_definitions(webkit PRIVATE WEBKIT_WITH_ZIP=1)
+endif()
+target_compile_options(webkit PRIVATE ${WEBKIT_WARNINGS})
+if(APPLE)
+    target_compile_options(webkit PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+    target_link_libraries(webkit PUBLIC "-framework Cocoa" "-framework CoreText" "-framework CoreGraphics"
+        "-framework ImageIO" "-framework QuartzCore")
+endif()
+
+if(WEBKIT_BUILD_TESTS AND BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
+if(WEBKIT_BUILD_EXAMPLES AND APPLE)
+    add_subdirectory(examples/webbrowser)
+endif()

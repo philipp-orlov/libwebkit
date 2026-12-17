@@ -1,0 +1,505 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+#include "dom/node.hpp"
+
+#include "css/parser.hpp"
+#include "dom/document.hpp"
+#include "dom/event.hpp"
+#include "dom/rare.hpp"
+
+namespace webkit {
+
+// ------------------------------------------------------------------------------------------------ EventTarget ---
+
+EventTarget::~EventTarget()
+{
+    if (listeners_)
+        domDelete(listeners_);
+}
+
+HVec<Listener>& EventTarget::listeners()
+{
+    if (!listeners_)
+        listeners_ = domNew<HVec<Listener>>();
+    return *listeners_;
+}
+
+bool EventTarget::hasListenerFor(Atom type) const
+{
+    if (!listeners_)
+        return false;
+    for (const Listener& l : *listeners_)
+        if (l.type == type && !l.removed)
+            return true;
+    return false;
+}
+
+// ------------------------------------------------------------------------------------------------------- Node ---
+
+Node::Node(Document* doc, NodeType type) : doc_(doc), type_(type)
+{
+    if (doc && static_cast<Node*>(doc) != this)
+        doc->guardRef();
+}
+
+Node::~Node()
+{
+    if (doc_ && static_cast<Node*>(doc_) != this)
+        doc_->guardDeref();
+}
+
+void Node::deref()
+{
+    if (--refs_ != 0 || parent_)
+        return;
+    if (isDocument())
+        static_cast<Document*>(this)->lastRefGone();
+    else
+        destroyTree(this);
+}
+
+void Node::destroyTree(Node* root)
+{
+    // Without recursion: a page can nest elements deeper than the stack allows.
+    HVec<Node*> stack;
+    stack.push(root);
+    while (!stack.empty()) {
+        Node* n = stack.back();
+        stack.pop();
+        for (Node* c = n->first_; c;) {
+            Node* next = c->next_;
+            c->parent_ = c->next_ = c->prev_ = nullptr;
+            c->connected_ = false;
+            if (c->refs_ == 0)
+                stack.push(c);
+            c = next;
+        }
+        n->first_ = n->last_ = nullptr;
+        delete n;
+    }
+}
+
+Element* Node::parentElement() const noexcept { return toElement(parent_); }
+
+Node* Node::root() noexcept
+{
+    Node* n = this;
+    while (n->parent_)
+        n = n->parent_;
+    return n;
+}
+
+std::uint32_t Node::childCount() const noexcept
+{
+    std::uint32_t n = 0;
+    for (Node* c = first_; c; c = c->next_)
+        ++n;
+    return n;
+}
+
+Node* Node::childAt(std::uint32_t index) const noexcept
+{
+    Node* c = first_;
+    while (c && index--)
+        c = c->next_;
+    return c;
+}
+
+std::uint32_t Node::indexInParent() const noexcept
+{
+    std::uint32_t i = 0;
+    for (Node* c = prev_; c; c = c->prev_)
+        ++i;
+    return i;
+}
+
+Node* Node::traverseNext(const Node* stayWithin) const noexcept
+{
+    if (first_)
+        return first_;
+    return traverseNextSkippingChildren(stayWithin);
+}
+
+Node* Node::traverseNextSkippingChildren(const Node* stayWithin) const noexcept
+{
+    for (const Node* n = this; n && n != stayWithin; n = n->parent_)
+        if (n->next_)
+            return n != stayWithin ? n->next_ : nullptr;
+    return nullptr;
+}
+
+bool Node::contains(const Node* other) const noexcept
+{
+    for (; other; other = other->parent_)
+        if (other == this)
+            return true;
+    return false;
+}
+
+EventTarget* Node::eventParent(const Event& event)
+{
+    if (parent_)
+        return parent_;
+    if (isDocument())
+        return static_cast<Document*>(this)->window;  // load events stop at the document
+    return nullptr;
+}
+
+bool Node::canHaveChild(const Node* child) const noexcept
+{
+    if (!isContainer() || !child)
+        return false;
+    switch (child->nodeType()) {
+    case NodeType::Document:
+        return false;
+    case NodeType::DocumentType:
+        return isDocument();
+    case NodeType::Text:
+        return !isDocument();
+    default:
+        return true;
+    }
+}
+
+void Node::setConnected(Node* subtree, bool connected)
+{
+    for (Node* n = subtree; n; n = n->traverseNext(subtree))
+        n->connected_ = connected;
+}
+
+void Node::link(Node* child, Node* before)
+{
+    child->parent_ = this;
+    child->next_ = before;
+    child->prev_ = before ? before->prev_ : last_;
+    if (child->prev_)
+        child->prev_->next_ = child;
+    else
+        first_ = child;
+    if (before)
+        before->prev_ = child;
+    else
+        last_ = child;
+    if (connected_)
+        setConnected(child, true);
+}
+
+void Node::unlink(Node* child)
+{
+    if (child->prev_)
+        child->prev_->next_ = child->next_;
+    else
+        first_ = child->next_;
+    if (child->next_)
+        child->next_->prev_ = child->prev_;
+    else
+        last_ = child->prev_;
+    child->parent_ = child->next_ = child->prev_ = nullptr;
+    if (child->connected_)
+        setConnected(child, false);
+}
+
+bool Node::insertBefore(Node* child, Node* before)
+{
+    if (!child || (before && before->parent_ != this) || !canHaveChild(child) || child->contains(this))
+        return false;
+    if (child == before)
+        before = before->next_;
+    Ref<Node> keep(child);
+    if (child->isFragment()) {
+        // A fragment gives its children and stays empty.
+        while (Node* c = child->first_) {
+            child->removeChild(c);
+            insertBefore(c, before);
+        }
+        return true;
+    }
+    if (child->parent_)
+        child->parent_->removeChild(child);
+    link(child, before);
+    doc_->nodeInserted(*child);
+    return true;
+}
+
+bool Node::appendChild(Node* child) { return insertBefore(child, nullptr); }
+
+bool Node::removeChild(Node* child)
+{
+    if (!child || child->parent_ != this)
+        return false;
+    Ref<Node> keep(child);
+    unlink(child);
+    doc_->nodeRemoved(*child, *this);
+    return true;
+}
+
+bool Node::replaceChild(Node* newChild, Node* oldChild)
+{
+    if (!oldChild || oldChild->parent_ != this || !canHaveChild(newChild) || newChild->contains(this))
+        return false;
+    if (newChild == oldChild)
+        return true;
+    Ref<Node> keep(oldChild);
+    Node* before = oldChild->next_ == newChild ? newChild->next_ : oldChild->next_;
+    removeChild(oldChild);
+    return insertBefore(newChild, before);
+}
+
+void Node::remove()
+{
+    if (parent_)
+        parent_->removeChild(this);
+}
+
+void Node::removeAllChildren()
+{
+    while (first_)
+        removeChild(first_);
+}
+
+std::string Node::textContent() const
+{
+    if (isCharacterData())
+        return std::string(static_cast<const CharacterData*>(this)->data());
+    if (isDocument() || type_ == NodeType::DocumentType)
+        return std::string();
+    std::string out;
+    for (const Node* n = first_; n; n = n->traverseNext(this))
+        if (n->isText())
+            out += static_cast<const Text*>(n)->data();
+    return out;
+}
+
+void Node::setTextContent(std::string_view text)
+{
+    if (isCharacterData()) {
+        static_cast<CharacterData*>(this)->setData(text);
+        return;
+    }
+    if (!isContainer() || isDocument())
+        return;
+    removeAllChildren();
+    if (!text.empty())
+        appendChild(new Text(doc_, text));
+}
+
+Node* Node::clone(bool deep, Document* into) const
+{
+    Document& target = into ? *into : *doc_;
+    Node* copy = cloneSelf(target);
+    if (deep) {
+        Ref<Node> keep(copy);
+        for (Node* c = first_; c; c = c->next_)
+            copy->appendChild(c->clone(true, &target));
+        if (const Element* e = toElement(this)) {
+            if (e->rareIfExists() && e->rareIfExists()->templateContent) {
+                Node* content = e->rareIfExists()->templateContent->clone(true, &target);
+                static_cast<Element*>(copy)->rare().templateContent = static_cast<DocumentFragment*>(content);
+            }
+        }
+        // The caller gets the node with no count; `keep` must not free it.
+        copy->refs_++;
+        keep.reset();
+        copy->refs_--;
+    }
+    return copy;
+}
+
+std::string Node::nodeName() const
+{
+    switch (type_) {
+    case NodeType::Element:
+        return static_cast<const Element*>(this)->tagName();
+    case NodeType::Text:
+        return "#text";
+    case NodeType::Comment:
+        return "#comment";
+    case NodeType::Document:
+        return "#document";
+    case NodeType::DocumentFragment:
+        return "#document-fragment";
+    case NodeType::DocumentType:
+        return std::string(static_cast<const DocumentType*>(this)->name());
+    }
+    return std::string();
+}
+
+// ------------------------------------------------------------------------------------------ CharacterData ---
+
+void CharacterData::setData(std::string_view text)
+{
+    data_.assign(text);
+    document().characterDataChanged(*this);
+}
+
+void CharacterData::appendData(std::string_view text) { data_.append(text); }
+
+Node* Text::cloneSelf(Document& into) const { return new Text(&into, data()); }
+Node* Comment::cloneSelf(Document& into) const { return new Comment(&into, data()); }
+Node* DocumentType::cloneSelf(Document& into) const { return new DocumentType(&into, name()); }
+Node* DocumentFragment::cloneSelf(Document& into) const { return new DocumentFragment(&into); }
+
+// ---------------------------------------------------------------------------------------------------- Element ---
+
+Element::Element(Document* doc, Atom localName, Namespace ns) : Node(doc, NodeType::Element), localName_(localName), ns_(ns) {}
+
+Element::~Element()
+{
+    if (inlineStyle_)
+        css::destroyDeclarationBlock(inlineStyle_);
+    if (rare_)
+        domDelete(rare_);
+}
+
+std::string Element::tagName() const
+{
+    if (ns_ == Namespace::Html)
+        return asciiUpper(localName_.view());
+    return localName_.str();
+}
+
+ElementRare& Element::rare()
+{
+    if (!rare_)
+        rare_ = domNew<ElementRare>();
+    return *rare_;
+}
+
+const DomString* Element::findAttribute(Atom name) const noexcept
+{
+    for (const Attribute& a : attrs_)
+        if (a.name == name)
+            return &a.value;
+    return nullptr;
+}
+
+std::string_view Element::attribute(Atom name) const noexcept
+{
+    const DomString* v = findAttribute(name);
+    return v ? v->view() : std::string_view();
+}
+
+bool Element::hasClass(Atom name) const noexcept
+{
+    for (Atom c : classes_)
+        if (c == name)
+            return true;
+    return false;
+}
+
+void Element::setState(ElementState s, bool on)
+{
+    const std::uint16_t next = on ? std::uint16_t(state_ | s) : std::uint16_t(state_ & ~s);
+    if (next == state_)
+        return;
+    state_ = next;
+    document().stateChanged(*this);
+}
+
+void Element::addParsedAttribute(Atom name, std::string_view value)
+{
+    if (findAttribute(name))
+        return;
+    Attribute& a = attrs_.emplace();
+    a.name = name;
+    a.value.assign(value);
+    attributeChanged(name, value, false);
+}
+
+void Element::setAttribute(Atom name, std::string_view value)
+{
+    DomString* existing = nullptr;
+    for (Attribute& a : attrs_)
+        if (a.name == name)
+            existing = &a.value;
+    std::string old;
+    const bool had = existing != nullptr;
+    if (existing) {
+        old = existing->str();
+        existing->assign(value);
+    } else {
+        Attribute& a = attrs_.emplace();
+        a.name = name;
+        a.value.assign(value);
+    }
+    attributeChanged(name, value, false);
+    document().attributeChanged(*this, name, had ? &old : nullptr);
+}
+
+bool Element::removeAttribute(Atom name)
+{
+    for (std::uint32_t i = 0; i < attrs_.size(); ++i) {
+        if (attrs_[i].name == name) {
+            std::string old = attrs_[i].value.str();
+            attrs_.erase(i);
+            attributeChanged(name, std::string_view(), true);
+            document().attributeChanged(*this, name, &old);
+            return true;
+        }
+    }
+    return false;
+}
+
+void Element::attributeChanged(Atom name, std::string_view value, bool removed)
+{
+    if (name == names::id) {
+        id_ = removed || value.empty() ? Atom() : document().atoms().intern(value);
+    } else if (name == names::class_) {
+        classes_.clear();
+        if (!removed) {
+            forEachToken(value, [&](std::string_view token) {
+                Atom a = document().atoms().intern(token);
+                if (!hasClass(a))
+                    classes_.push(a);
+            });
+        }
+    } else if (name == names::style_attr && !syncingStyle_) {
+        if (inlineStyle_) {
+            css::destroyDeclarationBlock(inlineStyle_);
+            inlineStyle_ = nullptr;
+        }
+        if (!removed && !value.empty())
+            inlineStyle_ = css::parseDeclarationBlock(value, document());
+    }
+}
+
+css::DeclarationBlock& Element::ensureInlineStyle()
+{
+    if (!inlineStyle_)
+        inlineStyle_ = css::parseDeclarationBlock(std::string_view(), document());
+    return *inlineStyle_;
+}
+
+void Element::syncStyleAttribute()
+{
+    syncingStyle_ = true;
+    setAttribute(names::style_attr, inlineStyle_ ? css::serializeDeclarationBlock(*inlineStyle_) : std::string());
+    syncingStyle_ = false;
+}
+
+Node* Element::cloneSelf(Document& into) const
+{
+    auto* e = new Element(&into, &into == &document() ? localName_ : into.atoms().intern(localName_.view()), ns_);
+    for (const Attribute& a : attrs_)
+        e->addParsedAttribute(&into == &document() ? a.name : into.atoms().intern(a.name.view()), a.value.view());
+    if (rare_ && rare_->valueDirty) {
+        e->rare().value = rare_->value;
+        e->rare().valueDirty = true;
+    }
+    if (rare_ && rare_->checkedDirty) {
+        e->rare().checked = rare_->checked;
+        e->rare().checkedDirty = true;
+    }
+    return e;
+}
+
+bool isVoidElement(Atom n)
+{
+    using namespace names;
+    return n == area || n == base || n == br || n == col || n == embed || n == hr || n == img || n == input ||
+           n == link || n == meta || n == source || n == track || n == wbr || n == param || n == keygen ||
+           n == basefont || n == bgsound || n == frame;
+}
+
+}  // namespace webkit

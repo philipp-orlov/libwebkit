@@ -1,0 +1,825 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// From the styled DOM to boxes: one box per rendered element and text node, generated content, form controls as
+// boxes with their text, list markers, and the anonymous boxes that the formatting rules need (inline runs among
+// blocks, items of flex and grid containers, the missing parts of tables).
+
+#include <cstring>
+
+#include "base/string.hpp"
+#include "dom/document.hpp"
+#include "dom/rare.hpp"
+#include "layout/layout.hpp"
+#include "page/image_resource.hpp"
+#include "style/resolver.hpp"
+
+namespace webkit {
+
+namespace {
+
+const char* copyText(LayoutContext& ctx, std::string_view s)
+{
+    char* p = ctx.arena.allocateArray<char>(s.size() + 1);
+    if (!s.empty())
+        std::memcpy(p, s.data(), s.size());
+    p[s.size()] = 0;
+    return p;
+}
+
+LayoutBox* newBox(LayoutContext& ctx, BoxKind kind, const ComputedStyle* style, Element* element)
+{
+    LayoutBox* b = ctx.arena.create<LayoutBox>();
+    b->kind = kind;
+    b->style = style;
+    b->element = element;
+    return b;
+}
+
+void appendUtf8Upper(std::string& out, std::string_view s, TextTransform t)
+{
+    bool wordStart = true;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        if (t == TextTransform::Uppercase)
+            c = toAsciiUpper(c);
+        else if (t == TextTransform::Lowercase)
+            c = toAsciiLower(c);
+        else if (t == TextTransform::Capitalize && wordStart)
+            c = toAsciiUpper(c);
+        wordStart = c == ' ' || c == '\n' || c == '\t' || c == '-';
+        out += c;
+    }
+}
+
+/// The text of a text box after the white-space rules that need no context: runs of spaces collapse to one space
+/// (normal, nowrap, pre-line); tabs and newlines become spaces (normal, nowrap); tabs expand (pre, pre-wrap).
+std::string processText(std::string_view data, const ComputedStyle& style)
+{
+    std::string out;
+    out.reserve(data.size());
+    const bool collapse = !style.preservesSpaces();
+    const bool keepNewlines = style.preservesNewlines();
+    bool lastSpace = false;
+    std::uint32_t column = 0;
+    for (std::size_t i = 0; i < data.size(); ++i) {
+        char c = data[i];
+        if (c == '\r')
+            continue;
+        if (c == '\n' && keepNewlines) {
+            if (collapse) {
+                while (!out.empty() && out.back() == ' ')
+                    out.pop_back();
+            }
+            out += '\n';
+            lastSpace = collapse;  // spaces after a newline go too
+            column = 0;
+            continue;
+        }
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\f') {
+            if (collapse) {
+                if (!lastSpace)
+                    out += ' ';
+                lastSpace = true;
+                continue;
+            }
+            if (c == '\t') {
+                std::uint32_t tab = std::uint32_t(style.tabSize < 1 ? 1 : style.tabSize);
+                do {
+                    out += ' ';
+                    ++column;
+                } while (column % tab);
+                continue;
+            }
+            out += ' ';
+            ++column;
+            continue;
+        }
+        lastSpace = false;
+        out += c;
+        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80)
+            ++column;
+    }
+    if (style.textTransform != TextTransform::None) {
+        std::string t;
+        appendUtf8Upper(t, out, style.textTransform);
+        return t;
+    }
+    return out;
+}
+
+long integerOr(std::string_view text, long fallback)
+{
+    long v;
+    return parseHtmlInteger(text, v) ? v : fallback;
+}
+
+bool isCollapsibleWhitespace(const LayoutBox* b)
+{
+    if (b->kind != BoxKind::Text || b->style->preservesSpaces() || b->placeholder)
+        return false;
+    for (std::uint32_t i = 0; i < b->textLength; ++i)
+        if (b->text[i] != ' ' && !(b->text[i] == '\n' && !b->style->preservesNewlines()))
+            return false;
+    return true;
+}
+
+std::string_view inputType(const Element& e)
+{
+    std::string_view t = e.attribute(names::type);
+    return t.empty() ? std::string_view("text") : t;
+}
+
+std::string controlValue(const Element& e)
+{
+    if (const ElementRare* r = e.rareIfExists(); r && r->valueDirty)
+        return r->value.str();
+    if (e.hasTag(names::textarea))
+        return e.textContent();
+    return std::string(e.attribute(names::value));
+}
+
+std::string markerText(const LayoutBox* li, const Element* e)
+{
+    const ComputedStyle& s = *li->style;
+    if (s.listStyleType == ListStyleType::None)
+        return std::string();
+    if (s.listStyleType == ListStyleType::String)
+        return s.listStyleString ? s.listStyleString : "";
+    switch (s.listStyleType) {
+    case ListStyleType::Disc: return "\xE2\x80\xA2";
+    case ListStyleType::Circle: return "\xE2\x97\xA6";
+    case ListStyleType::Square: return "\xE2\x96\xAA";
+    case ListStyleType::DisclosureOpen: return "\xE2\x96\xBE";
+    case ListStyleType::DisclosureClosed: return "\xE2\x96\xB8";
+    default: break;
+    }
+    // The ordinal: from the list's start, counting the items before this one.
+    int ordinal = 1;
+    bool reversed = false;
+    const Element* list = e ? e->parentElement() : nullptr;
+    int count = 0;
+    if (list && list->hasTag(names::ol)) {
+        reversed = list->hasAttribute(names::reversed);
+        if (list->hasAttribute(names::start))
+            ordinal = int(integerOr(list->attribute(names::start), 1));
+        else if (reversed) {
+            for (Node* n = list->firstChild(); n; n = n->nextSibling())
+                if (const Element* c = toElement(n); c && c->hasTag(names::li))
+                    ++count;
+            ordinal = count;
+        }
+    }
+    if (e && list) {
+        for (Node* n = list->firstChild(); n && n != e; n = n->nextSibling()) {
+            if (const Element* c = toElement(n); c && c->hasTag(names::li)) {
+                if (c->hasAttribute(names::value))
+                    ordinal = int(integerOr(c->attribute(names::value), ordinal));
+                ordinal += reversed ? -1 : 1;
+            }
+        }
+        if (e->hasAttribute(names::value))
+            ordinal = int(integerOr(e->attribute(names::value), ordinal));
+    }
+    std::string n;
+    switch (s.listStyleType) {
+    case ListStyleType::DecimalLeadingZero:
+        n = (ordinal < 10 && ordinal >= 0 ? "0" : "") + std::to_string(ordinal);
+        break;
+    case ListStyleType::LowerAlpha:
+    case ListStyleType::UpperAlpha: {
+        int v = ordinal;
+        while (v > 0) {
+            --v;
+            n.insert(n.begin(), char((s.listStyleType == ListStyleType::LowerAlpha ? 'a' : 'A') + v % 26));
+            v /= 26;
+        }
+        break;
+    }
+    case ListStyleType::LowerRoman:
+    case ListStyleType::UpperRoman: {
+        static const std::pair<int, const char*> table[] = {{1000, "m"}, {900, "cm"}, {500, "d"}, {400, "cd"}, {100, "c"},
+                                                            {90, "xc"},  {50, "l"},   {40, "xl"},  {10, "x"},   {9, "ix"},
+                                                            {5, "v"},    {4, "iv"},   {1, "i"}};
+        int v = ordinal;
+        for (const auto& [value, text] : table)
+            while (v >= value) {
+                n += text;
+                v -= value;
+            }
+        if (s.listStyleType == ListStyleType::UpperRoman)
+            n = asciiUpper(n);
+        break;
+    }
+    case ListStyleType::LowerGreek: {
+        int v = ordinal - 1;
+        if (v >= 0 && v < 24) {
+            unsigned cp = 0x3B1 + unsigned(v) + (v >= 17 ? 1 : 0);
+            appendUtf8(n, cp);
+        } else {
+            n = std::to_string(ordinal);
+        }
+        break;
+    }
+    default: n = std::to_string(ordinal); break;
+    }
+    return n + ".";
+}
+
+class Builder
+{
+public:
+    explicit Builder(LayoutContext& ctx) : ctx_(ctx) {}
+
+    LayoutBox* build(Document& doc)
+    {
+        Element* root = doc.documentElement();
+        if (!root || !root->style || root->style->display == Display::None)
+            return nullptr;
+        LayoutBox* box = boxFor(*root);
+        if (!box)
+            return nullptr;
+        children(*root, box);
+        fixup(box);
+        return box;
+    }
+
+private:
+    LayoutBox* boxFor(Element& e)
+    {
+        const ComputedStyle* s = e.style;
+        LayoutBox* b = nullptr;
+        if (Control c = controlOf(e); c != Control::None) {
+            b = controlBox(e, c);
+        } else if (isReplaced(e)) {
+            b = newBox(ctx_, BoxKind::Replaced, s, &e);
+            replaced(e, b);
+        } else {
+            switch (s->display) {
+            case Display::Inline: b = newBox(ctx_, BoxKind::Inline, s, &e); break;
+            case Display::LineBreak: b = newBox(ctx_, BoxKind::LineBreak, s, &e); break;
+            case Display::Flex:
+            case Display::InlineFlex: b = newBox(ctx_, BoxKind::Flex, s, &e); break;
+            case Display::Grid:
+            case Display::InlineGrid: b = newBox(ctx_, BoxKind::Grid, s, &e); break;
+            case Display::Table:
+            case Display::InlineTable: b = newBox(ctx_, BoxKind::Table, s, &e); break;
+            case Display::TableRowGroup:
+            case Display::TableHeaderGroup:
+            case Display::TableFooterGroup: b = newBox(ctx_, BoxKind::TableRowGroup, s, &e); break;
+            case Display::TableRow: b = newBox(ctx_, BoxKind::TableRow, s, &e); break;
+            case Display::TableCell: b = newBox(ctx_, BoxKind::TableCell, s, &e); break;
+            case Display::TableColumn:
+            case Display::TableColumnGroup: b = newBox(ctx_, BoxKind::TableColumn, s, &e); break;
+            case Display::WordBreakOpportunity: return nullptr;
+            default: b = newBox(ctx_, BoxKind::Block, s, &e); break;
+            }
+        }
+        const Display d = s->display;
+        b->atomicInline = b->atomicInline || d == Display::InlineBlock || d == Display::InlineFlex ||
+                          d == Display::InlineGrid || d == Display::InlineTable ||
+                          ((b->kind == BoxKind::Replaced || b->control != Control::None) && d == Display::Inline);
+        if (b->kind == BoxKind::TableCell) {
+            b->colspan = std::uint16_t(std::clamp<long>(integerOr(e.attribute(names::colspan), 1), 1, 1000));
+            b->rowspan = std::uint16_t(std::clamp<long>(integerOr(e.attribute(names::rowspan), 1), 0, 65534));
+            if (b->rowspan == 0)
+                b->rowspan = 1;
+        }
+        if (d == Display::ListItem) {
+            std::string m = markerText(b, &e);
+            if (s->listStyleImage) {
+                // The image is not drawn; a disc stands in.
+                m = "\xE2\x80\xA2";
+            }
+            if (!m.empty()) {
+                if (s->listStyleInside) {
+                    LayoutBox* t = newBox(ctx_, BoxKind::Text, s, nullptr);
+                    t->anonymous = true;
+                    m += ' ';
+                    t->text = copyText(ctx_, m);
+                    t->textLength = std::uint32_t(m.size());
+                    b->append(t);
+                } else {
+                    b->marker = copyText(ctx_, m);
+                    b->markerLength = std::uint32_t(m.size());
+                    b->listMarkerOutside = true;
+                }
+            }
+        }
+        return b;
+    }
+
+    static bool isReplaced(const Element& e)
+    {
+        if (!e.isHtml())
+            return e.hasTag(names::svg) || e.hasTag(names::math);
+        return e.hasTag(names::img) || e.hasTag(names::video) || e.hasTag(names::canvas) || e.hasTag(names::iframe) ||
+               e.hasTag(names::embed) || e.hasTag(names::object) || e.hasTag(names::audio) ||
+               e.hasTag(names::progress) || e.hasTag(names::meter);
+    }
+
+    static Control controlOf(const Element& e)
+    {
+        if (!e.isHtml())
+            return Control::None;
+        if (e.hasTag(names::input)) {
+            std::string type = asciiLower(inputType(e));
+            if (type == "checkbox")
+                return Control::Checkbox;
+            if (type == "radio")
+                return Control::Radio;
+            if (type == "submit" || type == "button" || type == "reset" || type == "file")
+                return Control::Button;
+            if (type == "range")
+                return Control::Range;
+            if (type == "hidden" || type == "image" || type == "color")
+                return Control::None;
+            return Control::TextField;
+        }
+        if (e.hasTag(names::select))
+            return Control::Select;
+        if (e.hasTag(names::textarea))
+            return Control::TextArea;
+        if (e.hasTag(names::button))
+            return Control::Button;
+        return Control::None;
+    }
+
+    void replaced(Element& e, LayoutBox* b)
+    {
+        if (e.hasTag(names::img) || (e.hasTag(names::input))) {
+            if (const ElementRare* r = e.rareIfExists(); r && r->image && r->image->image) {
+                b->image = r->image->image.get();
+                b->intrinsicWidth = float(b->image->width);
+                b->intrinsicHeight = float(b->image->height);
+                b->hasIntrinsicSize = true;
+            }
+            return;
+        }
+        float w = 300, h = 150;
+        if (e.hasTag(names::svg)) {
+            // The viewBox gives the ratio when the size is not set.
+            w = 300;
+            h = 150;
+            std::string_view vb = e.attribute(names::viewBox);
+            float values[4];
+            int count = 0;
+            std::size_t k = 0;
+            while (k < vb.size() && count < 4) {
+                while (k < vb.size() && (vb[k] == ' ' || vb[k] == ','))
+                    ++k;
+                std::size_t start = k;
+                while (k < vb.size() && vb[k] != ' ' && vb[k] != ',')
+                    ++k;
+                if (k > start)
+                    {
+                    double v = 0;
+                    parseHtmlFloat(vb.substr(start, k - start), v);
+                    values[count++] = float(v);
+                }
+            }
+            if (count == 4 && values[2] > 0 && values[3] > 0) {
+                w = values[2];
+                h = values[3];
+            }
+        } else if (e.hasTag(names::progress) || e.hasTag(names::meter)) {
+            w = 160;
+            h = 16;
+        } else if (e.hasTag(names::audio)) {
+            w = 300;
+            h = 54;
+        }
+        b->intrinsicWidth = w;
+        b->intrinsicHeight = h;
+        b->hasIntrinsicSize = true;
+    }
+
+    LayoutBox* controlBox(Element& e, Control c)
+    {
+        const ComputedStyle* s = e.style;
+        LayoutBox* b;
+        if (c == Control::Checkbox || c == Control::Radio || c == Control::Range) {
+            b = newBox(ctx_, BoxKind::Replaced, s, &e);
+            b->intrinsicWidth = c == Control::Range ? 129 : 13;
+            b->intrinsicHeight = c == Control::Range ? 21 : 13;
+            b->hasIntrinsicSize = true;
+            b->control = c;
+            return b;
+        }
+        b = newBox(ctx_, BoxKind::Block, s, &e);
+        b->control = c;
+        b->bfcRoot = true;
+        if (c == Control::Button && e.hasTag(names::button))
+            return b;  // its children are its content
+        std::string text;
+        bool placeholder = false;
+        if (c == Control::Button) {
+            text = controlValue(e);
+            if (text.empty() && !e.hasAttribute(names::value)) {
+                std::string type = asciiLower(inputType(e));
+                text = type == "reset" ? "Reset" : type == "submit" ? "Submit" : type == "file" ? "Choose File" : "";
+            }
+        } else if (c == Control::Select) {
+            // The label of the selected option (or the first one).
+            const Element* chosen = nullptr;
+            const Element* firstOption = nullptr;
+            int index = 0;
+            const ElementRare* r = e.rareIfExists();
+            for (Node* n = e.firstChild(); n; n = n->traverseNext(&e)) {
+                const Element* o = toElement(n);
+                if (!o || !o->hasTag(names::option))
+                    continue;
+                if (!firstOption)
+                    firstOption = o;
+                if ((r && r->selectedIndex == index) || (!(r && r->selectedIndex >= 0) && o->hasAttribute(names::selected)))
+                    chosen = o;
+                ++index;
+            }
+            if (!chosen)
+                chosen = firstOption;
+            if (chosen)
+                text = chosen->hasAttribute(names::label_attr) ? std::string(chosen->attribute(names::label_attr))
+                                                                : std::string(trimSpace(chosen->textContent()));
+            text += "  \xE2\x8C\x84";
+        } else {
+            text = controlValue(e);
+            std::string type = asciiLower(inputType(e));
+            if (type == "password") {
+                std::string dots;
+                std::size_t n = 0;
+                for (std::size_t i = 0; i < text.size(); ++i)
+                    if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80)
+                        ++n;
+                for (std::size_t i = 0; i < n; ++i)
+                    dots += "\xE2\x80\xA2";
+                text = dots;
+            }
+            if (text.empty() && e.hasAttribute(names::placeholder)) {
+                text = std::string(e.attribute(names::placeholder));
+                placeholder = true;
+            }
+        }
+        LayoutBox* t = newBox(ctx_, BoxKind::Text, s, nullptr);
+        t->anonymous = true;
+        t->placeholder = placeholder;
+        if (c != Control::TextArea) {
+            for (char& ch : text)
+                if (ch == '\n' || ch == '\r' || ch == '\t')
+                    ch = ' ';
+        }
+        // A field shows its value on one line, as written.
+        ComputedStyle* ts = anonymousStyle(ctx_, *s, Display::Inline);
+        ts->whiteSpace = c == Control::TextArea ? WhiteSpace::PreWrap : WhiteSpace::Pre;
+        if (placeholder)
+            ts->color = Color::rgb(117, 117, 117);
+        t->style = ts;
+        t->text = copyText(ctx_, text);
+        t->textLength = std::uint32_t(text.size());
+        b->append(t);
+        return b;
+    }
+
+    void pseudo(Element& e, const ComputedStyle* ps, LayoutBox* parent)
+    {
+        if (!ps || !ps->content)
+            return;
+        LayoutBox* b;
+        if (ps->display == Display::Inline) {
+            b = newBox(ctx_, BoxKind::Inline, ps, nullptr);
+        } else {
+            b = newBox(ctx_, ps->display == Display::Flex ? BoxKind::Flex : BoxKind::Block, ps, nullptr);
+            b->atomicInline = ps->display == Display::InlineBlock || ps->display == Display::InlineFlex;
+        }
+        b->anonymous = false;
+        b->element = nullptr;
+        std::string text = processText(ps->content, *ps);
+        if (!text.empty()) {
+            LayoutBox* t = newBox(ctx_, BoxKind::Text, ps, nullptr);
+            t->anonymous = true;
+            t->text = copyText(ctx_, text);
+            t->textLength = std::uint32_t(text.size());
+            b->append(t);
+        }
+        (void)e;
+        parent->append(b);
+    }
+
+    void children(Element& e, LayoutBox* parent)
+    {
+        if (parent->kind == BoxKind::Replaced || (parent->control != Control::None && parent->control != Control::Button) ||
+            (parent->control == Control::Button && !e.hasTag(names::button)))
+            return;
+        pseudo(e, e.beforeStyle, parent);
+        Node* start = e.firstChild();
+        if (e.hasTag(names::template_))
+            start = nullptr;
+        for (Node* n = start; n; n = n->nextSibling())
+            child(*n, parent);
+        pseudo(e, e.afterStyle, parent);
+    }
+
+    void child(Node& n, LayoutBox* parent)
+    {
+        if (n.nodeType() == NodeType::Text) {
+            const ComputedStyle* s = parent->style;
+            if (!s || s->visibility == Visibility::Collapse)
+                return;
+            std::string text = processText(static_cast<CharacterData&>(n).data(), *s);
+            if (text.empty())
+                return;
+            LayoutBox* t = newBox(ctx_, BoxKind::Text, s, nullptr);
+            t->node = &n;
+            t->text = copyText(ctx_, text);
+            t->textLength = std::uint32_t(text.size());
+            parent->append(t);
+            return;
+        }
+        Element* e = toElement(&n);
+        if (!e || !e->style)
+            return;
+        const ComputedStyle* s = e->style;
+        if (s->display == Display::None)
+            return;
+        if (s->display == Display::Contents) {
+            children(*e, parent);
+            return;
+        }
+        LayoutBox* b = boxFor(*e);
+        if (!b)
+            return;
+        e->box = b;
+        parent->append(b);
+        children(*e, b);
+    }
+
+    // ----------------------------------------------------------------------------------------- fix-ups ---
+
+    void fixup(LayoutBox* b)
+    {
+        for (LayoutBox* c = b->first; c; c = c->next)
+            fixup(c);
+        switch (b->kind) {
+        case BoxKind::Inline:
+            // A block inside an inline: the inline becomes a block (the standard splits it in two).
+            for (LayoutBox* c = b->first; c; c = c->next) {
+                if (!c->isInlineLevel() && c->inFlow() && c->kind != BoxKind::TableColumn) {
+                    b->kind = BoxKind::Block;
+                    break;
+                }
+            }
+            if (b->kind == BoxKind::Block)
+                blockContainer(b);
+            break;
+        case BoxKind::Block:
+        case BoxKind::TableCell:
+            blockContainer(b);
+            break;
+        case BoxKind::Flex:
+        case BoxKind::Grid:
+            itemsContainer(b);
+            break;
+        case BoxKind::Table:
+            table(b);
+            break;
+        case BoxKind::TableRowGroup:
+            rowGroup(b);
+            break;
+        case BoxKind::TableRow:
+            row(b);
+            break;
+        default:
+            break;
+        }
+    }
+
+    // A box goes in the inline run when it is inline-level, or a float or positioned box among inline content.
+    static bool runsInline(const LayoutBox* c) { return c->isInlineLevel() || !c->inFlow(); }
+
+    void blockContainer(LayoutBox* b)
+    {
+        bool anyBlock = false, anyInline = false;
+        for (LayoutBox* c = b->first; c; c = c->next) {
+            if (c->kind == BoxKind::TableColumn)
+                continue;
+            if (c->isInlineLevel())
+                anyInline = true;
+            else if (c->inFlow())
+                anyBlock = true;
+        }
+        if (!anyBlock) {
+            b->childrenInline = anyInline || b->first;
+            return;
+        }
+        // Wrap each run of inline-level boxes in an anonymous block; drop runs of white space only.
+        LayoutBox* c = b->first;
+        while (c) {
+            if (!runsInline(c)) {
+                c = c->next;
+                continue;
+            }
+            LayoutBox* runStart = c;
+            LayoutBox* runEnd = c;
+            bool content = false;
+            while (runEnd && runsInline(runEnd)) {
+                if (!isCollapsibleWhitespace(runEnd))
+                    content = true;
+                runEnd = runEnd->next;
+            }
+            // [runStart, runEnd) is the run.
+            if (!content) {
+                // Only white space (floats and positioned boxes stay, as children of the block).
+                for (LayoutBox* x = runStart; x != runEnd;) {
+                    LayoutBox* next = x->next;
+                    if (x->kind == BoxKind::Text)
+                        unlink(x);
+                    x = next;
+                }
+                c = runEnd;
+                continue;
+            }
+            LayoutBox* anon = newBox(ctx_, BoxKind::Block, anonymousStyle(ctx_, *b->style, Display::Block), nullptr);
+            anon->anonymous = true;
+            anon->childrenInline = true;
+            // Put it in place of the run.
+            anon->parent = b;
+            anon->prev = runStart->prev;
+            anon->next = runEnd;
+            if (runStart->prev)
+                runStart->prev->next = anon;
+            else
+                b->first = anon;
+            if (runEnd)
+                runEnd->prev = anon;
+            else
+                b->last = anon;
+            LayoutBox* x = runStart;
+            while (x != runEnd) {
+                LayoutBox* next = x->next;
+                x->prev = x->next = nullptr;
+                anon->append(x);
+                x = next;
+            }
+            c = runEnd;
+        }
+    }
+
+    void unlink(LayoutBox* x)
+    {
+        LayoutBox* p = x->parent;
+        if (x->prev)
+            x->prev->next = x->next;
+        else
+            p->first = x->next;
+        if (x->next)
+            x->next->prev = x->prev;
+        else
+            p->last = x->prev;
+        x->parent = x->prev = x->next = nullptr;
+    }
+
+    // Items of flex and grid containers: each in-flow child is one; text becomes an anonymous block.
+    void itemsContainer(LayoutBox* b)
+    {
+        LayoutBox* c = b->first;
+        while (c) {
+            LayoutBox* next = c->next;
+            if (c->kind == BoxKind::Text || c->kind == BoxKind::Inline || c->kind == BoxKind::LineBreak) {
+                // A run of inline content.
+                LayoutBox* runEnd = c;
+                bool content = false;
+                while (runEnd && (runEnd->kind == BoxKind::Text || runEnd->kind == BoxKind::Inline ||
+                                  runEnd->kind == BoxKind::LineBreak)) {
+                    if (!isCollapsibleWhitespace(runEnd))
+                        content = true;
+                    runEnd = runEnd->next;
+                }
+                if (!content) {
+                    for (LayoutBox* x = c; x != runEnd;) {
+                        LayoutBox* n2 = x->next;
+                        unlink(x);
+                        x = n2;
+                    }
+                    c = runEnd;
+                    continue;
+                }
+                LayoutBox* anon = newBox(ctx_, BoxKind::Block, anonymousStyle(ctx_, *b->style, Display::Block), nullptr);
+                anon->anonymous = true;
+                anon->childrenInline = true;
+                insertBefore(b, anon, c);
+                for (LayoutBox* x = c; x != runEnd;) {
+                    LayoutBox* n2 = x->next;
+                    unlink(x);
+                    anon->append(x);
+                    x = n2;
+                }
+                c = runEnd;
+                continue;
+            }
+            // Items are blocks: an atomic inline is one item.
+            c->atomicInline = false;
+            c = next;
+        }
+    }
+
+    void insertBefore(LayoutBox* parent, LayoutBox* box, LayoutBox* before)
+    {
+        box->parent = parent;
+        box->next = before;
+        box->prev = before ? before->prev : parent->last;
+        if (box->prev)
+            box->prev->next = box;
+        else
+            parent->first = box;
+        if (before)
+            before->prev = box;
+        else
+            parent->last = box;
+    }
+
+    // Wrap the children from `c` that `accept` rejects in a new box of `kind`.
+    template <class Accept>
+    void wrapRuns(LayoutBox* b, BoxKind kind, Display display, Accept accept)
+    {
+        LayoutBox* c = b->first;
+        while (c) {
+            if (accept(c) || c->kind == BoxKind::TableColumn) {
+                c = c->next;
+                continue;
+            }
+            if (!c->inFlow() && c->kind != BoxKind::Text) {
+                c = c->next;
+                continue;
+            }
+            LayoutBox* runEnd = c;
+            bool content = false;
+            while (runEnd && !accept(runEnd) && runEnd->kind != BoxKind::TableColumn) {
+                if (!isCollapsibleWhitespace(runEnd))
+                    content = true;
+                runEnd = runEnd->next;
+            }
+            if (!content) {
+                for (LayoutBox* x = c; x != runEnd;) {
+                    LayoutBox* n2 = x->next;
+                    unlink(x);
+                    x = n2;
+                }
+                c = runEnd;
+                continue;
+            }
+            LayoutBox* anon = newBox(ctx_, kind, anonymousStyle(ctx_, *b->style, display), nullptr);
+            anon->anonymous = true;
+            insertBefore(b, anon, c);
+            for (LayoutBox* x = c; x != runEnd;) {
+                LayoutBox* n2 = x->next;
+                unlink(x);
+                anon->append(x);
+                x = n2;
+            }
+            fixup(anon);
+            c = runEnd;
+        }
+    }
+
+    void table(LayoutBox* b)
+    {
+        // Rows directly in the table get a row group; captions stay.
+        wrapRuns(b, BoxKind::TableRowGroup, Display::TableRowGroup, [](const LayoutBox* c) {
+            return c->kind == BoxKind::TableRowGroup ||
+                   (c->style && c->style->display == Display::TableCaption && !c->anonymous);
+        });
+    }
+
+    void rowGroup(LayoutBox* b)
+    {
+        wrapRuns(b, BoxKind::TableRow, Display::TableRow, [](const LayoutBox* c) { return c->kind == BoxKind::TableRow; });
+    }
+
+    void row(LayoutBox* b)
+    {
+        wrapRuns(b, BoxKind::TableCell, Display::TableCell, [](const LayoutBox* c) { return c->kind == BoxKind::TableCell; });
+    }
+
+    LayoutContext& ctx_;
+};
+
+}  // namespace
+
+ComputedStyle* anonymousStyle(LayoutContext& ctx, const ComputedStyle& parent, Display display)
+{
+    ComputedStyle* s = ctx.arena.create<ComputedStyle>();
+    inheritStyle(*s, parent);
+    s->display = display;
+    s->originalDisplay = display;
+    return s;
+}
+
+LayoutBox* buildBoxTree(LayoutContext& ctx, Document& doc)
+{
+    Builder builder(ctx);
+    LayoutBox* root = builder.build(doc);
+    if (root && doc.documentElement())
+        doc.documentElement()->box = root;
+    return root;
+}
+
+}  // namespace webkit

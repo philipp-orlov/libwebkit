@@ -1,0 +1,329 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The computed style of an element: plain data in the style arena of the document, rebuilt by each style pass.
+// Lengths that depend on the containing block keep their percentage; everything else is in px.
+#pragma once
+
+#include <cstdint>
+
+#include "base/atom.hpp"
+#include "css/tokenizer.hpp"
+#include "css/values.hpp"
+
+namespace webkit {
+
+namespace platform {
+class Font;
+}
+
+using css::Color;
+using css::Length;
+
+enum class Display : std::uint8_t
+{
+    None,
+    Inline,
+    Block,
+    InlineBlock,
+    ListItem,
+    Flex,
+    InlineFlex,
+    Grid,
+    InlineGrid,
+    Table,
+    InlineTable,
+    TableRowGroup,
+    TableHeaderGroup,
+    TableFooterGroup,
+    TableRow,
+    TableCell,
+    TableColumn,
+    TableColumnGroup,
+    TableCaption,
+    Contents,
+    FlowRoot,
+    LineBreak,  ///< <br>
+    WordBreakOpportunity,  ///< <wbr>
+};
+
+enum class Position : std::uint8_t { Static, Relative, Absolute, Fixed, Sticky };
+enum class FloatType : std::uint8_t { None, Left, Right };
+enum class Clear : std::uint8_t { None, Left, Right, Both };
+enum class BoxSizing : std::uint8_t { ContentBox, BorderBox };
+enum class Overflow : std::uint8_t { Visible, Hidden, Clip, Scroll, Auto };
+enum class Visibility : std::uint8_t { Visible, Hidden, Collapse };
+enum class BorderStyle : std::uint8_t { None, Hidden, Dotted, Dashed, Solid, Double, Groove, Ridge, Inset, Outset, Auto };
+enum class TextAlign : std::uint8_t { Start, Left, Right, Center, Justify, End };
+enum class WhiteSpace : std::uint8_t { Normal, Pre, Nowrap, PreWrap, PreLine, BreakSpaces };
+enum class TextTransform : std::uint8_t { None, Uppercase, Lowercase, Capitalize };
+enum class VerticalAlign : std::uint8_t { Baseline, Sub, Super, Top, TextTop, Middle, Bottom, TextBottom, Length };
+enum class ListStyleType : std::uint8_t
+{
+    None,
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    DecimalLeadingZero,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+    LowerGreek,
+    DisclosureOpen,
+    DisclosureClosed,
+    String,
+};
+enum class FlexDirection : std::uint8_t { Row, RowReverse, Column, ColumnReverse };
+enum class FlexWrap : std::uint8_t { Nowrap, Wrap, WrapReverse };
+enum class Align : std::uint8_t
+{
+    Auto,
+    Normal,
+    Stretch,
+    Start,
+    End,
+    Center,
+    Baseline,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+    Left,
+    Right,
+};
+enum class Cursor : std::uint8_t { Auto, Default, Pointer, Text, Move, NotAllowed, Wait, Crosshair, Help, Grab, Grabbing, ResizeEW, ResizeNS, None };
+enum class WordBreak : std::uint8_t { Normal, BreakAll, KeepAll };
+enum class TextOverflow : std::uint8_t { Clip, Ellipsis };
+enum class ObjectFit : std::uint8_t { Fill, Contain, Cover, None, ScaleDown };
+enum class BackgroundRepeat : std::uint8_t { Repeat, RepeatX, RepeatY, NoRepeat };
+enum class BackgroundSizeKind : std::uint8_t { Lengths, Cover, Contain };
+enum class BackgroundClip : std::uint8_t { BorderBox, PaddingBox, ContentBox, Text };
+enum TextDecorationLine : std::uint8_t
+{
+    DecorationNone = 0,
+    DecorationUnderline = 1,
+    DecorationOverline = 2,
+    DecorationLineThrough = 4,
+};
+
+struct Gradient
+{
+    bool radial = false;
+    bool repeating = false;
+    float angle = 180;  ///< degrees, for linear: 180 is "to bottom"
+    std::uint8_t count = 0;
+    Color colors[10];
+    float stops[10];  ///< 0..1, or -1 for an even spread
+};
+
+struct BackgroundImage
+{
+    const char* url = nullptr;  ///< an absolute URL
+    const Gradient* gradient = nullptr;
+    bool none() const { return !url && !gradient; }
+};
+
+struct Shadow
+{
+    float x = 0, y = 0, blur = 0, spread = 0;
+    Color color;
+    bool inset = false;
+};
+
+struct Transform
+{
+    Length translateX = Length::fixed(0);
+    Length translateY = Length::fixed(0);
+    float scaleX = 1, scaleY = 1;
+    float rotate = 0;  ///< degrees
+};
+
+struct GridTrack
+{
+    enum Kind : std::uint8_t { Fixed, Percent, Fr, Auto, MinContent, MaxContent };
+    Kind kind = Auto;
+    float value = 0;
+    Kind minKind = Auto;  ///< minmax(min, value)
+    float minValue = 0;
+    bool hasMin = false;
+};
+
+struct GridTrackList
+{
+    std::uint16_t count = 0;
+    std::uint16_t autoRepeatAt = 0xFFFF;  ///< repeat(auto-fill / auto-fit, ...): the first repeated track
+    std::uint16_t autoRepeatCount = 0;
+    GridTrack tracks[1];  ///< `count` of them (allocated longer)
+};
+
+struct GridLine
+{
+    std::int16_t line = 0;  ///< 0: auto; negative counts from the end
+    std::int16_t span = 0;  ///< "span n"
+};
+
+struct CustomProperty
+{
+    Atom name;
+    const css::Token* tokens;
+    std::uint32_t count;
+};
+
+struct CustomProperties
+{
+    std::uint32_t count = 0;
+    CustomProperty items[1];  ///< sorted by name pointer
+};
+
+struct ComputedStyle
+{
+    // ---- inherited ----
+    Color color = Color::rgb(0, 0, 0);
+    const char* fontFamily = "serif";
+    float fontSize = 16;
+    std::uint16_t fontWeight = 400;
+    bool italic = false;
+    bool smallCaps = false;
+    float lineHeight = -1;        ///< px; -1: normal
+    float lineHeightFactor = 0;   ///< a number value (inherited as the number)
+    TextAlign textAlign = TextAlign::Start;
+    WhiteSpace whiteSpace = WhiteSpace::Normal;
+    TextTransform textTransform = TextTransform::None;
+    Length textIndent = Length::fixed(0);
+    float letterSpacing = 0;
+    float wordSpacing = 0;
+    Visibility visibility = Visibility::Visible;
+    ListStyleType listStyleType = ListStyleType::Disc;
+    bool listStyleInside = false;
+    const char* listStyleString = nullptr;
+    const char* listStyleImage = nullptr;
+    Cursor cursor = Cursor::Auto;
+    bool pointerEventsNone = false;
+    WordBreak wordBreak = WordBreak::Normal;
+    bool overflowWrapAnywhere = false;
+    bool borderCollapse = false;
+    float borderSpacingH = 0;
+    float borderSpacingV = 0;
+    bool captionBottom = false;
+    bool rtl = false;
+    bool userSelectNone = false;
+    const Shadow* textShadow = nullptr;
+    float tabSize = 8;
+    const CustomProperties* vars = nullptr;
+
+    // ---- not inherited ----
+    Display display = Display::Inline;
+    Display originalDisplay = Display::Inline;  ///< before blockification (static position of absolute boxes)
+    Position position = Position::Static;
+    FloatType floating = FloatType::None;
+    Clear clear = Clear::None;
+    BoxSizing boxSizing = BoxSizing::ContentBox;
+    Overflow overflowX = Overflow::Visible;
+    Overflow overflowY = Overflow::Visible;
+    bool zIndexAuto = true;
+    int zIndex = 0;
+    float opacity = 1;
+    Length top, right, bottom, left;
+    Length width, height;
+    Length minWidth, minHeight;  ///< auto: 0, except for flex items
+    Length maxWidth = Length{Length::None}, maxHeight = Length{Length::None};
+    Length margin[4] = {Length::fixed(0), Length::fixed(0), Length::fixed(0), Length::fixed(0)};
+    Length padding[4] = {Length::fixed(0), Length::fixed(0), Length::fixed(0), Length::fixed(0)};
+    float borderWidth[4] = {3, 3, 3, 3};  ///< "medium"; the used width is 0 without a style
+    BorderStyle borderStyle[4] = {BorderStyle::None, BorderStyle::None, BorderStyle::None, BorderStyle::None};
+    Color borderColor[4];
+    Length radius[4] = {Length::fixed(0), Length::fixed(0), Length::fixed(0), Length::fixed(0)};
+    float outlineWidth = 3;
+    BorderStyle outlineStyle = BorderStyle::None;
+    Color outlineColor;
+    float outlineOffset = 0;
+    Color backgroundColor;
+    BackgroundImage backgroundImage;
+    BackgroundRepeat backgroundRepeat = BackgroundRepeat::Repeat;
+    Length backgroundPositionX = Length::pct(0), backgroundPositionY = Length::pct(0);
+    BackgroundSizeKind backgroundSizeKind = BackgroundSizeKind::Lengths;
+    Length backgroundSizeW, backgroundSizeH;
+    BackgroundClip backgroundClip = BackgroundClip::BorderBox;
+    std::uint8_t textDecorationLine = DecorationNone;
+    Color textDecorationColor;
+    bool textDecorationColorCurrent = true;
+    std::uint8_t decorationsInEffect = DecorationNone;  ///< with those of the ancestors (they apply to descendants)
+    Color decorationColorInEffect;
+    VerticalAlign verticalAlign = VerticalAlign::Baseline;
+    Length verticalAlignLength;
+    FlexDirection flexDirection = FlexDirection::Row;
+    FlexWrap flexWrap = FlexWrap::Nowrap;
+    float flexGrow = 0;
+    float flexShrink = 1;
+    Length flexBasis;  ///< auto
+    bool flexBasisContent = false;
+    int order = 0;
+    Align justifyContent = Align::Normal;
+    Align alignItems = Align::Normal;
+    Align alignSelf = Align::Auto;
+    Align alignContent = Align::Normal;
+    Align justifyItems = Align::Normal;
+    Align justifySelf = Align::Auto;
+    Length rowGap, columnGap;  ///< auto: normal
+    const GridTrackList* gridColumns = nullptr;
+    const GridTrackList* gridRows = nullptr;
+    const GridTrackList* gridAutoColumns = nullptr;
+    const GridTrackList* gridAutoRows = nullptr;
+    const char* gridAreas = nullptr;  ///< the strings of grid-template-areas, rows separated by '\n'
+    GridLine gridColumnStart, gridColumnEnd, gridRowStart, gridRowEnd;
+    const char* gridColumnStartName = nullptr;
+    const char* gridRowStartName = nullptr;
+    bool gridAutoFlowColumn = false;
+    const char* content = nullptr;  ///< ::before and ::after: the text; null: none
+    const char* contentImage = nullptr;
+    const Shadow* boxShadow = nullptr;
+    const Transform* transform = nullptr;
+    TextOverflow textOverflow = TextOverflow::Clip;
+    ObjectFit objectFit = ObjectFit::Fill;
+    float aspectRatio = 0;
+    bool tableLayoutFixed = false;
+    std::uint8_t lineClamp = 0;
+    bool isLink = false;  ///< an <a href> or inside one (for the pointer and the status text)
+    bool hasFilterOrClip = false;
+
+    // Filled by layout: the font of this style.
+    mutable platform::Font* font = nullptr;
+
+    bool isFloating() const { return floating != FloatType::None; }
+    bool isOutOfFlow() const { return position == Position::Absolute || position == Position::Fixed; }
+    bool isPositioned() const { return position != Position::Static; }
+    bool scrolls() const { return overflowX != Overflow::Visible || overflowY != Overflow::Visible; }
+    float usedBorder(int side) const
+    {
+        return borderStyle[side] == BorderStyle::None || borderStyle[side] == BorderStyle::Hidden ? 0 : borderWidth[side];
+    }
+    bool preservesSpaces() const
+    {
+        return whiteSpace == WhiteSpace::Pre || whiteSpace == WhiteSpace::PreWrap || whiteSpace == WhiteSpace::BreakSpaces;
+    }
+    bool preservesNewlines() const { return preservesSpaces() || whiteSpace == WhiteSpace::PreLine; }
+    bool wraps() const { return whiteSpace != WhiteSpace::Nowrap && whiteSpace != WhiteSpace::Pre; }
+    bool isBlockLevelDisplay() const
+    {
+        return display == Display::Block || display == Display::ListItem || display == Display::Flex ||
+               display == Display::Grid || display == Display::Table || display == Display::FlowRoot;
+    }
+    /// The used line height for a font of this ascent + descent.
+    float usedLineHeight(float fontLineSpacing) const
+    {
+        if (lineHeightFactor > 0)
+            return lineHeightFactor * fontSize;
+        return lineHeight >= 0 ? lineHeight : fontLineSpacing;
+    }
+};
+
+enum Side
+{
+    Top = 0,
+    Right = 1,
+    Bottom = 2,
+    Left = 3,
+};
+
+}  // namespace webkit

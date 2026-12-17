@@ -1,0 +1,775 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+#include "css/properties.hpp"
+
+#include <unordered_map>
+
+#include "base/string.hpp"
+#include "css/values.hpp"
+
+namespace webkit::css {
+
+namespace {
+
+struct Info
+{
+    const char* name;
+    bool inherited;
+};
+
+const Info kLonghands[] = {
+#define WEBKIT_PROPERTY_INFO(id, name, inherited) {name, inherited},
+    WEBKIT_LONGHANDS(WEBKIT_PROPERTY_INFO)
+#undef WEBKIT_PROPERTY_INFO
+};
+
+const char* const kShorthands[] = {
+#define WEBKIT_SHORTHAND_INFO(id, name) name,
+    WEBKIT_SHORTHANDS(WEBKIT_SHORTHAND_INFO)
+#undef WEBKIT_SHORTHAND_INFO
+};
+
+const std::unordered_map<std::string_view, PropertyId>& nameMap()
+{
+    static const auto* map = [] {
+        auto* m = new std::unordered_map<std::string_view, PropertyId>();
+        for (std::size_t k = 0; k < kLonghandCount; ++k)
+            (*m)[kLonghands[k].name] = PropertyId(k);
+        for (std::size_t k = 0; k < sizeof(kShorthands) / sizeof(*kShorthands); ++k)
+            (*m)[kShorthands[k]] = PropertyId(kLonghandCount + 1 + k);
+        // Logical names in a horizontal, left-to-right writing mode; prefixed names of standard properties.
+        const std::pair<const char*, PropertyId> aliases[] = {
+            {"margin-inline-start", PropertyId::MarginLeft}, {"margin-inline-end", PropertyId::MarginRight},
+            {"margin-block-start", PropertyId::MarginTop}, {"margin-block-end", PropertyId::MarginBottom},
+            {"padding-inline-start", PropertyId::PaddingLeft}, {"padding-inline-end", PropertyId::PaddingRight},
+            {"padding-block-start", PropertyId::PaddingTop}, {"padding-block-end", PropertyId::PaddingBottom},
+            {"inset-inline-start", PropertyId::Left}, {"inset-inline-end", PropertyId::Right},
+            {"inset-block-start", PropertyId::Top}, {"inset-block-end", PropertyId::Bottom},
+            {"inline-size", PropertyId::Width}, {"block-size", PropertyId::Height},
+            {"min-inline-size", PropertyId::MinWidth}, {"max-inline-size", PropertyId::MaxWidth},
+            {"min-block-size", PropertyId::MinHeight}, {"max-block-size", PropertyId::MaxHeight},
+            {"border-inline-start-width", PropertyId::BorderLeftWidth}, {"border-inline-end-width", PropertyId::BorderRightWidth},
+            {"border-block-start-width", PropertyId::BorderTopWidth}, {"border-block-end-width", PropertyId::BorderBottomWidth},
+            {"border-inline-start-color", PropertyId::BorderLeftColor}, {"border-inline-end-color", PropertyId::BorderRightColor},
+            {"border-block-start-color", PropertyId::BorderTopColor}, {"border-block-end-color", PropertyId::BorderBottomColor},
+            {"border-inline-start-style", PropertyId::BorderLeftStyle}, {"border-inline-end-style", PropertyId::BorderRightStyle},
+            {"border-block-start-style", PropertyId::BorderTopStyle}, {"border-block-end-style", PropertyId::BorderBottomStyle},
+            {"border-start-start-radius", PropertyId::BorderTopLeftRadius}, {"border-start-end-radius", PropertyId::BorderTopRightRadius},
+            {"border-end-start-radius", PropertyId::BorderBottomLeftRadius}, {"border-end-end-radius", PropertyId::BorderBottomRightRadius},
+            {"border-inline-start", PropertyId::BorderLeft}, {"border-inline-end", PropertyId::BorderRight},
+            {"border-block-start", PropertyId::BorderTop}, {"border-block-end", PropertyId::BorderBottom},
+            {"-webkit-box-shadow", PropertyId::BoxShadow}, {"-webkit-transform", PropertyId::Transform},
+            {"-webkit-appearance", PropertyId::Appearance}, {"-moz-appearance", PropertyId::Appearance},
+            {"-webkit-flex", PropertyId::Flex}, {"-webkit-flex-direction", PropertyId::FlexDirection},
+            {"-webkit-flex-wrap", PropertyId::FlexWrap}, {"-webkit-flex-grow", PropertyId::FlexGrow},
+            {"-webkit-flex-shrink", PropertyId::FlexShrink}, {"-webkit-flex-basis", PropertyId::FlexBasis},
+            {"-webkit-justify-content", PropertyId::JustifyContent}, {"-webkit-align-items", PropertyId::AlignItems},
+            {"-webkit-align-self", PropertyId::AlignSelf}, {"-webkit-user-select", PropertyId::UserSelect},
+            {"-webkit-text-decoration", PropertyId::TextDecoration}, {"-webkit-border-radius", PropertyId::BorderRadius},
+            {"-webkit-box-sizing", PropertyId::BoxSizing}, {"-moz-box-sizing", PropertyId::BoxSizing},
+            {"-webkit-order", PropertyId::Order}, {"-webkit-filter", PropertyId::Filter},
+            {"-webkit-clip-path", PropertyId::ClipPath}, {"-webkit-hyphens", PropertyId::Hyphens},
+            {"text-decoration-thickness", PropertyId::Unknown}, {"text-wrap", PropertyId::Unknown},
+        };
+        for (const auto& a : aliases)
+            (*m)[a.first] = a.second;
+        return m;
+    }();
+    return *map;
+}
+
+using Emit = std::function<void(PropertyId, std::uint32_t, std::uint32_t)>;
+
+// The values of a range at the top level: [begin, end) pairs, white space skipped. A "/" or "," is its own value.
+std::vector<std::pair<std::uint32_t, std::uint32_t>> values(const std::vector<Token>& t, std::uint32_t begin, std::uint32_t count)
+{
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> out;
+    std::uint32_t end = begin + count;
+    std::uint32_t k = begin;
+    while (k < end) {
+        if (t[k].type == TokenType::Whitespace) {
+            ++k;
+            continue;
+        }
+        std::uint32_t e = std::uint32_t(valueEnd(t.data(), k, end));
+        out.emplace_back(k, e);
+        k = e;
+    }
+    return out;
+}
+
+std::uint32_t initialToken(std::vector<Token>& t)
+{
+    Token tok;
+    tok.type = TokenType::Ident;
+    tok.text = "initial";
+    t.push_back(tok);
+    return std::uint32_t(t.size() - 1);
+}
+
+std::uint32_t identToken(std::vector<Token>& t, const char* text)
+{
+    Token tok;
+    tok.type = TokenType::Ident;
+    tok.text = text;
+    t.push_back(tok);
+    return std::uint32_t(t.size() - 1);
+}
+
+std::uint32_t numberToken(std::vector<Token>& t, double v)
+{
+    Token tok;
+    tok.type = TokenType::Number;
+    tok.number = v;
+    tok.isInteger = v == double(long(v));
+    t.push_back(tok);
+    return std::uint32_t(t.size() - 1);
+}
+
+bool isKeyword(const Token& t, std::initializer_list<const char*> words)
+{
+    if (t.type != TokenType::Ident)
+        return false;
+    for (const char* w : words)
+        if (equalsIgnoringCase(t.text, w))
+            return true;
+    return false;
+}
+
+bool isCssWideKeyword(const std::vector<Token>& t, const std::vector<std::pair<std::uint32_t, std::uint32_t>>& v)
+{
+    return v.size() == 1 && isKeyword(t[v[0].first], {"inherit", "initial", "unset", "revert", "revert-layer"});
+}
+
+bool isLineStyle(const Token& t)
+{
+    // "auto" is for outline-style only; the style validator drops it from borders.
+    return isKeyword(t, {"none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset", "auto"});
+}
+
+bool isLengthish(const Token& t)
+{
+    return t.type == TokenType::Dimension || t.type == TokenType::Percentage ||
+           (t.type == TokenType::Number && t.number == 0) ||
+           (t.type == TokenType::Function && (equalsIgnoringCase(t.text, "calc") || equalsIgnoringCase(t.text, "min") ||
+                                               equalsIgnoringCase(t.text, "max") || equalsIgnoringCase(t.text, "clamp") ||
+                                               equalsIgnoringCase(t.text, "var") || equalsIgnoringCase(t.text, "env")));
+}
+
+// 1 to 4 values to top, right, bottom, left.
+bool boxSides(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const PropertyId (&ids)[4], const Emit& emit)
+{
+    auto v = values(t, begin, count);
+    if (v.empty() || v.size() > 4)
+        return false;
+    for (const auto& x : v)
+        if (t[x.first].type == TokenType::Comma || (t[x.first].type == TokenType::Delim && t[x.first].delim == '/'))
+            return false;
+    const std::size_t idx[4][4] = {{0, 0, 0, 0}, {0, 1, 0, 1}, {0, 1, 2, 1}, {0, 1, 2, 3}};
+    for (int s = 0; s < 4; ++s) {
+        const auto& x = v[idx[v.size() - 1][s]];
+        emit(ids[s], x.first, x.second - x.first);
+    }
+    return true;
+}
+
+// Two values to a pair (the second repeats the first).
+bool pair(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, PropertyId a, PropertyId b, const Emit& emit)
+{
+    auto v = values(t, begin, count);
+    if (v.empty() || v.size() > 2)
+        return false;
+    emit(a, v[0].first, v[0].second - v[0].first);
+    const auto& second = v.size() == 2 ? v[1] : v[0];
+    emit(b, second.first, second.second - second.first);
+    return true;
+}
+
+// Width, style and color in any order (border, outline).
+bool widthStyleColor(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, std::initializer_list<PropertyId> widths,
+                     std::initializer_list<PropertyId> styles, std::initializer_list<PropertyId> colors, const Emit& emit)
+{
+    auto v = values(t, begin, count);
+    if (isCssWideKeyword(t, v)) {
+        for (PropertyId p : widths)
+            emit(p, v[0].first, 1);
+        for (PropertyId p : styles)
+            emit(p, v[0].first, 1);
+        for (PropertyId p : colors)
+            emit(p, v[0].first, 1);
+        return true;
+    }
+    std::pair<std::uint32_t, std::uint32_t> w{0, 0}, s{0, 0}, c{0, 0};
+    bool hasW = false, hasS = false, hasC = false;
+    for (const auto& x : v) {
+        const Token& tok = t[x.first];
+        if (!hasS && isLineStyle(tok)) {
+            s = x;
+            hasS = true;
+        } else if (!hasW && (isLengthish(tok) || isKeyword(tok, {"thin", "medium", "thick"}))) {
+            w = x;
+            hasW = true;
+        } else if (!hasC && (isColorValue(t.data() + x.first, x.second - x.first) ||
+                             (tok.type == TokenType::Function && equalsIgnoringCase(tok.text, "var")))) {
+            c = x;
+            hasC = true;
+        } else {
+            return false;
+        }
+    }
+    const std::uint32_t init = initialToken(t);
+    for (PropertyId p : widths)
+        hasW ? emit(p, w.first, w.second - w.first) : emit(p, init, 1);
+    for (PropertyId p : styles)
+        hasS ? emit(p, s.first, s.second - s.first) : emit(p, init, 1);
+    for (PropertyId p : colors)
+        hasC ? emit(p, c.first, c.second - c.first) : emit(p, init, 1);
+    return true;
+}
+
+bool font(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const Emit& emit)
+{
+    auto v = values(t, begin, count);
+    if (v.empty())
+        return false;
+    if (isCssWideKeyword(t, v)) {
+        for (PropertyId p : {PropertyId::FontStyle, PropertyId::FontVariant, PropertyId::FontWeight, PropertyId::FontSize,
+                             PropertyId::LineHeight, PropertyId::FontFamily})
+            emit(p, v[0].first, 1);
+        return true;
+    }
+    // A system font: the system's family at 13px.
+    if (v.size() == 1 && t[v[0].first].type == TokenType::Ident) {
+        const std::uint32_t family = identToken(t, "system-ui");
+        Token size;
+        size.type = TokenType::Dimension;
+        size.unit = Unit::Px;
+        size.number = 13;
+        size.text = "px";
+        t.push_back(size);
+        const std::uint32_t sizeAt = std::uint32_t(t.size() - 1);
+        const std::uint32_t init = initialToken(t);
+        emit(PropertyId::FontFamily, family, 1);
+        emit(PropertyId::FontSize, sizeAt, 1);
+        emit(PropertyId::FontStyle, init, 1);
+        emit(PropertyId::FontVariant, init, 1);
+        emit(PropertyId::FontWeight, init, 1);
+        emit(PropertyId::LineHeight, init, 1);
+        return true;
+    }
+    std::size_t k = 0;
+    std::pair<std::uint32_t, std::uint32_t> style{0, 0}, weight{0, 0}, variant{0, 0}, size{0, 0}, lineHeight{0, 0};
+    bool hasStyle = false, hasWeight = false, hasVariant = false, hasSize = false, hasLine = false;
+    for (; k < v.size(); ++k) {
+        const Token& tok = t[v[k].first];
+        if (isKeyword(tok, {"normal"}))
+            continue;
+        if (!hasStyle && isKeyword(tok, {"italic", "oblique"})) {
+            style = v[k];
+            hasStyle = true;
+        } else if (!hasVariant && isKeyword(tok, {"small-caps"})) {
+            variant = v[k];
+            hasVariant = true;
+        } else if (!hasWeight && (isKeyword(tok, {"bold", "bolder", "lighter"}) ||
+                                  (tok.type == TokenType::Number && tok.number >= 1 && tok.number <= 1000))) {
+            weight = v[k];
+            hasWeight = true;
+        } else if (isKeyword(tok, {"ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded",
+                                   "expanded", "extra-expanded", "ultra-expanded"})) {
+            continue;
+        } else {
+            break;
+        }
+    }
+    if (k >= v.size())
+        return false;
+    size = v[k++];
+    hasSize = true;
+    if (k < v.size() && t[v[k].first].type == TokenType::Delim && t[v[k].first].delim == '/') {
+        if (k + 1 >= v.size())
+            return false;
+        lineHeight = v[k + 1];
+        hasLine = true;
+        k += 2;
+    }
+    if (k >= v.size())
+        return false;
+    const std::uint32_t familyBegin = v[k].first;
+    const std::uint32_t familyEnd = begin + count;
+    const std::uint32_t init = initialToken(t);
+    emit(PropertyId::FontStyle, hasStyle ? style.first : init, hasStyle ? style.second - style.first : 1);
+    emit(PropertyId::FontVariant, hasVariant ? variant.first : init, hasVariant ? variant.second - variant.first : 1);
+    emit(PropertyId::FontWeight, hasWeight ? weight.first : init, hasWeight ? weight.second - weight.first : 1);
+    emit(PropertyId::FontSize, size.first, size.second - size.first);
+    (void)hasSize;
+    emit(PropertyId::LineHeight, hasLine ? lineHeight.first : init, hasLine ? lineHeight.second - lineHeight.first : 1);
+    emit(PropertyId::FontFamily, familyBegin, familyEnd - familyBegin);
+    return true;
+}
+
+bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const Emit& emit)
+{
+    auto all = values(t, begin, count);
+    if (isCssWideKeyword(t, all)) {
+        for (PropertyId p : {PropertyId::BackgroundColor, PropertyId::BackgroundImage, PropertyId::BackgroundRepeat,
+                             PropertyId::BackgroundPositionX, PropertyId::BackgroundPositionY, PropertyId::BackgroundSize})
+            emit(p, all[0].first, 1);
+        return true;
+    }
+    // Layers: the image of the first, the color of the last.
+    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> layers(1);
+    for (const auto& x : all) {
+        if (t[x.first].type == TokenType::Comma)
+            layers.emplace_back();
+        else
+            layers.back().push_back(x);
+    }
+    std::pair<std::uint32_t, std::uint32_t> color{0, 0}, image{0, 0}, repeat{0, 0}, sizeRange{0, 0};
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> position;
+    bool hasColor = false, hasImage = false, hasRepeat = false, hasSize = false;
+    for (std::size_t li = 0; li < layers.size(); ++li) {
+        const auto& v = layers[li];
+        bool afterSlash = false;
+        for (std::size_t k = 0; k < v.size(); ++k) {
+            const auto& x = v[k];
+            const Token& tok = t[x.first];
+            if (tok.type == TokenType::Delim && tok.delim == '/') {
+                afterSlash = true;
+                continue;
+            }
+            if (afterSlash) {
+                // One or two size values.
+                if (li == 0 && !hasSize) {
+                    sizeRange.first = x.first;
+                    sizeRange.second = x.second;
+                    if (k + 1 < v.size() && (isLengthish(t[v[k + 1].first]) || isKeyword(t[v[k + 1].first], {"auto"}))) {
+                        sizeRange.second = v[k + 1].second;
+                        ++k;
+                    }
+                    hasSize = true;
+                }
+                afterSlash = false;
+                continue;
+            }
+            if (tok.type == TokenType::Url || isKeyword(tok, {"none"}) ||
+                (tok.type == TokenType::Function && (asciiLower(tok.text).find("gradient") != std::string::npos ||
+                                                     equalsIgnoringCase(tok.text, "url") ||
+                                                     equalsIgnoringCase(tok.text, "image-set") ||
+                                                     equalsIgnoringCase(tok.text, "-webkit-image-set")))) {
+                if (li == 0 && !hasImage) {
+                    image = x;
+                    hasImage = true;
+                }
+            } else if (isKeyword(tok, {"repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"})) {
+                if (li == 0 && !hasRepeat) {
+                    repeat = x;
+                    hasRepeat = true;
+                }
+            } else if (isKeyword(tok, {"left", "right", "top", "bottom", "center"}) || isLengthish(tok)) {
+                if (li == 0)
+                    position.push_back(x);
+            } else if (isKeyword(tok, {"fixed", "scroll", "local", "border-box", "padding-box", "content-box", "text"})) {
+                continue;
+            } else if (li + 1 == layers.size() && isColorValue(t.data() + x.first, x.second - x.first)) {
+                color = x;
+                hasColor = true;
+            } else if (tok.type == TokenType::Function && equalsIgnoringCase(tok.text, "var")) {
+                // A var() in a background that was not expanded at cascade time: take it as the color.
+                color = x;
+                hasColor = true;
+            } else {
+                return false;
+            }
+        }
+    }
+    const std::uint32_t init = initialToken(t);
+    emit(PropertyId::BackgroundColor, hasColor ? color.first : init, hasColor ? color.second - color.first : 1);
+    emit(PropertyId::BackgroundImage, hasImage ? image.first : init, hasImage ? image.second - image.first : 1);
+    emit(PropertyId::BackgroundRepeat, hasRepeat ? repeat.first : init, hasRepeat ? repeat.second - repeat.first : 1);
+    emit(PropertyId::BackgroundSize, hasSize ? sizeRange.first : init, hasSize ? sizeRange.second - sizeRange.first : 1);
+    // Positions: "x y", or keywords in either order.
+    std::uint32_t px = init, py = init, pxn = 1, pyn = 1;
+    if (!position.empty()) {
+        auto setX = [&](const std::pair<std::uint32_t, std::uint32_t>& p) { px = p.first, pxn = p.second - p.first; };
+        auto setY = [&](const std::pair<std::uint32_t, std::uint32_t>& p) { py = p.first, pyn = p.second - p.first; };
+        if (position.size() == 1) {
+            const Token& a = t[position[0].first];
+            if (isKeyword(a, {"top", "bottom"})) {
+                setY(position[0]);
+                px = identToken(t, "center");
+            } else {
+                setX(position[0]);
+                py = identToken(t, "center");
+            }
+        } else {
+            const Token& a = t[position[0].first];
+            const Token& b = t[position[1].first];
+            if (isKeyword(a, {"top", "bottom"}) || isKeyword(b, {"left", "right"})) {
+                setY(position[0]);
+                setX(position[1]);
+            } else {
+                setX(position[0]);
+                setY(position[1]);
+            }
+        }
+    }
+    emit(PropertyId::BackgroundPositionX, px, pxn);
+    emit(PropertyId::BackgroundPositionY, py, pyn);
+    return true;
+}
+
+bool flex(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const Emit& emit)
+{
+    auto v = values(t, begin, count);
+    if (v.empty() || v.size() > 3)
+        return false;
+    if (isCssWideKeyword(t, v)) {
+        emit(PropertyId::FlexGrow, v[0].first, 1);
+        emit(PropertyId::FlexShrink, v[0].first, 1);
+        emit(PropertyId::FlexBasis, v[0].first, 1);
+        return true;
+    }
+    if (v.size() == 1 && isKeyword(t[v[0].first], {"none", "auto"})) {
+        const bool none = isKeyword(t[v[0].first], {"none"});
+        emit(PropertyId::FlexGrow, numberToken(t, none ? 0 : 1), 1);
+        emit(PropertyId::FlexShrink, numberToken(t, none ? 0 : 1), 1);
+        emit(PropertyId::FlexBasis, identToken(t, "auto"), 1);
+        return true;
+    }
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> numbers;
+    std::pair<std::uint32_t, std::uint32_t> basis{0, 0};
+    bool hasBasis = false;
+    for (const auto& x : v) {
+        const Token& tok = t[x.first];
+        if (tok.type == TokenType::Number && !(hasBasis == false && numbers.size() == 2 && tok.number == 0)) {
+            if (numbers.size() >= 2)
+                return false;
+            numbers.push_back(x);
+        } else if (!hasBasis && (isLengthish(tok) || isKeyword(tok, {"auto", "content", "max-content", "min-content", "fit-content"}))) {
+            basis = x;
+            hasBasis = true;
+        } else {
+            return false;
+        }
+    }
+    emit(PropertyId::FlexGrow, numbers.empty() ? numberToken(t, 1) : numbers[0].first, 1);
+    emit(PropertyId::FlexShrink, numbers.size() > 1 ? numbers[1].first : numberToken(t, 1), 1);
+    if (hasBasis) {
+        emit(PropertyId::FlexBasis, basis.first, basis.second - basis.first);
+    } else {
+        Token zero;
+        zero.type = TokenType::Percentage;
+        zero.number = 0;
+        t.push_back(zero);
+        emit(PropertyId::FlexBasis, std::uint32_t(t.size() - 1), 1);
+    }
+    return true;
+}
+
+bool anyOrder(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
+              std::initializer_list<std::pair<PropertyId, bool (*)(const std::vector<Token>&, std::uint32_t, std::uint32_t)>> parts,
+              const Emit& emit)
+{
+    auto v = values(t, begin, count);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> found(parts.size(), {0, 0});
+    std::vector<bool> has(parts.size(), false);
+    if (isCssWideKeyword(t, v)) {
+        for (const auto& p : parts)
+            emit(p.first, v[0].first, 1);
+        return true;
+    }
+    for (const auto& x : v) {
+        bool taken = false;
+        std::size_t i = 0;
+        for (const auto& p : parts) {
+            if (!has[i] && p.second(t, x.first, x.second)) {
+                has[i] = true;
+                found[i] = x;
+                taken = true;
+                break;
+            }
+            ++i;
+        }
+        if (!taken) {
+            // text-decoration-line takes several keywords: "underline overline".
+            if (has[0] && parts.begin()->first == PropertyId::TextDecorationLine && isKeyword(t[x.first], {"underline", "overline", "line-through", "blink"})) {
+                found[0].second = x.second;
+                continue;
+            }
+            return false;
+        }
+    }
+    const std::uint32_t init = initialToken(t);
+    std::size_t i = 0;
+    for (const auto& p : parts) {
+        has[i] ? emit(p.first, found[i].first, found[i].second - found[i].first) : emit(p.first, init, 1);
+        ++i;
+    }
+    return true;
+}
+
+bool isDecorationLine(const std::vector<Token>& t, std::uint32_t b, std::uint32_t)
+{
+    return isKeyword(t[b], {"none", "underline", "overline", "line-through", "blink"});
+}
+bool isDecorationStyle(const std::vector<Token>& t, std::uint32_t b, std::uint32_t)
+{
+    return isKeyword(t[b], {"solid", "double", "dotted", "dashed", "wavy"});
+}
+bool isColorRange(const std::vector<Token>& t, std::uint32_t b, std::uint32_t e)
+{
+    return isColorValue(t.data() + b, e - b) || (t[b].type == TokenType::Function && equalsIgnoringCase(t[b].text, "var"));
+}
+bool isListType(const std::vector<Token>& t, std::uint32_t b, std::uint32_t)
+{
+    return (t[b].type == TokenType::Ident && !isKeyword(t[b], {"inside", "outside"})) || t[b].type == TokenType::String;
+}
+bool isListPosition(const std::vector<Token>& t, std::uint32_t b, std::uint32_t)
+{
+    return isKeyword(t[b], {"inside", "outside"});
+}
+bool isImage(const std::vector<Token>& t, std::uint32_t b, std::uint32_t)
+{
+    return t[b].type == TokenType::Url || (t[b].type == TokenType::Function && equalsIgnoringCase(t[b].text, "url")) ||
+           isKeyword(t[b], {"none"});
+}
+bool isFlexDirection(const std::vector<Token>& t, std::uint32_t b, std::uint32_t)
+{
+    return isKeyword(t[b], {"row", "row-reverse", "column", "column-reverse"});
+}
+bool isFlexWrap(const std::vector<Token>& t, std::uint32_t b, std::uint32_t)
+{
+    return isKeyword(t[b], {"nowrap", "wrap", "wrap-reverse"});
+}
+bool isThickness(const std::vector<Token>& t, std::uint32_t b, std::uint32_t)
+{
+    return isLengthish(t[b]) || isKeyword(t[b], {"auto", "from-font"});
+}
+
+// "a / b": start and end.
+bool slashPair(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, PropertyId a, PropertyId b, const Emit& emit)
+{
+    std::uint32_t end = begin + count, slash = end;
+    for (std::uint32_t k = begin; k < end; ++k)
+        if (t[k].type == TokenType::Delim && t[k].delim == '/')
+            slash = k;
+    emit(a, begin, slash - begin);
+    if (slash < end) {
+        emit(b, slash + 1, end - slash - 1);
+    } else {
+        // A custom ident repeats; anything else ends at auto.
+        auto v = values(t, begin, count);
+        if (v.size() == 1 && t[v[0].first].type == TokenType::Ident)
+            emit(b, v[0].first, 1);
+        else
+            emit(b, identToken(t, "auto"), 1);
+    }
+    return true;
+}
+
+}  // namespace
+
+PropertyId propertyByName(std::string_view name)
+{
+    if (name.size() > 2 && name[0] == '-' && name[1] == '-')
+        return PropertyId::Custom;
+    const auto& map = nameMap();
+    auto it = map.find(name);
+    if (it != map.end())
+        return it->second;
+    std::string lower = asciiLower(name);
+    it = map.find(lower);
+    return it != map.end() ? it->second : PropertyId::Unknown;
+}
+
+std::string_view propertyName(PropertyId id)
+{
+    if (isLonghand(id))
+        return kLonghands[std::size_t(id)].name;
+    if (isShorthand(id))
+        return kShorthands[std::size_t(id) - kLonghandCount - 1];
+    return {};
+}
+
+bool isInherited(PropertyId id) { return isLonghand(id) && kLonghands[std::size_t(id)].inherited; }
+
+bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const Emit& emit)
+{
+    using P = PropertyId;
+    switch (sh) {
+    case P::Margin: {
+        static const P ids[4] = {P::MarginTop, P::MarginRight, P::MarginBottom, P::MarginLeft};
+        return boxSides(t, begin, count, ids, emit);
+    }
+    case P::Padding: {
+        static const P ids[4] = {P::PaddingTop, P::PaddingRight, P::PaddingBottom, P::PaddingLeft};
+        return boxSides(t, begin, count, ids, emit);
+    }
+    case P::Inset: {
+        static const P ids[4] = {P::Top, P::Right, P::Bottom, P::Left};
+        return boxSides(t, begin, count, ids, emit);
+    }
+    case P::BorderWidth: {
+        static const P ids[4] = {P::BorderTopWidth, P::BorderRightWidth, P::BorderBottomWidth, P::BorderLeftWidth};
+        return boxSides(t, begin, count, ids, emit);
+    }
+    case P::BorderStyle: {
+        static const P ids[4] = {P::BorderTopStyle, P::BorderRightStyle, P::BorderBottomStyle, P::BorderLeftStyle};
+        return boxSides(t, begin, count, ids, emit);
+    }
+    case P::BorderColor: {
+        static const P ids[4] = {P::BorderTopColor, P::BorderRightColor, P::BorderBottomColor, P::BorderLeftColor};
+        return boxSides(t, begin, count, ids, emit);
+    }
+    case P::BorderRadius: {
+        // The vertical radii after "/" are not kept: corners are circular.
+        std::uint32_t end = begin + count;
+        for (std::uint32_t k = begin; k < end; ++k)
+            if (t[k].type == TokenType::Delim && t[k].delim == '/')
+                end = k;
+        static const P ids[4] = {P::BorderTopLeftRadius, P::BorderTopRightRadius, P::BorderBottomRightRadius,
+                                 P::BorderBottomLeftRadius};
+        return boxSides(t, begin, end - begin, ids, emit);
+    }
+    case P::Border:
+        return widthStyleColor(t, begin, count,
+                               {P::BorderTopWidth, P::BorderRightWidth, P::BorderBottomWidth, P::BorderLeftWidth},
+                               {P::BorderTopStyle, P::BorderRightStyle, P::BorderBottomStyle, P::BorderLeftStyle},
+                               {P::BorderTopColor, P::BorderRightColor, P::BorderBottomColor, P::BorderLeftColor}, emit);
+    case P::BorderTop:
+        return widthStyleColor(t, begin, count, {P::BorderTopWidth}, {P::BorderTopStyle}, {P::BorderTopColor}, emit);
+    case P::BorderRight:
+        return widthStyleColor(t, begin, count, {P::BorderRightWidth}, {P::BorderRightStyle}, {P::BorderRightColor}, emit);
+    case P::BorderBottom:
+        return widthStyleColor(t, begin, count, {P::BorderBottomWidth}, {P::BorderBottomStyle}, {P::BorderBottomColor}, emit);
+    case P::BorderLeft:
+        return widthStyleColor(t, begin, count, {P::BorderLeftWidth}, {P::BorderLeftStyle}, {P::BorderLeftColor}, emit);
+    case P::BorderInline:
+        return widthStyleColor(t, begin, count, {P::BorderLeftWidth, P::BorderRightWidth},
+                               {P::BorderLeftStyle, P::BorderRightStyle}, {P::BorderLeftColor, P::BorderRightColor}, emit);
+    case P::BorderBlock:
+        return widthStyleColor(t, begin, count, {P::BorderTopWidth, P::BorderBottomWidth},
+                               {P::BorderTopStyle, P::BorderBottomStyle}, {P::BorderTopColor, P::BorderBottomColor}, emit);
+    case P::Outline:
+        return widthStyleColor(t, begin, count, {P::OutlineWidth}, {P::OutlineStyle}, {P::OutlineColor}, emit);
+    case P::Background:
+        return background(t, begin, count, emit);
+    case P::BackgroundPosition: {
+        auto v = values(t, begin, count);
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> first;
+        for (const auto& x : v) {
+            if (t[x.first].type == TokenType::Comma)
+                break;
+            first.push_back(x);
+        }
+        if (first.empty())
+            return false;
+        if (first.size() == 1) {
+            if (isKeyword(t[first[0].first], {"top", "bottom"})) {
+                emit(P::BackgroundPositionX, identToken(t, "center"), 1);
+                emit(P::BackgroundPositionY, first[0].first, 1);
+            } else {
+                emit(P::BackgroundPositionX, first[0].first, first[0].second - first[0].first);
+                emit(P::BackgroundPositionY, identToken(t, "center"), 1);
+            }
+            return true;
+        }
+        const bool swap = isKeyword(t[first[0].first], {"top", "bottom"}) || isKeyword(t[first[1].first], {"left", "right"});
+        const auto& x = swap ? first[1] : first[0];
+        const auto& y = swap ? first[0] : first[1];
+        emit(P::BackgroundPositionX, x.first, x.second - x.first);
+        emit(P::BackgroundPositionY, y.first, y.second - y.first);
+        return true;
+    }
+    case P::Font:
+        return font(t, begin, count, emit);
+    case P::Flex:
+        return flex(t, begin, count, emit);
+    case P::FlexFlow:
+        return anyOrder(t, begin, count, {{P::FlexDirection, isFlexDirection}, {P::FlexWrap, isFlexWrap}}, emit);
+    case P::Gap:
+    case P::GridGap:
+        return pair(t, begin, count, P::RowGap, P::ColumnGap, emit);
+    case P::ListStyle:
+        return anyOrder(t, begin, count,
+                        {{P::ListStylePosition, isListPosition}, {P::ListStyleImage, isImage}, {P::ListStyleType, isListType}},
+                        emit);
+    case P::Overflow:
+        return pair(t, begin, count, P::OverflowX, P::OverflowY, emit);
+    case P::TextDecoration:
+        return anyOrder(t, begin, count,
+                        {{P::TextDecorationLine, isDecorationLine}, {P::TextDecorationStyle, isDecorationStyle},
+                         {P::TextDecorationColor, isColorRange}, {P::Unknown, isThickness}},
+                        [&](PropertyId p, std::uint32_t b, std::uint32_t c) {
+                            if (p != P::Unknown)
+                                emit(p, b, c);
+                        });
+    case P::PlaceItems:
+        return pair(t, begin, count, P::AlignItems, P::JustifyItems, emit);
+    case P::PlaceContent:
+        return pair(t, begin, count, P::AlignContent, P::JustifyContent, emit);
+    case P::PlaceSelf:
+        return pair(t, begin, count, P::AlignSelf, P::JustifySelf, emit);
+    case P::GridColumn:
+        return slashPair(t, begin, count, P::GridColumnStart, P::GridColumnEnd, emit);
+    case P::GridRow:
+        return slashPair(t, begin, count, P::GridRowStart, P::GridRowEnd, emit);
+    case P::GridArea: {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> parts;
+        std::uint32_t start = begin, end = begin + count;
+        for (std::uint32_t k = begin; k <= end; ++k) {
+            if (k == end || (t[k].type == TokenType::Delim && t[k].delim == '/')) {
+                parts.emplace_back(start, k);
+                start = k + 1;
+            }
+        }
+        const P ids[4] = {P::GridRowStart, P::GridColumnStart, P::GridRowEnd, P::GridColumnEnd};
+        for (int k = 0; k < 4; ++k) {
+            if (k < int(parts.size()))
+                emit(ids[k], parts[k].first, parts[k].second - parts[k].first);
+            else
+                emit(ids[k], identToken(t, "auto"), 1);
+        }
+        return true;
+    }
+    case P::GridTemplate:
+    case P::Grid: {
+        std::uint32_t end = begin + count, slash = end;
+        for (std::uint32_t k = begin; k < end; ++k)
+            if (t[k].type == TokenType::Delim && t[k].delim == '/') {
+                slash = k;
+                break;
+            }
+        // Only "rows / columns" (no areas, no auto-flow forms).
+        for (std::uint32_t k = begin; k < end; ++k)
+            if (t[k].type == TokenType::String || isKeyword(t[k], {"auto-flow"}))
+                return false;
+        emit(P::GridTemplateRows, begin, slash - begin);
+        if (slash < end)
+            emit(P::GridTemplateColumns, slash + 1, end - slash - 1);
+        else
+            emit(P::GridTemplateColumns, identToken(t, "none"), 1);
+        return true;
+    }
+    case P::MarginInline:
+        return pair(t, begin, count, P::MarginLeft, P::MarginRight, emit);
+    case P::MarginBlock:
+        return pair(t, begin, count, P::MarginTop, P::MarginBottom, emit);
+    case P::PaddingInline:
+        return pair(t, begin, count, P::PaddingLeft, P::PaddingRight, emit);
+    case P::PaddingBlock:
+        return pair(t, begin, count, P::PaddingTop, P::PaddingBottom, emit);
+    case P::InsetInline:
+        return pair(t, begin, count, P::Left, P::Right, emit);
+    case P::InsetBlock:
+        return pair(t, begin, count, P::Top, P::Bottom, emit);
+    case P::WordWrap:
+        emit(P::OverflowWrap, begin, count);
+        return true;
+    default:
+        return false;
+    }
+}
+
+}  // namespace webkit::css

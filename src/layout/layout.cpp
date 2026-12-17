@@ -1,0 +1,815 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+#include "layout/layout.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "base/string.hpp"
+#include "dom/document.hpp"
+#include "dom/rare.hpp"
+
+namespace webkit {
+
+// --------------------------------------------------------------------------------------------------- fonts ---
+
+std::size_t platform::Font::offsetForX(std::string_view utf8, float x)
+{
+    if (x <= 0)
+        return 0;
+    // The code point boundary nearest to x.
+    std::size_t best = 0;
+    float bestDistance = x;
+    std::size_t i = 0;
+    while (i < utf8.size()) {
+        nextCodePoint(utf8, i);
+        const float w = measure(utf8.substr(0, i));
+        const float d = std::abs(w - x);
+        if (d < bestDistance) {
+            bestDistance = d;
+            best = i;
+        }
+        if (w > x)
+            break;
+    }
+    return best;
+}
+
+platform::Font* fontFor(const ComputedStyle& style, platform::Platform& platform)
+{
+    if (style.font)
+        return style.font;
+    platform::FontDescription d;
+    d.family = style.fontFamily ? style.fontFamily : "serif";
+    d.size = style.fontSize;
+    d.weight = style.fontWeight;
+    d.italic = style.italic;
+    style.font = platform.fonts().font(d);
+    return style.font;
+}
+
+namespace {
+
+// A direct-mapped cache of word widths: no allocation, an old entry gives way to a new one.
+struct WordCacheEntry
+{
+    std::uint64_t key = 0;
+    float width = 0;
+};
+
+constexpr std::size_t kWordCacheSize = 1 << 14;
+
+WordCacheEntry* wordCache()
+{
+    static WordCacheEntry* cache = new WordCacheEntry[kWordCacheSize];
+    return cache;
+}
+
+std::uint64_t wordKey(const platform::Font* font, std::string_view text)
+{
+    std::uint64_t h = 1469598103934665603ull ^ reinterpret_cast<std::uintptr_t>(font);
+    for (char c : text) {
+        h ^= static_cast<unsigned char>(c);
+        h *= 1099511628211ull;
+    }
+    h ^= text.size();
+    return h | 1;  // 0 means empty
+}
+
+}  // namespace
+
+float measureText(platform::Font& font, std::string_view text, const ComputedStyle& style)
+{
+    if (text.empty())
+        return 0;
+    float width;
+    if (text.size() <= 64) {
+        const std::uint64_t key = wordKey(&font, text);
+        WordCacheEntry& e = wordCache()[key & (kWordCacheSize - 1)];
+        if (e.key == key) {
+            width = e.width;
+        } else {
+            width = font.measure(text);
+            e.key = key;
+            e.width = width;
+        }
+    } else {
+        width = font.measure(text);
+    }
+    if (style.letterSpacing != 0 || style.wordSpacing != 0) {
+        std::size_t points = 0, spaces = 0;
+        for (char c : text) {
+            if ((static_cast<unsigned char>(c) & 0xC0) != 0x80)
+                ++points;
+            if (c == ' ')
+                ++spaces;
+        }
+        width += style.letterSpacing * float(points) + style.wordSpacing * float(spaces);
+    }
+    return width;
+}
+
+// -------------------------------------------------------------------------------------------------- floats ---
+
+void FloatContext::available(float top, float height, float left, float right, float& outLeft, float& outRight) const
+{
+    outLeft = left;
+    outRight = right;
+    const float bottom = top + std::max(height, 0.01f);
+    for (const FloatBox& f : floats) {
+        if (f.top >= bottom || f.bottom <= top)
+            continue;
+        if (f.isLeft)
+            outLeft = std::max(outLeft, f.right);
+        else
+            outRight = std::min(outRight, f.left);
+    }
+}
+
+float FloatContext::clearance(Clear clear) const
+{
+    float y = -1e9f;
+    for (const FloatBox& f : floats)
+        if (clear == Clear::Both || (clear == Clear::Left && f.isLeft) || (clear == Clear::Right && !f.isLeft))
+            y = std::max(y, f.bottom);
+    return y;
+}
+
+void FloatContext::place(bool isLeft, float w, float h, float top, float left, float right, float& outX, float& outY)
+{
+    // Not above an earlier float.
+    for (const FloatBox& f : floats)
+        top = std::max(top, f.top);
+    float y = top;
+    for (int guard = 0; guard < 1000; ++guard) {
+        float l, r;
+        available(y, h, left, right, l, r);
+        bool overlaps = false;
+        float nextY = 1e9f;
+        for (const FloatBox& f : floats) {
+            if (f.top < y + std::max(h, 0.01f) && f.bottom > y) {
+                overlaps = true;
+                nextY = std::min(nextY, f.bottom);
+            }
+        }
+        if (r - l >= w - 0.01f || !overlaps) {
+            outX = isLeft ? l : r - w;
+            outY = y;
+            floats.push_back(FloatBox{outX, y, outX + w, y + h, isLeft});
+            return;
+        }
+        y = nextY;
+    }
+    outX = isLeft ? left : right - w;
+    outY = y;
+    floats.push_back(FloatBox{outX, y, outX + w, y + h, isLeft});
+}
+
+// ----------------------------------------------------------------------------------------------- box model ---
+
+float horizontalExtras(const LayoutBox* b) { return b->border[1] + b->border[3] + b->padding[1] + b->padding[3]; }
+float verticalExtras(const LayoutBox* b) { return b->border[0] + b->border[2] + b->padding[0] + b->padding[2]; }
+
+void resolveBoxModel(LayoutContext&, LayoutBox* b, float cw)
+{
+    const ComputedStyle& s = *b->style;
+    if (b->kind == BoxKind::Text || b->anonymous) {
+        for (int i = 0; i < 4; ++i)
+            b->margin[i] = b->border[i] = b->padding[i] = 0;
+        return;
+    }
+    const bool cellish = b->kind == BoxKind::TableRow || b->kind == BoxKind::TableRowGroup;
+    for (int i = 0; i < 4; ++i) {
+        b->margin[i] = cellish || b->kind == BoxKind::TableCell ? 0 : s.margin[i].resolve(cw, 0);
+        b->border[i] = cellish ? 0 : s.usedBorder(i);
+        b->padding[i] = cellish ? 0 : std::max(0.f, s.padding[i].resolve(cw, 0));
+    }
+}
+
+static float minWidthOf(LayoutContext& ctx, LayoutBox* b, float cw)
+{
+    const Length& l = b->style->minWidth;
+    if (l.kind == Length::MinContent || l.kind == Length::FitContent) {
+        intrinsicWidths(ctx, b);
+        return b->minContent;
+    }
+    if (l.kind == Length::MaxContent) {
+        intrinsicWidths(ctx, b);
+        return b->maxContent;
+    }
+    if (!l.isSpecified())
+        return 0;
+    float v = l.resolve(cw, 0);
+    return b->style->boxSizing == BoxSizing::BorderBox ? v : v + horizontalExtras(b);
+}
+
+static float maxWidthOf(LayoutContext& ctx, LayoutBox* b, float cw)
+{
+    const Length& l = b->style->maxWidth;
+    if (l.kind == Length::MinContent) {
+        intrinsicWidths(ctx, b);
+        return b->minContent;
+    }
+    if (l.kind == Length::MaxContent || l.kind == Length::FitContent) {
+        intrinsicWidths(ctx, b);
+        return b->maxContent;
+    }
+    if (!l.isSpecified())
+        return 1e9f;
+    float v = l.resolve(cw, 0);
+    return b->style->boxSizing == BoxSizing::BorderBox ? v : v + horizontalExtras(b);
+}
+
+void computeWidth(LayoutContext& ctx, LayoutBox* b, const Space& space)
+{
+    resolveBoxModel(ctx, b, space.width);
+    const ComputedStyle& s = *b->style;
+    const float extras = horizontalExtras(b);
+    if (space.forcedWidth >= 0) {
+        b->w = std::max(space.forcedWidth, extras);
+        return;
+    }
+    const Length& wl = s.width;
+    const bool autoLeft = s.margin[3].isAuto(), autoRight = s.margin[1].isAuto();
+    float w;
+    if (wl.isSpecified() && !b->anonymous) {
+        w = wl.resolve(space.width, 0);
+        if (s.boxSizing == BoxSizing::ContentBox)
+            w += extras;
+    } else if (wl.kind == Length::MinContent && !b->anonymous) {
+        intrinsicWidths(ctx, b);
+        w = b->minContent;
+    } else if (wl.kind == Length::MaxContent && !b->anonymous) {
+        intrinsicWidths(ctx, b);
+        w = b->maxContent;
+    } else if (space.shrinkToFit || (wl.kind == Length::FitContent && !b->anonymous)) {
+        intrinsicWidths(ctx, b);
+        const float avail = space.width - b->margin[1] - b->margin[3];
+        w = std::min(std::max(b->minContent, avail), b->maxContent);
+    } else {
+        w = space.width - b->margin[1] - b->margin[3];
+    }
+    if (!b->anonymous) {
+        w = std::min(w, maxWidthOf(ctx, b, space.width));
+        w = std::max(w, minWidthOf(ctx, b, space.width));
+    }
+    w = std::max(w, extras);
+    b->w = w;
+    // Auto margins center a block in its container.
+    if (!space.shrinkToFit && !b->anonymous && (autoLeft || autoRight) && b->inFlow()) {
+        const float free = space.width - w - (autoLeft ? 0 : b->margin[3]) - (autoRight ? 0 : b->margin[1]);
+        if (autoLeft && autoRight) {
+            b->margin[3] = b->margin[1] = std::max(0.f, free / 2);
+        } else if (autoLeft) {
+            b->margin[3] = std::max(0.f, free);
+        } else {
+            b->margin[1] = std::max(0.f, free);
+        }
+    }
+}
+
+float specifiedHeight(const LayoutBox* b, float ch)
+{
+    const Length& hl = b->style->height;
+    if (b->anonymous || !hl.isSpecified() || (hl.hasPercent() && ch < 0))
+        return -1;
+    float h = hl.resolve(ch, 0);
+    if (b->style->boxSizing == BoxSizing::ContentBox)
+        h += verticalExtras(b);
+    return h;
+}
+
+float clampHeight(const LayoutBox* b, float h, float ch)
+{
+    if (!b->anonymous) {
+        const ComputedStyle& s = *b->style;
+        const float extras = s.boxSizing == BoxSizing::ContentBox ? verticalExtras(b) : 0;
+        if (s.maxHeight.isSpecified() && !(s.maxHeight.hasPercent() && ch < 0))
+            h = std::min(h, s.maxHeight.resolve(ch, 0) + extras);
+        if (s.minHeight.isSpecified() && !(s.minHeight.hasPercent() && ch < 0))
+            h = std::max(h, s.minHeight.resolve(ch, 0) + extras);
+    }
+    return std::max(h, verticalExtras(b));
+}
+
+// ------------------------------------------------------------------------------------------------ replaced ---
+
+void layoutReplaced(LayoutContext& ctx, LayoutBox* b, const Space& space)
+{
+    resolveBoxModel(ctx, b, space.width);
+    const ComputedStyle& s = *b->style;
+    const float hx = horizontalExtras(b), vx = verticalExtras(b);
+    const bool contentBox = s.boxSizing == BoxSizing::ContentBox;
+    float iw = b->hasIntrinsicSize ? b->intrinsicWidth : 0;
+    float ih = b->hasIntrinsicSize ? b->intrinsicHeight : 0;
+    float ratio = s.aspectRatio > 0 ? s.aspectRatio : (iw > 0 && ih > 0 ? iw / ih : 0);
+    // The content size from the style; auto from the other side and the ratio, then the intrinsic size.
+    float w = -1, h = -1;
+    if (space.forcedWidth >= 0)
+        w = space.forcedWidth - hx;
+    else if (s.width.isSpecified())
+        w = s.width.resolve(space.width, 0) - (contentBox ? 0 : hx);
+    if (space.forcedHeight >= 0)
+        h = space.forcedHeight - vx;
+    else if (s.height.isSpecified() && !(s.height.hasPercent() && space.height < 0))
+        h = s.height.resolve(space.height, 0) - (contentBox ? 0 : vx);
+    if (w < 0 && h < 0) {
+        w = iw;
+        h = ih;
+        if (!b->hasIntrinsicSize && b->control == Control::None && b->element && b->element->hasTag(names::img)) {
+            // An image that has not come yet: nothing, or the space its alt text would need.
+            w = h = 0;
+        }
+    } else if (w < 0) {
+        w = ratio > 0 ? h * ratio : (iw > 0 ? iw : 300);
+    } else if (h < 0) {
+        h = ratio > 0 ? w / ratio : (ih > 0 ? ih : 150);
+    }
+    // max-width: 100% and friends, keeping the ratio when only one side was given.
+    const float minW = s.minWidth.isSpecified() ? s.minWidth.resolve(space.width, 0) - (contentBox ? 0 : hx) : 0;
+    const float maxW = s.maxWidth.isSpecified() ? s.maxWidth.resolve(space.width, 0) - (contentBox ? 0 : hx) : 1e9f;
+    const float minH = s.minHeight.isSpecified() && !(s.minHeight.hasPercent() && space.height < 0)
+                           ? s.minHeight.resolve(space.height, 0) - (contentBox ? 0 : vx) : 0;
+    const float maxH = s.maxHeight.isSpecified() && !(s.maxHeight.hasPercent() && space.height < 0)
+                           ? s.maxHeight.resolve(space.height, 0) - (contentBox ? 0 : vx) : 1e9f;
+    const bool heightAuto = !s.height.isSpecified() && space.forcedHeight < 0;
+    const bool widthAuto = !s.width.isSpecified() && space.forcedWidth < 0;
+    if (w > maxW) {
+        if (heightAuto && ratio > 0)
+            h = maxW / ratio;
+        w = maxW;
+    }
+    if (h > maxH) {
+        if (widthAuto && ratio > 0)
+            w = maxH * ratio;
+        h = maxH;
+    }
+    w = std::max(w, minW);
+    h = std::max(h, minH);
+    b->w = std::max(0.f, w) + hx;
+    b->h = std::max(0.f, h) + vx;
+    b->baseline = b->h;  // the bottom margin edge, from the border box: margins are added by the line
+    b->lastBaseline = b->h;
+}
+
+// --------------------------------------------------------------------------------------- intrinsic widths ---
+
+void intrinsicWidths(LayoutContext& ctx, LayoutBox* b)
+{
+    if (b->minContent >= 0)
+        return;
+    resolveBoxModel(ctx, b, 0);
+    const ComputedStyle& s = *b->style;
+    const float extras = horizontalExtras(b);
+    float mn = 0, mx = 0;
+    if (!b->anonymous && s.width.kind == Length::Fixed && b->kind != BoxKind::TableCell) {
+        mn = mx = s.width.px + (s.boxSizing == BoxSizing::ContentBox ? extras : 0);
+        b->minContent = mn;
+        b->maxContent = mx;
+        return;
+    }
+    switch (b->kind) {
+    case BoxKind::Replaced: {
+        Space space;
+        space.width = 0;
+        layoutReplaced(ctx, b, space);
+        // A percentage width makes the minimum 0 (images with max-width: 100% shrink).
+        mn = s.width.hasPercent() || s.maxWidth.hasPercent() ? 0 : b->w;
+        mx = b->w;
+        b->minContent = mn;
+        b->maxContent = mx;
+        return;
+    }
+    case BoxKind::Flex: flexIntrinsicWidths(ctx, b, mn, mx); break;
+    case BoxKind::Grid: gridIntrinsicWidths(ctx, b, mn, mx); break;
+    case BoxKind::Table: tableIntrinsicWidths(ctx, b, mn, mx); break;
+    default:
+        if (b->childrenInline) {
+            inlineIntrinsicWidths(ctx, b, mn, mx);
+        } else {
+            float floatsMax = 0;
+            for (LayoutBox* c = b->first; c; c = c->next) {
+                if (c->isOutOfFlow())
+                    continue;
+                intrinsicWidths(ctx, c);
+                const float margins = (c->style->margin[1].isFixed() ? c->style->margin[1].px : 0) +
+                                      (c->style->margin[3].isFixed() ? c->style->margin[3].px : 0);
+                mn = std::max(mn, c->minContent + margins);
+                if (c->isFloating())
+                    floatsMax += c->maxContent + margins;
+                else
+                    mx = std::max(mx, c->maxContent + margins);
+            }
+            mx = std::max(mx, floatsMax);
+        }
+        break;
+    }
+    mn += extras;
+    mx += extras;
+    if (!b->anonymous && b->kind != BoxKind::TableCell) {
+        // min-width and max-width of the style (fixed values).
+        const float sx = s.boxSizing == BoxSizing::ContentBox ? extras : 0;
+        if (s.maxWidth.kind == Length::Fixed) {
+            mn = std::min(mn, s.maxWidth.px + sx);
+            mx = std::min(mx, s.maxWidth.px + sx);
+        }
+        if (s.minWidth.kind == Length::Fixed) {
+            mn = std::max(mn, s.minWidth.px + sx);
+            mx = std::max(mx, s.minWidth.px + sx);
+        }
+    }
+    b->minContent = mn;
+    b->maxContent = std::max(mn, mx);
+}
+
+// ------------------------------------------------------------------------------------------------- dispatch ---
+
+void layoutBox(LayoutContext& ctx, LayoutBox* b, const Space& space)
+{
+    switch (b->kind) {
+    case BoxKind::Replaced:
+        layoutReplaced(ctx, b, space);
+        break;
+    case BoxKind::Table:
+        layoutTable(ctx, b, space);
+        break;
+    case BoxKind::Flex:
+    case BoxKind::Grid: {
+        computeWidth(ctx, b, space);
+        float content = 0;
+        const float fixedHeight = space.forcedHeight >= 0 ? space.forcedHeight : specifiedHeight(b, space.height);
+        Space inner;
+        inner.width = b->contentWidth();
+        inner.height = fixedHeight >= 0 ? std::max(0.f, fixedHeight - verticalExtras(b)) : -1;
+        if (b->kind == BoxKind::Flex)
+            layoutFlex(ctx, b, inner, content);
+        else
+            layoutGrid(ctx, b, inner, content);
+        b->h = fixedHeight >= 0 ? fixedHeight : clampHeight(b, content + verticalExtras(b), space.height);
+        if (fixedHeight >= 0)
+            b->h = clampHeight(b, b->h, space.height);
+        break;
+    }
+    case BoxKind::Inline:
+    case BoxKind::Text:
+    case BoxKind::LineBreak:
+    case BoxKind::TableColumn:
+        break;
+    default:
+        layoutBlock(ctx, b, space);
+        break;
+    }
+    if (b->style && !b->anonymous && b->style->isPositioned() && b != ctx.root)
+        layoutPositionedChildren(ctx, b);
+}
+
+// ----------------------------------------------------------------------------------------------- positioned ---
+
+void addPositioned(LayoutContext& ctx, LayoutBox* box)
+{
+    LayoutBox* cb = ctx.root;
+    if (box->style->position == Position::Absolute) {
+        for (LayoutBox* p = box->parent; p; p = p->parent) {
+            if (p->style && !p->anonymous && (p->style->isPositioned() || p->style->transform) && p->kind != BoxKind::Inline) {
+                cb = p;
+                break;
+            }
+        }
+    }
+    box->nextPositioned = nullptr;
+    // Append, to keep tree order.
+    LayoutBox** tail = &cb->positioned;
+    while (*tail)
+        tail = &(*tail)->nextPositioned;
+    *tail = box;
+}
+
+void layoutPositionedChildren(LayoutContext& ctx, LayoutBox* cb)
+{
+    const bool isRoot = cb == ctx.root;
+    for (LayoutBox* p = cb->positioned; p; p = p->nextPositioned) {
+        const ComputedStyle& s = *p->style;
+        const bool fixed = s.position == Position::Fixed;
+        // The containing block: the padding box of cb, or the viewport.
+        float cbX, cbY, cbW, cbH;
+        if (fixed || isRoot) {
+            cbW = ctx.viewportWidth;
+            cbH = ctx.viewportHeight;
+            cbX = isRoot ? -ctx.root->x : 0;
+            cbY = isRoot ? -ctx.root->y : 0;
+        } else {
+            cbX = cb->border[3];
+            cbY = cb->border[0];
+            cbW = cb->w - cb->border[1] - cb->border[3];
+            cbH = cb->h - cb->border[0] - cb->border[2];
+        }
+        // The parent's offset in cb's frame.
+        float px = 0, py = 0;
+        for (LayoutBox* a = p->parent; a && a != cb; a = a->parent) {
+            px += a->x;
+            py += a->y;
+        }
+        resolveBoxModel(ctx, p, cbW);
+        const bool hasLeft = s.left.isSpecified(), hasRight = s.right.isSpecified();
+        const bool hasTop = s.top.isSpecified(), hasBottom = s.bottom.isSpecified();
+        const float left = s.left.resolve(cbW, 0), right = s.right.resolve(cbW, 0);
+        const float top = s.top.resolve(cbH, 0), bottom = s.bottom.resolve(cbH, 0);
+        Space space;
+        space.width = cbW;
+        space.height = cbH;
+        FloatContext floats;
+        space.floats = &floats;
+        space.shrinkToFit = true;
+        if (hasLeft && hasRight && !s.width.isSpecified() && p->kind != BoxKind::Replaced) {
+            const float ml = s.margin[3].isAuto() ? 0 : p->margin[3], mr = s.margin[1].isAuto() ? 0 : p->margin[1];
+            space.forcedWidth = std::max(0.f, cbW - left - right - ml - mr);
+        }
+        if (hasTop && hasBottom && !s.height.isSpecified() && p->kind != BoxKind::Replaced) {
+            const float mt = s.margin[0].isAuto() ? 0 : p->margin[0], mb = s.margin[2].isAuto() ? 0 : p->margin[2];
+            space.forcedHeight = std::max(0.f, cbH - top - bottom - mt - mb);
+        }
+        // Width first (for the auto margins), then the layout.
+        layoutBox(ctx, p, space);
+        resolveBoxModel(ctx, p, cbW);
+        float x, y;
+        if (hasLeft && hasRight && s.margin[3].isAuto() && s.margin[1].isAuto()) {
+            const float free = cbW - left - right - p->w;
+            p->margin[3] = p->margin[1] = std::max(0.f, free / 2);
+        }
+        if (hasTop && hasBottom && s.margin[0].isAuto() && s.margin[2].isAuto()) {
+            const float free = cbH - top - bottom - p->h;
+            p->margin[0] = p->margin[2] = std::max(0.f, free / 2);
+        }
+        if (hasLeft)
+            x = cbX + left + p->margin[3];
+        else if (hasRight)
+            x = cbX + cbW - right - p->w - p->margin[1];
+        else
+            x = p->staticX + px + p->margin[3];
+        if (hasTop)
+            y = cbY + top + p->margin[0];
+        else if (hasBottom)
+            y = cbY + cbH - bottom - p->h - p->margin[2];
+        else
+            y = p->staticY + py + p->margin[0];
+        if (fixed && !isRoot) {
+            // In the viewport: the root's frame, relative to the parent through the chain to the root.
+            float rx = 0, ry = 0;
+            for (LayoutBox* a = p->parent; a; a = a->parent) {
+                rx += a->x;
+                ry += a->y;
+            }
+            p->x = x - rx;
+            p->y = y - ry;
+            if (!hasLeft && !hasRight)
+                p->x = p->staticX + p->margin[3];
+            if (!hasTop && !hasBottom)
+                p->y = p->staticY + p->margin[0];
+            continue;
+        }
+        p->x = x - px;
+        p->y = y - py;
+    }
+}
+
+// ----------------------------------------------------------------------------------------------- post passes ---
+
+namespace {
+
+void relativeOffsets(LayoutBox* b, float cbWidth, float cbHeight)
+{
+    for (; b; b = b->next) {
+        if (b->style && !b->anonymous && (b->style->position == Position::Relative || b->style->position == Position::Sticky)) {
+            const ComputedStyle& s = *b->style;
+            if (s.left.isSpecified())
+                b->x += s.left.resolve(cbWidth, 0);
+            else if (s.right.isSpecified())
+                b->x -= s.right.resolve(cbWidth, 0);
+            if (s.top.isSpecified() && !(s.top.hasPercent() && cbHeight < 0))
+                b->y += s.top.resolve(cbHeight, 0);
+            else if (s.bottom.isSpecified() && !(s.bottom.hasPercent() && cbHeight < 0))
+                b->y -= s.bottom.resolve(cbHeight, 0);
+        }
+        if (b->first)
+            relativeOffsets(b->first, b->kind == BoxKind::Inline ? cbWidth : b->contentWidth(),
+                            b->kind == BoxKind::Inline ? cbHeight : b->contentHeight());
+    }
+}
+
+// The extent of a box's content in its own frame; scroll containers keep it and report their own box.
+void extents(LayoutBox* b, float& right, float& bottom)
+{
+    float r = b->w, bt = b->h;
+    for (std::uint32_t i = 0; i < b->fragmentCount; ++i) {
+        r = std::max(r, b->fragments[i].x + b->fragments[i].w);
+        bt = std::max(bt, b->fragments[i].y + b->fragments[i].h);
+    }
+    for (LayoutBox* c = b->first; c; c = c->next) {
+        float cr, cb;
+        extents(c, cr, cb);
+        if (c->style && c->style->position == Position::Fixed && !c->anonymous)
+            continue;
+        r = std::max(r, c->x + cr);
+        bt = std::max(bt, c->y + cb);
+    }
+    if (b->scrolls() || (b->style && b->style->overflowX == Overflow::Clip)) {
+        b->scrollWidth = std::max(r, b->w);
+        b->scrollHeight = std::max(bt, b->h);
+        right = b->w;
+        bottom = b->h;
+        return;
+    }
+    right = r;
+    bottom = bt;
+}
+
+}  // namespace
+
+LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform& platform, float width, float height)
+{
+    LayoutResult result;
+    LayoutContext ctx{arena, platform, doc, width, height};
+    LayoutBox* root = buildBoxTree(ctx, doc);
+    if (!root)
+        return result;
+    ctx.root = root;
+    FloatContext floats;
+    Space space;
+    space.width = width;
+    space.height = height;
+    space.floats = &floats;
+    root->bfcRoot = true;
+    layoutBox(ctx, root, space);
+    root->x = root->margin[3];
+    root->y = root->margin[0];
+    layoutPositionedChildren(ctx, root);
+    relativeOffsets(root, width, height);
+    float r, b;
+    extents(root, r, b);
+    result.root = root;
+    const bool clipX = root->style->overflowX == Overflow::Hidden || root->style->overflowX == Overflow::Clip;
+    // A root that scrolls itself reports its box; the page scrolls by its content.
+    if (root->scrolls()) {
+        r = root->scrollWidth;
+        b = root->scrollHeight;
+    }
+    result.documentWidth = clipX ? width : std::max(width, root->x + r + root->margin[1]);
+    result.documentHeight = std::max(height, root->y + b + root->margin[2]);
+    return result;
+}
+
+// --------------------------------------------------------------------------------------------- geometry ---
+
+namespace {
+
+void scrollOf(const LayoutBox* b, float& sx, float& sy)
+{
+    sx = sy = 0;
+    if (b->scrolls() && b->element && b->parent) {
+        if (const ElementRare* r = b->element->rareIfExists()) {
+            sx = r->scrollLeft;
+            sy = r->scrollTop;
+        }
+    }
+}
+
+}  // namespace
+
+void boxOrigin(const LayoutBox* box, float& x, float& y)
+{
+    x = box->x;
+    y = box->y;
+    for (const LayoutBox* p = box->parent; p; p = p->parent) {
+        float sx, sy;
+        scrollOf(p, sx, sy);
+        x += p->x - sx;
+        y += p->y - sy;
+    }
+}
+
+static void fragmentRects(const LayoutBox* b, float ox, float oy, std::vector<Rect>& out)
+{
+    ox += b->x;
+    oy += b->y;
+    if (b->kind == BoxKind::Inline || b->kind == BoxKind::Text) {
+        for (std::uint32_t i = 0; i < b->fragmentCount; ++i) {
+            const Fragment& f = b->fragments[i];
+            out.push_back(Rect{ox + f.x, oy + f.y, f.w, f.h});
+        }
+        if (b->kind == BoxKind::Inline && b->fragmentCount == 0)
+            for (const LayoutBox* c = b->first; c; c = c->next)
+                fragmentRects(c, ox, oy, out);
+        return;
+    }
+    out.push_back(Rect{ox, oy, b->w, b->h});
+}
+
+void elementRects(const Element& element, std::vector<Rect>& out)
+{
+    out.clear();
+    const LayoutBox* b = element.box;
+    if (!b)
+        return;
+    float ox = 0, oy = 0;
+    if (b->parent)
+        boxOrigin(b->parent, ox, oy);
+    fragmentRects(b, ox, oy, out);
+}
+
+bool elementRect(const Element& element, Rect& out)
+{
+    std::vector<Rect> rects;
+    elementRects(element, rects);
+    if (rects.empty())
+        return false;
+    float l = rects[0].x, t = rects[0].y, r = l + rects[0].w, bt = t + rects[0].h;
+    for (const Rect& x : rects) {
+        l = std::min(l, x.x);
+        t = std::min(t, x.y);
+        r = std::max(r, x.x + x.w);
+        bt = std::max(bt, x.y + x.h);
+    }
+    out = Rect{l, t, r - l, bt - t};
+    return true;
+}
+
+// -------------------------------------------------------------------------------------------- hit testing ---
+
+namespace {
+
+bool hitBox(LayoutBox* b, float ox, float oy, float x, float y, HitResult& out, platform::Platform& platform)
+{
+    if (!b->style || b->style->display == Display::None)
+        return false;
+    ox += b->x;
+    oy += b->y;
+    const bool inlineish = b->kind == BoxKind::Inline || b->kind == BoxKind::Text;
+    if (!inlineish && b->scrolls()) {
+        // Outside the clip: nothing inside counts.
+        if (x < ox || y < oy || x >= ox + b->w || y >= oy + b->h)
+            return false;
+    }
+    float sx, sy;
+    scrollOf(b, sx, sy);
+    // Children, the last painted first: positioned ones, then the flow.
+    for (int pass = 0; pass < 2; ++pass) {
+        for (LayoutBox* c = b->last; c; c = c->prev) {
+            const bool positioned = c->style && !c->anonymous && c->style->isPositioned();
+            if ((pass == 0) != positioned)
+                continue;
+            if (hitBox(c, inlineish ? ox : ox - sx, inlineish ? oy : oy - sy, x, y, out, platform))
+                return true;
+        }
+    }
+    const bool visible = b->style->visibility == Visibility::Visible && !b->style->pointerEventsNone;
+    if (inlineish) {
+        for (std::uint32_t i = 0; i < b->fragmentCount; ++i) {
+            const Fragment& f = b->fragments[i];
+            if (x >= ox + f.x && x < ox + f.x + f.w && y >= oy + f.y && y < oy + f.y + f.h && visible) {
+                out.box = b;
+                out.localX = x - ox - f.x;
+                out.localY = y - oy - f.y;
+                if (b->kind == BoxKind::Text) {
+                    out.textNode = b->node;
+                    platform::Font* font = fontFor(*b->style, platform);
+                    out.textOffset = f.start + std::uint32_t(font ? font->offsetForX(std::string_view(b->text + f.start, f.length), out.localX) : 0);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+    if (visible && x >= ox && y >= oy && x < ox + b->w && y < oy + b->h) {
+        out.box = b;
+        out.localX = x - ox;
+        out.localY = y - oy;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+HitResult hitTest(LayoutBox* root, float x, float y, platform::Platform& platform)
+{
+    HitResult result;
+    if (!root)
+        return result;
+    if (!hitBox(root, 0, 0, x, y, result, platform)) {
+        result.box = root;
+        result.localX = x - root->x;
+        result.localY = y - root->y;
+    }
+    // The element: the box's own, or the nearest one above.
+    for (LayoutBox* b = result.box; b; b = b->parent) {
+        if (b->element) {
+            result.element = b->element;
+            break;
+        }
+    }
+    return result;
+}
+
+}  // namespace webkit

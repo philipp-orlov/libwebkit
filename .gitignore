@@ -1,0 +1,5 @@
+# Editor and build output
+.cache/
+compile_commands.json
+build/
+.DS_Store

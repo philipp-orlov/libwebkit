@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The document: the root of the tree, its names (an atom table of its own), its URL, and the hooks through which the
+// page hears of every change (style and layout go stale, scripts and pictures load, wrappers move).
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+#include "base/url.hpp"
+#include "dom/node.hpp"
+
+namespace webkit {
+
+/// What the page does when the tree changes. All calls come after the change.
+class DocumentClient
+{
+public:
+    virtual ~DocumentClient() = default;
+    virtual void nodeInserted(Node& node) = 0;
+    virtual void nodeRemoved(Node& node, Node& oldParent) = 0;
+    virtual void attributeChanged(Element& element, Atom name, const std::string* oldValue) = 0;
+    virtual void characterDataChanged(CharacterData& node) = 0;
+    virtual void stateChanged(Element& element) = 0;
+};
+
+enum class ReadyState : std::uint8_t
+{
+    Loading,
+    Interactive,
+    Complete,
+};
+
+class Document final : public Node
+{
+public:
+    Document();
+    ~Document() override;
+
+    AtomTable& atoms() noexcept { return atoms_; }
+
+    Url url;
+    std::string contentType = "text/html";
+    std::string characterSet = "UTF-8";
+    std::string referrer;
+    std::string lastModified;
+    ReadyState readyState = ReadyState::Loading;
+    bool quirksMode = false;
+    DocumentClient* client = nullptr;
+    EventTarget* window = nullptr;  ///< the next stop of events after the document
+    void* page = nullptr;           ///< the page that shows the document, if any
+
+    /// Counts every change of the tree, attributes and text: caches of the bindings compare it.
+    std::uint64_t version = 0;
+
+    Element* documentElement() const noexcept;
+    Element* head() const noexcept;
+    Element* body() const noexcept;
+    std::string title() const;
+    void setTitle(std::string_view title);
+    Element* getElementById(std::string_view id) const;
+    /// The base URL: the first <base href>, else the document's URL.
+    Url baseUrl() const;
+    Url completeUrl(std::string_view relative) const;
+
+    Element* createElement(std::string_view name);
+    Element* createElementNS(Namespace ns, std::string_view name);
+
+    // Called by the tree.
+    void nodeInserted(Node& node);
+    void nodeRemoved(Node& node, Node& oldParent);
+    void attributeChanged(Element& element, Atom name, const std::string* oldValue);
+    void characterDataChanged(CharacterData& node);
+    void stateChanged(Element& element);
+
+    void guardRef() noexcept { ++guards_; }
+    void guardDeref();
+
+protected:
+    Node* cloneSelf(Document& into) const override;
+
+private:
+    friend class Node;
+    void lastRefGone();
+
+    AtomTable atoms_;
+    std::uint32_t guards_ = 0;
+    bool tornDown_ = false;
+};
+
+}  // namespace webkit

@@ -1,0 +1,575 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// Grid: the explicit tracks of the template (repeat, auto-fill), named areas, placement of the items (explicit lines,
+// spans, then auto placement), the sizes of the tracks (fixed, percentages, auto and content sizes, fr), and the
+// alignment of the items in their areas.
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+#include "layout/layout.hpp"
+
+namespace webkit {
+
+namespace {
+
+struct Area
+{
+    std::string name;
+    int rowStart, rowEnd, colStart, colEnd;  ///< 0-based lines
+};
+
+std::vector<Area> parseAreas(const char* text, int& rows, int& cols)
+{
+    std::vector<Area> areas;
+    rows = cols = 0;
+    if (!text)
+        return areas;
+    std::string_view all(text);
+    int r = 0;
+    std::size_t pos = 0;
+    while (pos <= all.size()) {
+        std::size_t nl = all.find('\n', pos);
+        if (nl == std::string_view::npos)
+            nl = all.size();
+        std::string_view line = all.substr(pos, nl - pos);
+        int c = 0;
+        std::size_t k = 0;
+        while (k < line.size()) {
+            while (k < line.size() && line[k] == ' ')
+                ++k;
+            if (k >= line.size())
+                break;
+            std::size_t start = k;
+            while (k < line.size() && line[k] != ' ')
+                ++k;
+            std::string name(line.substr(start, k - start));
+            if (name.find_first_not_of('.') != std::string::npos) {
+                auto it = std::find_if(areas.begin(), areas.end(), [&](const Area& a) { return a.name == name; });
+                if (it == areas.end())
+                    areas.push_back(Area{name, r, r + 1, c, c + 1});
+                else {
+                    it->rowEnd = std::max(it->rowEnd, r + 1);
+                    it->colEnd = std::max(it->colEnd, c + 1);
+                    it->rowStart = std::min(it->rowStart, r);
+                    it->colStart = std::min(it->colStart, c);
+                }
+            }
+            ++c;
+        }
+        cols = std::max(cols, c);
+        ++r;
+        pos = nl + 1;
+    }
+    rows = r;
+    return areas;
+}
+
+struct Placement
+{
+    LayoutBox* box;
+    int row, col, rowSpan, colSpan;
+};
+
+float trackFixed(const GridTrack& t, float basis)
+{
+    if (t.kind == GridTrack::Fixed)
+        return t.value;
+    if (t.kind == GridTrack::Percent)
+        return basis >= 0 ? basis * t.value / 100 : 0;
+    return -1;
+}
+
+/// The explicit tracks, with auto-fill repetitions for the available size.
+std::vector<GridTrack> explicitTracks(const GridTrackList* list, float available, float gap)
+{
+    std::vector<GridTrack> out;
+    if (!list)
+        return out;
+    int repeats = 1;
+    if (list->autoRepeatAt != 0xFFFF) {
+        float fixedTotal = 0, repeatSize = 0;
+        for (std::uint16_t i = 0; i < list->count; ++i) {
+            const GridTrack& t = list->tracks[i];
+            float v = trackFixed(t, available);
+            if (v < 0 && t.hasMin && t.minKind == GridTrack::Fixed)
+                v = t.minValue;
+            if (v < 0)
+                v = 0;
+            if (i >= list->autoRepeatAt && i < list->autoRepeatAt + list->autoRepeatCount)
+                repeatSize += v + gap;
+            else
+                fixedTotal += v + gap;
+        }
+        repeats = 1;
+        if (available > 0 && repeatSize > 0)
+            repeats = std::max(1, int((available - fixedTotal + gap) / repeatSize));
+        repeats = std::min(repeats, 200);
+    }
+    for (std::uint16_t i = 0; i < list->count; ++i) {
+        if (list->autoRepeatAt != 0xFFFF && i == list->autoRepeatAt) {
+            for (int r = 0; r < repeats; ++r)
+                for (std::uint16_t j = 0; j < list->autoRepeatCount; ++j)
+                    out.push_back(list->tracks[list->autoRepeatAt + j]);
+            i = std::uint16_t(list->autoRepeatAt + list->autoRepeatCount - 1);
+            continue;
+        }
+        out.push_back(list->tracks[i]);
+    }
+    return out;
+}
+
+struct Grid
+{
+    std::vector<GridTrack> colTracks, rowTracks;
+    std::vector<Placement> items;
+    int cols = 0, rows = 0;
+};
+
+// Resolve a start/end pair on one axis. Lines are 1-based in CSS; the result is 0-based with a span.
+bool resolveLines(const GridLine& start, const GridLine& end, const char* startName, int explicitCount,
+                  const std::vector<Area>& areas, bool isRow, int& outStart, int& outSpan)
+{
+    if (startName) {
+        for (const Area& a : areas) {
+            if (a.name == startName) {
+                outStart = isRow ? a.rowStart : a.colStart;
+                outSpan = (isRow ? a.rowEnd : a.colEnd) - outStart;
+                return true;
+            }
+        }
+    }
+    auto lineIndex = [&](int line) { return line > 0 ? line - 1 : explicitCount + 1 + line; };
+    int span = 1;
+    if (start.line != 0) {
+        outStart = std::max(0, lineIndex(start.line));
+        if (end.line != 0)
+            span = std::max(1, lineIndex(end.line) - outStart);
+        else if (end.span > 0)
+            span = end.span;
+        outSpan = span;
+        if (end.line != 0 && lineIndex(end.line) < outStart) {
+            outStart = std::max(0, lineIndex(end.line));
+            outSpan = std::max(1, lineIndex(start.line) - outStart);
+        }
+        return true;
+    }
+    if (end.line != 0) {
+        const int e = lineIndex(end.line);
+        span = start.span > 0 ? start.span : 1;
+        outStart = std::max(0, e - span);
+        outSpan = std::max(1, e - outStart);
+        return true;
+    }
+    outSpan = start.span > 0 ? start.span : (end.span > 0 ? end.span : 1);
+    return false;  // auto
+}
+
+void place(LayoutContext& ctx, LayoutBox* b, float width, Grid& g, bool queuePositioned)
+{
+    const ComputedStyle& s = *b->style;
+    const float colGap = s.columnGap.isSpecified() ? s.columnGap.resolve(width, 0) : 0;
+    g.colTracks = explicitTracks(s.gridColumns, width, colGap);
+    g.rowTracks = explicitTracks(s.gridRows, -1, 0);
+    int areaRows, areaCols;
+    std::vector<Area> areas = parseAreas(s.gridAreas, areaRows, areaCols);
+    const int explicitCols = std::max<int>(int(g.colTracks.size()), areaCols);
+    const int explicitRows = std::max<int>(int(g.rowTracks.size()), areaRows);
+    g.cols = std::max(1, explicitCols);
+    g.rows = explicitRows;
+
+    std::vector<LayoutBox*> boxes;
+    for (LayoutBox* c = b->first; c; c = c->next) {
+        if (c->isOutOfFlow()) {
+            if (queuePositioned) {
+                c->staticX = b->contentX();
+                c->staticY = b->contentY();
+                addPositioned(ctx, c);
+            }
+            continue;
+        }
+        boxes.push_back(c);
+    }
+    std::stable_sort(boxes.begin(), boxes.end(), [](const LayoutBox* a, const LayoutBox* c) {
+        return (a->style ? a->style->order : 0) < (c->style ? c->style->order : 0);
+    });
+    // Explicit placements first; then the auto ones in order.
+    std::vector<std::vector<bool>> used;
+    auto occupy = [&](int r, int c, int rs, int cs) {
+        if (int(used.size()) < r + rs)
+            used.resize(std::size_t(r + rs), std::vector<bool>(std::size_t(g.cols), false));
+        for (auto& rowv : used)
+            if (int(rowv.size()) < g.cols)
+                rowv.resize(std::size_t(g.cols), false);
+        for (int y = r; y < r + rs; ++y)
+            for (int x = c; x < c + cs && x < g.cols; ++x)
+                used[std::size_t(y)][std::size_t(x)] = true;
+    };
+    auto isFree = [&](int r, int c, int rs, int cs) {
+        if (c + cs > g.cols)
+            return false;
+        for (int y = r; y < r + rs; ++y) {
+            if (y >= int(used.size()))
+                return true;
+            for (int x = c; x < c + cs; ++x)
+                if (used[std::size_t(y)][std::size_t(x)])
+                    return false;
+        }
+        return true;
+    };
+    std::vector<Placement> placements(boxes.size());
+    std::vector<bool> placed(boxes.size(), false);
+    for (std::size_t i = 0; i < boxes.size(); ++i) {
+        LayoutBox* c = boxes[i];
+        const ComputedStyle& cs = *c->style;
+        int r = 0, rs = 1, col = 0, colSpan = 1;
+        const bool rowSet = !c->anonymous && resolveLines(cs.gridRowStart, cs.gridRowEnd, cs.gridRowStartName, explicitRows,
+                                                          areas, true, r, rs);
+        const bool colSet = !c->anonymous && resolveLines(cs.gridColumnStart, cs.gridColumnEnd, cs.gridColumnStartName,
+                                                          explicitCols, areas, false, col, colSpan);
+        if (c->anonymous) {
+            rs = colSpan = 1;
+        }
+        g.cols = std::max(g.cols, colSet ? col + colSpan : colSpan);
+        placements[i] = Placement{c, r, col, rs, colSpan};
+        if (rowSet && colSet) {
+            occupy(r, col, rs, colSpan);
+            placed[i] = true;
+        }
+    }
+    // Items with a set row and an auto column, then the rest.
+    int cursorRow = 0, cursorCol = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (std::size_t i = 0; i < boxes.size(); ++i) {
+            if (placed[i])
+                continue;
+            Placement& p = placements[i];
+            const ComputedStyle& cs = *p.box->style;
+            const bool rowSet = !p.box->anonymous && (cs.gridRowStart.line != 0 || cs.gridRowEnd.line != 0 || cs.gridRowStartName);
+            if (pass == 0 && !rowSet)
+                continue;
+            if (rowSet) {
+                int c = 0;
+                while (!isFree(p.row, c, p.rowSpan, p.colSpan) && c < g.cols)
+                    ++c;
+                if (c + p.colSpan > g.cols)
+                    g.cols = c + p.colSpan;
+                p.col = c;
+            } else if (s.gridAutoFlowColumn) {
+                // Column flow: down the column, then the next column.
+                const int rowsNow = std::max(1, std::max(g.rows, int(used.size())));
+                int r = cursorRow, c = cursorCol;
+                for (int guard = 0; guard < 100000; ++guard) {
+                    if (r + p.rowSpan > rowsNow) {
+                        r = 0;
+                        ++c;
+                    }
+                    if (c + p.colSpan > g.cols)
+                        g.cols = c + p.colSpan;
+                    if (isFree(r, c, p.rowSpan, p.colSpan))
+                        break;
+                    ++r;
+                }
+                p.row = r;
+                p.col = c;
+                cursorRow = r + p.rowSpan;
+                cursorCol = c;
+            } else {
+                int r = cursorRow, c = cursorCol;
+                const bool fixedCol = !p.box->anonymous && (cs.gridColumnStart.line != 0 || cs.gridColumnStartName);
+                if (fixedCol) {
+                    c = p.col;
+                    if (c < cursorCol)
+                        ++r;
+                    while (!isFree(r, c, p.rowSpan, p.colSpan))
+                        ++r;
+                } else {
+                    for (int guard = 0; guard < 100000; ++guard) {
+                        if (c + p.colSpan > g.cols) {
+                            c = 0;
+                            ++r;
+                        }
+                        if (isFree(r, c, p.rowSpan, p.colSpan))
+                            break;
+                        ++c;
+                    }
+                }
+                p.row = r;
+                p.col = c;
+                cursorRow = r;
+                cursorCol = c + p.colSpan;
+            }
+            occupy(p.row, p.col, p.rowSpan, p.colSpan);
+            placed[i] = true;
+        }
+    }
+    for (const Placement& p : placements) {
+        g.rows = std::max(g.rows, p.row + p.rowSpan);
+        g.cols = std::max(g.cols, p.col + p.colSpan);
+    }
+    g.items = std::move(placements);
+    // Implicit tracks.
+    auto implicit = [](const GridTrackList* list) {
+        if (list && list->count > 0)
+            return list->tracks[0];
+        return GridTrack();
+    };
+    while (int(g.colTracks.size()) < g.cols)
+        g.colTracks.push_back(implicit(s.gridAutoColumns));
+    while (int(g.rowTracks.size()) < g.rows)
+        g.rowTracks.push_back(implicit(s.gridAutoRows));
+}
+
+/// Track sizes for one axis. `content(item, min)`: the item's size on this axis.
+template <class Content>
+std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::vector<Placement>& items, bool isRow,
+                              float available, float gap, bool stretchAuto, Content content)
+{
+    const std::size_t n = tracks.size();
+    std::vector<float> size(n, 0), growLimit(n, 0);
+    float frTotal = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const GridTrack& t = tracks[i];
+        const float fixed = trackFixed(t, available);
+        if (fixed >= 0) {
+            size[i] = growLimit[i] = fixed;
+        } else if (t.kind == GridTrack::Fr) {
+            frTotal += t.value;
+            if (t.hasMin) {
+                const float m = trackFixed(GridTrack{t.minKind, t.minValue}, available);
+                size[i] = std::max(0.f, m);
+            }
+        }
+    }
+    // Content-sized tracks from the items that span only them.
+    for (const Placement& p : items) {
+        const int start = isRow ? p.row : p.col;
+        const int span = isRow ? p.rowSpan : p.colSpan;
+        if (span != 1)
+            continue;
+        const GridTrack& t = tracks[std::size_t(start)];
+        if (trackFixed(t, available) >= 0)
+            continue;
+        const bool minOnly = t.kind == GridTrack::MinContent || (t.kind == GridTrack::Fr && !t.hasMin);
+        if (t.kind == GridTrack::Fr) {
+            // fr tracks have a minimum of their items' min-content (minmax(auto, 1fr)).
+            if (!t.hasMin || t.minKind == GridTrack::Auto)
+                size[std::size_t(start)] = std::max(size[std::size_t(start)], content(p, true));
+            continue;
+        }
+        size[std::size_t(start)] = std::max(size[std::size_t(start)], content(p, minOnly));
+        growLimit[std::size_t(start)] = std::max(growLimit[std::size_t(start)], content(p, false));
+    }
+    // Items that span several tracks: their size goes to the content-sized tracks they cover.
+    for (const Placement& p : items) {
+        const int start = isRow ? p.row : p.col;
+        const int span = isRow ? p.rowSpan : p.colSpan;
+        if (span <= 1)
+            continue;
+        float have = gap * float(span - 1);
+        std::vector<std::size_t> flexible;
+        for (int k = start; k < start + span && k < int(n); ++k) {
+            have += size[std::size_t(k)];
+            if (trackFixed(tracks[std::size_t(k)], available) < 0 && tracks[std::size_t(k)].kind != GridTrack::Fr)
+                flexible.push_back(std::size_t(k));
+        }
+        const float need = content(p, false) - have;
+        if (need > 0 && !flexible.empty())
+            for (std::size_t k : flexible)
+                size[k] += need / float(flexible.size());
+    }
+    float used = gap * float(n > 0 ? n - 1 : 0);
+    for (float v : size)
+        used += v;
+    if (available >= 0) {
+        float free = available - used;
+        if (frTotal > 0 && free > 0) {
+            // fr: the leftover space by flex factor (tracks below their minimum keep it).
+            float frSpace = free;
+            for (std::size_t i = 0; i < n; ++i)
+                if (tracks[i].kind == GridTrack::Fr)
+                    frSpace += size[i];
+            float unit = frSpace / std::max(frTotal, 1.f);
+            for (int round = 0; round < 4; ++round) {
+                float fixedMin = 0, flexFactor = 0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (tracks[i].kind != GridTrack::Fr)
+                        continue;
+                    if (tracks[i].value * unit < size[i])
+                        fixedMin += size[i];
+                    else
+                        flexFactor += tracks[i].value;
+                }
+                const float next = flexFactor > 0 ? (frSpace - fixedMin) / std::max(flexFactor, 1.f) : unit;
+                if (std::abs(next - unit) < 0.01f)
+                    break;
+                unit = next;
+            }
+            for (std::size_t i = 0; i < n; ++i)
+                if (tracks[i].kind == GridTrack::Fr)
+                    size[i] = std::max(size[i], tracks[i].value * unit);
+        } else if (free > 0) {
+            // Auto tracks grow to their content, then share the rest.
+            std::vector<std::size_t> autos;
+            for (std::size_t i = 0; i < n; ++i)
+                if (tracks[i].kind == GridTrack::Auto || tracks[i].kind == GridTrack::MaxContent)
+                    autos.push_back(i);
+            for (std::size_t i : autos) {
+                const float grow = std::min(free, std::max(0.f, growLimit[i] - size[i]));
+                size[i] += grow;
+                free -= grow;
+            }
+            if (stretchAuto && free > 0 && !autos.empty())
+                for (std::size_t i : autos)
+                    size[i] += free / float(autos.size());
+        }
+    } else {
+        for (std::size_t i = 0; i < n; ++i)
+            if (tracks[i].kind == GridTrack::Auto || tracks[i].kind == GridTrack::MaxContent)
+                size[i] = std::max(size[i], growLimit[i]);
+    }
+    return size;
+}
+
+Align itemAlign(Align self, Align container)
+{
+    Align a = self == Align::Auto ? container : self;
+    return a == Align::Normal ? Align::Stretch : a;
+}
+
+}  // namespace
+
+void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& contentHeight)
+{
+    const ComputedStyle& s = *b->style;
+    Grid g;
+    place(ctx, b, inner.width, g, true);
+    const float colGap = s.columnGap.isSpecified() ? std::max(0.f, s.columnGap.resolve(inner.width, 0)) : 0;
+    const float rowGap = s.rowGap.isSpecified() ? std::max(0.f, s.rowGap.resolve(std::max(0.f, inner.height), 0)) : 0;
+
+    std::vector<float> cols = sizeTracks(g.colTracks, g.items, false, inner.width, colGap,
+                                         s.justifyContent == Align::Normal || s.justifyContent == Align::Stretch,
+                                         [&](const Placement& p, bool min) {
+                                             intrinsicWidths(ctx, p.box);
+                                             resolveBoxModel(ctx, p.box, inner.width);
+                                             return (min ? p.box->minContent : p.box->maxContent) + p.box->margin[1] +
+                                                    p.box->margin[3];
+                                         });
+    std::vector<float> colPos(cols.size() + 1, 0);
+    for (std::size_t i = 0; i < cols.size(); ++i)
+        colPos[i + 1] = colPos[i] + cols[i] + (i + 1 < cols.size() ? colGap : 0);
+
+    // Lay out the items in their columns to know their heights.
+    auto spanWidth = [&](const Placement& p) {
+        const int e = std::min<int>(p.col + p.colSpan, int(cols.size()));
+        return colPos[std::size_t(e)] - colPos[std::size_t(p.col)] - (e < int(cols.size()) ? colGap : 0);
+    };
+    for (const Placement& p : g.items) {
+        LayoutBox* c = p.box;
+        const float w = spanWidth(p);
+        Space cs;
+        cs.width = w;
+        cs.height = -1;
+        FloatContext floats;
+        cs.floats = &floats;
+        resolveBoxModel(ctx, c, w);
+        const Align ja = itemAlign(c->anonymous ? Align::Auto : c->style->justifySelf, s.justifyItems);
+        if (ja == Align::Stretch && (c->anonymous || !c->style->width.isSpecified()) && c->kind != BoxKind::Replaced)
+            cs.forcedWidth = std::max(0.f, w - c->margin[1] - c->margin[3]);
+        else
+            cs.shrinkToFit = true;
+        layoutBox(ctx, c, cs);
+    }
+    std::vector<float> rows = sizeTracks(g.rowTracks, g.items, true, inner.height, rowGap,
+                                         s.alignContent == Align::Normal || s.alignContent == Align::Stretch,
+                                         [&](const Placement& p, bool) { return p.box->h + p.box->margin[0] + p.box->margin[2]; });
+    std::vector<float> rowPos(rows.size() + 1, 0);
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        rowPos[i + 1] = rowPos[i] + rows[i] + (i + 1 < rows.size() ? rowGap : 0);
+    const float gridWidth = colPos.back();
+    const float gridHeight = rowPos.back();
+
+    // justify-content and align-content move the whole grid.
+    float offsetX = 0, offsetY = 0;
+    const float freeX = inner.width - gridWidth;
+    if (freeX > 0) {
+        if (s.justifyContent == Align::Center)
+            offsetX = freeX / 2;
+        else if (s.justifyContent == Align::End || s.justifyContent == Align::Right)
+            offsetX = freeX;
+    }
+    if (inner.height >= 0 && inner.height > gridHeight) {
+        const float freeY = inner.height - gridHeight;
+        if (s.alignContent == Align::Center)
+            offsetY = freeY / 2;
+        else if (s.alignContent == Align::End)
+            offsetY = freeY;
+    }
+
+    b->baseline = -1;
+    for (const Placement& p : g.items) {
+        LayoutBox* c = p.box;
+        const float x0 = colPos[std::size_t(p.col)];
+        const float w = spanWidth(p);
+        const int re = std::min<int>(p.row + p.rowSpan, int(rows.size()));
+        const float y0 = rowPos[std::size_t(p.row)];
+        const float h = rowPos[std::size_t(re)] - y0 - (re < int(rows.size()) ? rowGap : 0);
+        const Align ja = itemAlign(c->anonymous ? Align::Auto : c->style->justifySelf, s.justifyItems);
+        const Align aa = itemAlign(c->anonymous ? Align::Auto : c->style->alignSelf, s.alignItems);
+        if (aa == Align::Stretch && (c->anonymous || !c->style->height.isSpecified()) && c->kind != BoxKind::Replaced) {
+            const float target = std::max(0.f, h - c->margin[0] - c->margin[2]);
+            if (std::abs(target - c->h) > 0.01f) {
+                Space cs;
+                cs.width = w;
+                cs.height = target;
+                FloatContext floats;
+                cs.floats = &floats;
+                cs.forcedWidth = c->w;
+                cs.forcedHeight = target;
+                layoutBox(ctx, c, cs);
+            }
+        }
+        float x = x0 + c->margin[3], y = y0 + c->margin[0];
+        const float fx = w - c->w - c->margin[1] - c->margin[3];
+        const float fy = h - c->h - c->margin[0] - c->margin[2];
+        if (ja == Align::Center)
+            x += fx / 2;
+        else if (ja == Align::End || ja == Align::Right)
+            x += fx;
+        if (aa == Align::Center)
+            y += fy / 2;
+        else if (aa == Align::End)
+            y += fy;
+        c->x = b->contentX() + offsetX + x;
+        c->y = b->contentY() + offsetY + y;
+        if (b->baseline < 0 && p.row == 0 && c->baseline >= 0)
+            b->baseline = c->y + c->baseline;
+    }
+    b->lastBaseline = b->baseline;
+    contentHeight = gridHeight;
+}
+
+void gridIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, float& maxContent)
+{
+    const ComputedStyle& s = *b->style;
+    Grid g;
+    place(ctx, b, -1, g, false);
+    const float gap = s.columnGap.isFixed() ? s.columnGap.px : 0;
+    std::vector<float> mins = sizeTracks(g.colTracks, g.items, false, -1, gap, false, [&](const Placement& p, bool) {
+        intrinsicWidths(ctx, p.box);
+        return p.box->minContent;
+    });
+    std::vector<float> maxs = sizeTracks(g.colTracks, g.items, false, -1, gap, false, [&](const Placement& p, bool) {
+        intrinsicWidths(ctx, p.box);
+        return p.box->maxContent;
+    });
+    minContent = maxContent = gap * float(mins.empty() ? 0 : mins.size() - 1);
+    for (float v : mins)
+        minContent += v;
+    for (float v : maxs)
+        maxContent += v;
+}
+
+}  // namespace webkit
