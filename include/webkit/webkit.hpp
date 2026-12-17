@@ -1,0 +1,522 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// libwebkit: a web view for a C++ application, with the shape of WebKit's WKWebView.
+//
+//   webkit::WebViewConfiguration config;
+//   config.userContentController->addScriptMessageHandler(myHandler, "native");
+//   webkit::WebView view(config);
+//   view.navigationDelegate = &myNavigationDelegate;
+//   view.load(webkit::URLRequest("https://example.com/"));
+//
+// On macOS, view.nativeView() is an NSView to put in a window. Elsewhere (and for tests), the application draws
+// view.displayList() itself or takes snapshots, and sends the input with the input functions.
+//
+// Everything runs on the main thread: the thread that makes the view and runs the platform's run loop.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "webkit/display_list.hpp"
+#include "webkit/platform.hpp"
+
+namespace webkit {
+
+class Page;
+class WebView;
+class CookieJar;
+
+// ------------------------------------------------------------------------------------------------ requests ---
+
+struct URLRequest
+{
+    URLRequest() = default;
+    explicit URLRequest(std::string url) : url(std::move(url)) {}
+    std::string url;
+    std::string httpMethod = "GET";
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string httpBody;
+};
+
+struct URLResponse
+{
+    std::string url;
+    int statusCode = 0;
+    std::string mimeType;
+    std::vector<std::pair<std::string, std::string>> headers;
+};
+
+struct Error
+{
+    int code = 0;  ///< see the ErrorCode constants
+    std::string domain = "WebKitErrorDomain";
+    std::string description;
+    std::string failingUrl;
+};
+
+enum ErrorCode : int
+{
+    ErrorCanceled = -999,           ///< as NSURLErrorCancelled
+    ErrorCannotFindHost = -1003,
+    ErrorTimedOut = -1001,
+    ErrorNetwork = -1005,
+    ErrorBadURL = -1000,
+    ErrorCannotShowMIMEType = 100,  ///< as WebKitErrorCannotShowMIMEType
+    ErrorFrameLoadInterrupted = 102,
+    ErrorJavaScript = 4,            ///< as WKErrorJavaScriptExceptionOccurred
+};
+
+// ------------------------------------------------------------------------------------------- navigation ---
+
+enum class NavigationType : std::uint8_t
+{
+    LinkActivated,
+    FormSubmitted,
+    BackForward,
+    Reload,
+    FormResubmitted,
+    Other,
+};
+
+struct NavigationAction
+{
+    URLRequest request;
+    NavigationType navigationType = NavigationType::Other;
+    bool targetIsMainFrame = true;  ///< false: a link with target=_blank (or window.open)
+    int modifierFlags = 0;          ///< the Modifier flags of the click
+    int buttonNumber = 0;
+};
+
+enum class NavigationActionPolicy : std::uint8_t
+{
+    Cancel,
+    Allow,
+};
+
+enum class NavigationResponsePolicy : std::uint8_t
+{
+    Cancel,
+    Allow,
+};
+
+/// One navigation of a web view (WKNavigation): the same object goes to each callback of that navigation.
+struct Navigation
+{
+    std::uint64_t id = 0;
+    std::string url;
+};
+
+class NavigationDelegate
+{
+public:
+    virtual ~NavigationDelegate() = default;
+    /// Allow or cancel a navigation before it starts. Call `decision` now or later (on the main thread).
+    virtual void decidePolicyForNavigationAction(WebView&, const NavigationAction&,
+                                                 std::function<void(NavigationActionPolicy)> decision)
+    {
+        decision(NavigationActionPolicy::Allow);
+    }
+    /// Allow or cancel a response. `canShowMIMEType` is false for content that the view cannot show (downloads).
+    virtual void decidePolicyForNavigationResponse(WebView&, const URLResponse&, bool canShowMIMEType,
+                                                   std::function<void(NavigationResponsePolicy)> decision)
+    {
+        decision(canShowMIMEType ? NavigationResponsePolicy::Allow : NavigationResponsePolicy::Cancel);
+    }
+    virtual void didStartProvisionalNavigation(WebView&, const Navigation&) {}
+    virtual void didReceiveServerRedirectForProvisionalNavigation(WebView&, const Navigation&) {}
+    virtual void didFailProvisionalNavigation(WebView&, const Navigation&, const Error&) {}
+    virtual void didCommitNavigation(WebView&, const Navigation&) {}
+    virtual void didFinishNavigation(WebView&, const Navigation&) {}
+    virtual void didFailNavigation(WebView&, const Navigation&, const Error&) {}
+    /// A response the delegate canceled (or that the view cannot show): the application can save it.
+    virtual void didReceiveDownload(WebView&, const URLResponse&, const std::string& body) {}
+};
+
+// ----------------------------------------------------------------------------------------------------- UI ---
+
+struct WindowFeatures
+{
+    bool hasWidth = false, hasHeight = false;
+    float width = 0, height = 0;
+};
+
+class UIDelegate
+{
+public:
+    virtual ~UIDelegate() = default;
+    /// window.open and links with a target: return a new view (made with `configuration`), or null to refuse.
+    virtual WebView* createWebView(WebView&, const struct WebViewConfiguration& configuration, const NavigationAction&,
+                                   const WindowFeatures&)
+    {
+        return nullptr;
+    }
+    /// window.close() of a view that a script opened.
+    virtual void webViewDidClose(WebView&) {}
+    /// alert, confirm, prompt. Each call blocks the page's script until the completion runs: call it before return
+    /// (a modal panel) — the page has no way to wait for a later call.
+    virtual void runJavaScriptAlertPanel(WebView&, const std::string& message, std::function<void()> completion) { completion(); }
+    virtual void runJavaScriptConfirmPanel(WebView&, const std::string& message, std::function<void(bool)> completion)
+    {
+        completion(false);
+    }
+    virtual void runJavaScriptTextInputPanel(WebView&, const std::string& prompt, const std::string& defaultText,
+                                             std::function<void(bool ok, const std::string& text)> completion)
+    {
+        completion(false, std::string());
+    }
+    /// A <select> was clicked: show the options at `x`, `y` (view coordinates) and call `completion` with the index
+    /// chosen, or -1. The default chooses nothing.
+    virtual void runSelectMenu(WebView&, const std::vector<std::string>& options, int selected, float x, float y,
+                               std::function<void(int)> completion)
+    {
+        completion(-1);
+    }
+};
+
+// ------------------------------------------------------------------------------------- user content ---
+
+struct ScriptMessage
+{
+    std::string name;
+    std::string body;  ///< the message as JSON
+    std::string frameUrl;
+};
+
+class ScriptMessageHandler
+{
+public:
+    virtual ~ScriptMessageHandler() = default;
+    /// window.webkit.messageHandlers.<name>.postMessage(body).
+    virtual void didReceiveScriptMessage(class UserContentController&, const ScriptMessage&) = 0;
+};
+
+enum class UserScriptInjectionTime : std::uint8_t
+{
+    AtDocumentStart,  ///< after the document is made, before its scripts
+    AtDocumentEnd,    ///< after the document is parsed, before DOMContentLoaded
+};
+
+struct UserScript
+{
+    std::string source;
+    UserScriptInjectionTime injectionTime = UserScriptInjectionTime::AtDocumentEnd;
+    bool forMainFrameOnly = true;
+};
+
+class UserContentController
+{
+public:
+    void addUserScript(UserScript script) { userScripts_.push_back(std::move(script)); }
+    void removeAllUserScripts() { userScripts_.clear(); }
+    const std::vector<UserScript>& userScripts() const { return userScripts_; }
+    /// The handler is used by name from the next document on; the controller does not own it.
+    void addScriptMessageHandler(ScriptMessageHandler* handler, const std::string& name) { handlers_[name] = handler; }
+    void removeScriptMessageHandler(const std::string& name) { handlers_.erase(name); }
+    void removeAllScriptMessageHandlers() { handlers_.clear(); }
+    ScriptMessageHandler* handler(const std::string& name) const
+    {
+        auto it = handlers_.find(name);
+        return it == handlers_.end() ? nullptr : it->second;
+    }
+    std::vector<std::string> handlerNames() const
+    {
+        std::vector<std::string> out;
+        for (const auto& kv : handlers_)
+            out.push_back(kv.first);
+        return out;
+    }
+
+private:
+    std::vector<UserScript> userScripts_;
+    std::map<std::string, ScriptMessageHandler*> handlers_;
+};
+
+// ------------------------------------------------------------------------------------------- data store ---
+
+struct HTTPCookie
+{
+    std::string name;
+    std::string value;
+    std::string domain;
+    std::string path = "/";
+    double expiresDate = 0;  ///< seconds since 1970; 0: a session cookie
+    bool secure = false;
+    bool httpOnly = false;
+    std::string sameSite;
+};
+
+class HTTPCookieStore
+{
+public:
+    explicit HTTPCookieStore(CookieJar& jar) : jar_(jar) {}
+    void getAllCookies(std::function<void(std::vector<HTTPCookie>)> completion);
+    void setCookie(const HTTPCookie& cookie, std::function<void()> completion = nullptr);
+    void deleteCookie(const HTTPCookie& cookie, std::function<void()> completion = nullptr);
+
+private:
+    CookieJar& jar_;
+};
+
+/// Cookies and web storage of the views that share it. The default store keeps them in a folder between runs
+/// (when `persistentDirectory` is set); a non-persistent one keeps them in memory only.
+class WebsiteDataStore
+{
+public:
+    static std::shared_ptr<WebsiteDataStore> defaultDataStore();
+    static std::shared_ptr<WebsiteDataStore> nonPersistentDataStore();
+    explicit WebsiteDataStore(std::string persistentDirectory = std::string());
+    ~WebsiteDataStore();
+    WebsiteDataStore(const WebsiteDataStore&) = delete;
+    WebsiteDataStore& operator=(const WebsiteDataStore&) = delete;
+
+    bool isPersistent() const { return !directory_.empty(); }
+    HTTPCookieStore& httpCookieStore() { return cookieStore_; }
+    /// Remove the cookies and the web storage (WKWebsiteDataStore removeDataOfTypes, all types).
+    void removeAllData(std::function<void()> completion = nullptr);
+    /// Write the data to the folder now (it is also written when the store goes away).
+    void save();
+
+    CookieJar& cookieJar() { return *jar_; }
+    using StorageArea = std::vector<std::pair<std::string, std::string>>;
+    StorageArea& localStorage(const std::string& origin) { return local_[origin]; }
+
+private:
+    void load();
+    std::string directory_;
+    std::unique_ptr<CookieJar> jar_;
+    HTTPCookieStore cookieStore_;
+    std::map<std::string, StorageArea> local_;
+};
+
+// ------------------------------------------------------------------------------------------- configuration ---
+
+struct WebViewConfiguration
+{
+    std::shared_ptr<UserContentController> userContentController = std::make_shared<UserContentController>();
+    std::shared_ptr<WebsiteDataStore> websiteDataStore = WebsiteDataStore::defaultDataStore();
+    /// Appended to the user agent ("Version/18.0 Safari/605.1.15" by default).
+    std::string applicationNameForUserAgent = "Version/18.0 Safari/605.1.15";
+    bool javaScriptEnabled = true;
+    bool javaScriptCanOpenWindowsAutomatically = false;
+    float minimumFontSize = 0;
+    /// The platform to draw and measure with: null for the platform of the build.
+    platform::Platform* platform = nullptr;
+};
+
+// ------------------------------------------------------------------------------------- back-forward list ---
+
+struct BackForwardListItem
+{
+    std::string url;
+    std::string title;
+    std::string initialUrl;
+};
+
+class BackForwardList
+{
+public:
+    const BackForwardListItem* currentItem() const;
+    const BackForwardListItem* backItem() const;
+    const BackForwardListItem* forwardItem() const;
+    const BackForwardListItem* itemAtIndex(int index) const;  ///< 0: the current item; -1: back; 1: forward
+    std::vector<BackForwardListItem> backList() const;
+    std::vector<BackForwardListItem> forwardList() const;
+
+private:
+    friend class Page;
+    friend class WebView;
+    struct Entry
+    {
+        BackForwardListItem item;
+        std::string state;       ///< history.state as JSON
+        std::uint64_t document;  ///< entries of one document share it (pushState)
+        float scrollX = 0, scrollY = 0;
+        std::string method = "GET";
+        std::string body;
+    };
+    std::vector<Entry> entries_;
+    int current_ = -1;
+};
+
+// ----------------------------------------------------------------------------------------------- input ---
+
+enum Modifier : int
+{
+    ModifierShift = 1,
+    ModifierControl = 2,
+    ModifierAlt = 4,     ///< Option on the Mac
+    ModifierMeta = 8,    ///< Command on the Mac
+    ModifierCapsLock = 16,
+};
+
+enum class MouseButton : std::uint8_t
+{
+    Left = 0,
+    Middle = 1,
+    Right = 2,
+};
+
+struct KeyEventInfo
+{
+    std::string key;   ///< KeyboardEvent.key: "a", "A", "Enter", "ArrowLeft", "Backspace", ...
+    std::string code;  ///< KeyboardEvent.code: "KeyA", "Enter", "ArrowLeft", ...
+    std::string text;  ///< the text the key types (empty for keys that type nothing)
+    int keyCode = 0;   ///< the legacy code (65 for A, 13 for Enter)
+    int modifiers = 0;
+    bool repeat = false;
+};
+
+enum class CursorType : std::uint8_t
+{
+    Arrow,
+    Pointer,
+    IBeam,
+    Move,
+    NotAllowed,
+    Wait,
+    Crosshair,
+    Help,
+    Grab,
+    Grabbing,
+    ResizeEW,
+    ResizeNS,
+    None,
+};
+
+// ------------------------------------------------------------------------------------------- the view ---
+
+struct SnapshotConfiguration
+{
+    float x = 0, y = 0, width = 0, height = 0;  ///< the part of the view; 0 x 0: all of it
+    float snapshotWidth = 0;                    ///< the width of the result in points; 0: the part's width
+    bool afterScreenUpdates = true;
+};
+
+/// Called by the view when the application must do something it cannot do by itself.
+class WebViewHost
+{
+public:
+    virtual ~WebViewHost() = default;
+    virtual void setNeedsDisplay(WebView&) {}
+    virtual void setCursor(WebView&, CursorType) {}
+    virtual void setToolTip(WebView&, const std::string&) {}
+    /// The URL under the pointer (a status bar), empty when none.
+    virtual void hoverLink(WebView&, const std::string&) {}
+    /// console.log and the errors of the page's scripts. `level`: 0 log, 1 info, 2 warning, 3 error, 4 debug.
+    virtual void consoleMessage(WebView&, int level, const std::string& text) {}
+    virtual void writeClipboard(const std::string& text) { clipboard_ = text; }
+    virtual std::string readClipboard() { return clipboard_; }
+
+private:
+    std::string clipboard_;
+};
+
+class WebView
+{
+public:
+    explicit WebView(const WebViewConfiguration& configuration = WebViewConfiguration());
+    ~WebView();
+    WebView(const WebView&) = delete;
+    WebView& operator=(const WebView&) = delete;
+
+    const WebViewConfiguration& configuration() const { return configuration_; }
+
+    NavigationDelegate* navigationDelegate = nullptr;
+    UIDelegate* uiDelegate = nullptr;
+    WebViewHost* host = nullptr;
+
+    // Loading.
+    Navigation load(const URLRequest& request);
+    Navigation loadHTMLString(const std::string& html, const std::string& baseUrl = "about:blank");
+    Navigation loadFileURL(const std::string& path);
+    Navigation reload();
+    Navigation goBack();
+    Navigation goForward();
+    Navigation goToBackForwardListItem(int offset);
+    void stopLoading();
+    bool canGoBack() const;
+    bool canGoForward() const;
+    const BackForwardList& backForwardList() const;
+
+    // State (WKWebView's observable properties). `onChange` runs after any of them changed.
+    std::string url() const;
+    std::string title() const;
+    bool isLoading() const;
+    double estimatedProgress() const;
+    bool hasOnlySecureContent() const;
+    std::function<void(WebView&)> onChange;
+
+    // Script.
+    /// Run `source` in the page; `completion` gets the result as JSON (or an error). The result of a promise is
+    /// the value it settles with.
+    void evaluateJavaScript(const std::string& source,
+                            std::function<void(const std::string& json, const Error* error)> completion = nullptr);
+    std::string customUserAgent;
+    std::string userAgent() const;
+
+    // Size, zoom, scrolling.
+    void setFrame(float width, float height);
+    float width() const;
+    float height() const;
+    void setPageZoom(float zoom);
+    float pageZoom() const;
+    void setDeviceScale(float scale);  ///< device pixels per CSS px (Retina: 2)
+    float scrollX() const;
+    float scrollY() const;
+    void scrollTo(float x, float y);
+    float contentWidth() const;
+    float contentHeight() const;
+
+    // Drawing.
+    /// The view's display list for its current frame: draw it at the view's size (scrolling is in it).
+    const DisplayList& displayList();
+    /// A bitmap of the view through the platform's renderer.
+    void takeSnapshot(const SnapshotConfiguration& config, std::function<void(const platform::Bitmap*, const Error*)> completion);
+
+    // Input, in view coordinates (CSS px before the zoom).
+    void mouseMove(float x, float y, int modifiers = 0);
+    void mouseDown(float x, float y, MouseButton button = MouseButton::Left, int clickCount = 1, int modifiers = 0);
+    void mouseUp(float x, float y, MouseButton button = MouseButton::Left, int clickCount = 1, int modifiers = 0);
+    void mouseExit();
+    void scrollWheel(float x, float y, float deltaX, float deltaY, int modifiers = 0);
+    /// True when the page handled the key (the application should not use it as a menu shortcut).
+    bool keyDown(const KeyEventInfo& key);
+    void keyUp(const KeyEventInfo& key);
+    /// Text from an input method (IME): typed into the focused field.
+    void insertText(const std::string& text);
+    void setFocused(bool focused);
+    bool hasEditableFocus() const;
+    /// Edit commands of the application's menu.
+    void copy();
+    void cut();
+    void paste();
+    void selectAll();
+    std::string selectedText() const;
+    /// Find text in the page (a find bar): scrolls to the match and selects it. False when not found.
+    bool findString(const std::string& text, bool backwards = false, bool caseSensitive = false);
+
+#if defined(__APPLE__)
+    /// The NSView (an object of the class WebKitView) that shows this view, made at the first call.
+    void* nativeView();
+#endif
+
+    Page& page() { return *page_; }
+
+private:
+#if defined(__APPLE__)
+    void releaseNativeView();
+#endif
+    WebViewConfiguration configuration_;
+    std::unique_ptr<Page> page_;
+    void* nativeView_ = nullptr;
+};
+
+/// The version of the library ("0.1.0").
+const char* version();
+
+}  // namespace webkit

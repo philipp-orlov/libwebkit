@@ -1,0 +1,1269 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// Input: mouse, wheel and keys become DOM events; what the page does when a script does not cancel them (links,
+// form controls, focus, text fields, scrolling).
+
+#include <algorithm>
+#include <cctype>
+
+#include "base/string.hpp"
+#include "page/page.hpp"
+
+namespace webkit {
+
+namespace {
+
+constexpr float kLineScroll = 40;
+
+bool isTextField(const Element& e)
+{
+    if (e.hasTag(names::textarea))
+        return true;
+    if (!e.hasTag(names::input))
+        return false;
+    const std::string type = asciiLower(e.attribute(names::type));
+    return type.empty() || type == "text" || type == "password" || type == "email" || type == "url" || type == "tel" ||
+           type == "search" || type == "number";
+}
+
+std::string fieldValue(const Element& e)
+{
+    if (const ElementRare* r = e.rareIfExists(); r && r->valueDirty)
+        return r->value.str();
+    if (e.hasTag(names::textarea))
+        return e.textContent();
+    return std::string(e.attribute(names::value));
+}
+
+bool isDisabled(const Element& e)
+{
+    if (!e.hasAttribute(names::disabled))
+        return false;
+    return e.hasTag(names::input) || e.hasTag(names::button) || e.hasTag(names::select) || e.hasTag(names::textarea) ||
+           e.hasTag(names::option) || e.hasTag(names::fieldset);
+}
+
+bool isFocusable(const Element& e)
+{
+    if (!e.isHtml() || isDisabled(e) || !e.style || e.style->display == Display::None)
+        return false;
+    if (e.hasAttribute(names::tabindex))
+        return true;
+    if ((e.hasTag(names::a) || e.hasTag(names::area)) && e.hasAttribute(names::href))
+        return true;
+    if (e.hasTag(names::input))
+        return asciiLower(e.attribute(names::type)) != "hidden";
+    if (e.hasTag(names::button) || e.hasTag(names::select) || e.hasTag(names::textarea) || e.hasTag(names::summary))
+        return true;
+    return e.hasAttribute(names::contenteditable) && !equalsIgnoringCase(e.attribute(names::contenteditable), "false");
+}
+
+int tabIndexOf(const Element& e)
+{
+    if (!e.hasAttribute(names::tabindex))
+        return 0;
+    long v = 0;
+    return parseHtmlInteger(e.attribute(names::tabindex), v) ? int(v) : 0;
+}
+
+/// The next code point boundary after `at` in UTF-8 text (or before it).
+std::size_t nextBoundary(std::string_view s, std::size_t at)
+{
+    if (at >= s.size())
+        return s.size();
+    ++at;
+    while (at < s.size() && (std::uint8_t(s[at]) & 0xC0) == 0x80)
+        ++at;
+    return at;
+}
+
+std::size_t previousBoundary(std::string_view s, std::size_t at)
+{
+    if (at == 0)
+        return 0;
+    --at;
+    while (at > 0 && (std::uint8_t(s[at]) & 0xC0) == 0x80)
+        --at;
+    return at;
+}
+
+bool isWordByte(char c) { return std::uint8_t(c) >= 0x80 || std::isalnum(std::uint8_t(c)) || c == '_'; }
+
+std::size_t nextWord(std::string_view s, std::size_t at)
+{
+    while (at < s.size() && !isWordByte(s[at]))
+        ++at;
+    while (at < s.size() && isWordByte(s[at]))
+        ++at;
+    return at;
+}
+
+std::size_t previousWord(std::string_view s, std::size_t at)
+{
+    while (at > 0 && !isWordByte(s[at - 1]))
+        --at;
+    while (at > 0 && isWordByte(s[at - 1]))
+        --at;
+    return at;
+}
+
+std::size_t lineStart(std::string_view s, std::size_t at)
+{
+    while (at > 0 && s[at - 1] != '\n')
+        --at;
+    return at;
+}
+
+std::size_t lineEnd(std::string_view s, std::size_t at)
+{
+    while (at < s.size() && s[at] != '\n')
+        ++at;
+    return at;
+}
+
+CursorType cursorFor(Cursor c)
+{
+    switch (c) {
+    case Cursor::Pointer: return CursorType::Pointer;
+    case Cursor::Text: return CursorType::IBeam;
+    case Cursor::Move: return CursorType::Move;
+    case Cursor::NotAllowed: return CursorType::NotAllowed;
+    case Cursor::Wait: return CursorType::Wait;
+    case Cursor::Crosshair: return CursorType::Crosshair;
+    case Cursor::Help: return CursorType::Help;
+    case Cursor::Grab: return CursorType::Grab;
+    case Cursor::Grabbing: return CursorType::Grabbing;
+    case Cursor::ResizeEW: return CursorType::ResizeEW;
+    case Cursor::ResizeNS: return CursorType::ResizeNS;
+    case Cursor::None: return CursorType::None;
+    default: return CursorType::Arrow;
+    }
+}
+
+Element* linkOf(Element* e)
+{
+    for (; e; e = e->parentElement())
+        if ((e->hasTag(names::a) || e->hasTag(names::area)) && e->hasAttribute(names::href))
+            return e;
+    return nullptr;
+}
+
+Element* commonAncestor(Element* a, Element* b)
+{
+    for (Element* p = a; p; p = p->parentElement())
+        if (p == b || p->contains(b))
+            return p;
+    return nullptr;
+}
+
+}  // namespace
+
+// ------------------------------------------------------------------------------------------------ helpers ---
+
+Element* Page::elementAt(float x, float y, HitResult* out)
+{
+    LayoutBox* root = updateLayout();
+    if (!root)
+        return nullptr;
+    HitResult hit = hitTest(root, x + pageScrollX, y + pageScrollY, platform_);
+    Element* e = hit.element;
+    if (!e && hit.textNode)
+        e = hit.textNode->parentElement();
+    if (!e)
+        e = doc_->body() ? doc_->body() : doc_->documentElement();
+    if (out)
+        *out = hit;
+    return e;
+}
+
+Element* Page::editableField() const
+{
+    Element* e = focused_.get();
+    return e && isTextField(*e) ? e : nullptr;
+}
+
+bool Page::editableFocus() const { return editableField() != nullptr; }
+
+bool Page::dispatchMouse(Element* target, const char* type, float x, float y, int button, int buttons, int detail,
+                         int modifiers, Element* related)
+{
+    if (!target || !bindings_)
+        return true;
+    const std::string_view t(type);
+    const bool pointer = t.rfind("pointer", 0) == 0;
+    const bool wheelEvent = t == "wheel";
+    Ref<Event> ev(new Event(doc_->atoms().intern(type), pointer      ? EventInterface::PointerEvent
+                                                         : wheelEvent ? EventInterface::WheelEvent
+                                                                      : EventInterface::MouseEvent));
+    const bool boundary = t == "mouseenter" || t == "mouseleave" || t == "pointerenter" || t == "pointerleave";
+    ev->bubbles = !boundary;
+    ev->cancelable = !boundary && t != "pointermove";
+    ev->composed = true;
+    ev->isTrusted = true;
+    ev->timeStamp = monotonicMilliseconds();
+    ev->clientX = x;
+    ev->clientY = y;
+    ev->pageX = x + pageScrollX;
+    ev->pageY = y + pageScrollY;
+    ev->screenX = x;
+    ev->screenY = y;
+    ev->movementX = lastX_ < 0 ? 0 : x - lastX_;
+    ev->movementY = lastY_ < 0 ? 0 : y - lastY_;
+    Rect r;
+    if (elementRect(*target, r)) {
+        ev->offsetX = x + pageScrollX - r.x;
+        ev->offsetY = y + pageScrollY - r.y;
+    }
+    ev->button = button;
+    ev->buttons = buttons;
+    ev->detail = detail;
+    ev->shiftKey = modifiers & ModifierShift;
+    ev->ctrlKey = modifiers & ModifierControl;
+    ev->altKey = modifiers & ModifierAlt;
+    ev->metaKey = modifiers & ModifierMeta;
+    ev->relatedTarget = related;
+    const bool notCanceled = bindings_->dispatch(*target, *ev);
+    if (bindings_)
+        bindings_->runMicrotasks();
+    return notCanceled;
+}
+
+void Page::setHover(Element* element)
+{
+    if (hover_.get() == element)
+        return;
+    Ref<Element> old = hover_;
+    hover_ = element;
+    std::vector<Element*> leaving, entering;
+    for (Element* p = old.get(); p; p = p->parentElement())
+        if (!element || (p != element && !p->contains(element)))
+            leaving.push_back(p);
+    for (Element* p = element; p; p = p->parentElement())
+        if (!old || (p != old.get() && !p->contains(old.get())))
+            entering.push_back(p);
+    for (Element* p : leaving)
+        p->setState(StateHover, false);
+    for (Element* p : entering)
+        p->setState(StateHover, true);
+    const std::uint64_t gen = generation_;
+    if (old && old->isConnected()) {
+        dispatchMouse(old.get(), "mouseout", lastX_, lastY_, 0, 0, 0, 0, element);
+        for (Element* p : leaving)
+            if (gen == generation_)
+                dispatchMouse(p, "mouseleave", lastX_, lastY_, 0, 0, 0, 0, element);
+    }
+    if (element && gen == generation_) {
+        dispatchMouse(element, "mouseover", lastX_, lastY_, 0, 0, 0, 0, old.get());
+        for (auto it = entering.rbegin(); it != entering.rend() && gen == generation_; ++it)
+            dispatchMouse(*it, "mouseenter", lastX_, lastY_, 0, 0, 0, 0, old.get());
+    }
+}
+
+void Page::setActive(Element* element, bool on)
+{
+    for (Element* p = element; p; p = p->parentElement())
+        p->setState(StateActive, on);
+}
+
+void Page::setFocus(Element* element, bool fromUser)
+{
+    if (focused_.get() == element)
+        return;
+    const std::uint64_t gen = generation_;
+    Ref<Element> old = focused_;
+    if (old) {
+        if (isTextField(*old) && fieldValue(*old) != focusedValueAtFocus_)
+            fireChange(*old);
+        if (gen != generation_)
+            return;
+        old->setState(StateFocus, false);
+        old->setState(StateFocusVisible, false);
+        for (Element* p = old.get(); p; p = p->parentElement())
+            p->setState(StateFocusWithin, false);
+        focused_.reset();
+        Ref<Event> blur(new Event(names::blur, EventInterface::FocusEvent));
+        blur->isTrusted = true;
+        blur->relatedTarget = element;
+        bindings_->dispatch(*old, *blur);
+        Ref<Event> out(new Event(names::focusout, EventInterface::FocusEvent));
+        out->isTrusted = true;
+        out->bubbles = true;
+        out->relatedTarget = element;
+        bindings_->dispatch(*old, *out);
+        bindings_->runMicrotasks();
+        if (gen != generation_)
+            return;
+    }
+    if (caretTimer_) {
+        platform_.runLoop().cancelTimer(caretTimer_);
+        caretTimer_ = 0;
+    }
+    if (element && element->isConnected()) {
+        focused_ = element;
+        element->setState(StateFocus, true);
+        const bool keyboard = !fromUser || isTextField(*element);
+        element->setState(StateFocusVisible, keyboard);
+        for (Element* p = element; p; p = p->parentElement())
+            p->setState(StateFocusWithin, true);
+        if (isTextField(*element)) {
+            focusedValueAtFocus_ = fieldValue(*element);
+            ElementRare& r = element->rare();
+            if (!r.valueDirty) {
+                r.value = DomString(focusedValueAtFocus_);
+                r.valueDirty = true;
+            }
+            r.caret = r.selectionStart = r.selectionEnd = std::uint32_t(r.value.view().size());
+            caretOn_ = true;
+            caretTimer_ = platform_.runLoop().addTimer(530, [this, alive = alive_] {
+                if (*alive)
+                    caretTick();
+            });
+        }
+        Ref<Event> focus(new Event(names::focus, EventInterface::FocusEvent));
+        focus->isTrusted = true;
+        focus->relatedTarget = old.get();
+        bindings_->dispatch(*element, *focus);
+        Ref<Event> in(new Event(names::focusin, EventInterface::FocusEvent));
+        in->isTrusted = true;
+        in->bubbles = true;
+        in->relatedTarget = old.get();
+        bindings_->dispatch(*element, *in);
+        bindings_->runMicrotasks();
+        if (gen != generation_)
+            return;
+        if (!fromUser)
+            scrollIntoView(*element, true);
+    }
+    invalidate();
+}
+
+void Page::focusElement(Element* element)
+{
+    if (element && !isFocusable(*element)) {
+        updateLayout();
+        if (!isFocusable(*element))
+            return;
+    }
+    setFocus(element, false);
+}
+
+void Page::caretTick()
+{
+    caretTimer_ = 0;
+    if (!editableFocus())
+        return;
+    caretOn_ = !caretOn_;
+    needsPaint_ = true;
+    scheduleFrame();
+    caretTimer_ = platform_.runLoop().addTimer(530, [this, alive = alive_] {
+        if (*alive)
+            caretTick();
+    });
+}
+
+void Page::scrollIntoView(Element& element, bool ifNeeded)
+{
+    updateLayout();
+    Rect r;
+    if (!elementRect(element, r))
+        return;
+    float y = r.y;
+    if (ifNeeded) {
+        if (r.y >= pageScrollY && r.y + r.h <= pageScrollY + viewportHeight())
+            return;
+        y = r.y + r.h > pageScrollY + viewportHeight() && r.h < viewportHeight() ? r.y + r.h - viewportHeight() + 8 : r.y - 8;
+    }
+    scrollTo(pageScrollX, y);
+}
+
+bool Page::scrollBy(Element* from, float dx, float dy)
+{
+    // The nearest box that scrolls and has room in the direction, else the page.
+    for (Element* e = from; e; e = e->parentElement()) {
+        LayoutBox* b = e->box;
+        if (!b || !b->scrolls() || e == doc_->documentElement() || e == doc_->body())
+            continue;
+        ElementRare& r = e->rare();
+        const float maxX = std::max(0.f, b->scrollWidth - b->contentWidth() - b->padding[1] - b->padding[3]);
+        const float maxY = std::max(0.f, b->scrollHeight - b->contentHeight() - b->padding[0] - b->padding[2]);
+        const float x = std::clamp(r.scrollLeft + dx, 0.f, maxX);
+        const float y = std::clamp(r.scrollTop + dy, 0.f, maxY);
+        if (x == r.scrollLeft && y == r.scrollTop)
+            continue;
+        r.scrollLeft = x;
+        r.scrollTop = y;
+        fireSimpleEvent(*e, "scroll");
+        elementScrolled(*e);
+        return true;
+    }
+    const float oldX = pageScrollX, oldY = pageScrollY;
+    scrollTo(pageScrollX + dx, pageScrollY + dy);
+    return pageScrollX != oldX || pageScrollY != oldY;
+}
+
+void Page::focusNext(bool backwards)
+{
+    updateLayout();
+    std::vector<Element*> order;
+    for (Node* n = doc_->firstChild(); n; n = n->traverseNext())
+        if (Element* e = toElement(n); e && isFocusable(*e) && tabIndexOf(*e) >= 0 && e->box)
+            order.push_back(e);
+    // Positive tab indexes first, in their order; then the rest in tree order.
+    std::stable_sort(order.begin(), order.end(), [](Element* a, Element* b) {
+        const int x = tabIndexOf(*a), y = tabIndexOf(*b);
+        return (x > 0 ? x : 1 << 30) < (y > 0 ? y : 1 << 30);
+    });
+    if (order.empty())
+        return;
+    auto it = std::find(order.begin(), order.end(), focused_.get());
+    std::size_t i;
+    if (it == order.end())
+        i = backwards ? order.size() - 1 : 0;
+    else
+        i = backwards ? (it == order.begin() ? order.size() - 1 : std::size_t(it - order.begin()) - 1)
+                      : (std::size_t(it - order.begin()) + 1) % order.size();
+    Element* next = order[i];
+    setFocus(next, false);
+    if (focused_.get() == next && isTextField(*next)) {
+        ElementRare& r = next->rare();
+        r.selectionStart = 0;
+        r.selectionEnd = r.caret = std::uint32_t(r.value.view().size());
+    }
+}
+
+// --------------------------------------------------------------------------------------------- the mouse ---
+
+void Page::mouseMove(float x, float y, int modifiers)
+{
+    if (!doc_)
+        return;
+    const float cx = x / zoom, cy = y / zoom;
+    HitResult hit;
+    Element* e = elementAt(cx, cy, &hit);
+    const std::uint64_t gen = generation_;
+    setHover(e);
+    if (gen != generation_)
+        return;
+    const int buttons = pressed_ ? 1 : 0;
+    dispatchMouse(e, "pointermove", cx, cy, -1, buttons, 0, modifiers);
+    if (gen != generation_)
+        return;
+    dispatchMouse(e, "mousemove", cx, cy, 0, buttons, 0, modifiers);
+    if (gen != generation_)
+        return;
+    lastX_ = cx;
+    lastY_ = cy;
+
+    // A drag in a text field selects.
+    if (Element* field = editableField(); field && pressed_.get() == field && field->box && field->style) {
+        ElementRare& r = field->rare();
+        const std::string value = r.value.str();
+        Rect rect;
+        if (elementRect(*field, rect))
+            if (platform::Font* font = fontFor(*field->style, platform_)) {
+                const float local = cx + pageScrollX - rect.x - field->box->contentX();
+                const std::uint32_t at = std::uint32_t(font->offsetForX(value, std::max(0.f, local)));
+                const std::uint32_t anchor = r.caret == r.selectionStart ? r.selectionEnd : r.selectionStart;
+                r.caret = at;
+                r.selectionStart = std::min(anchor, at);
+                r.selectionEnd = std::max(anchor, at);
+                needsPaint_ = true;
+                scheduleFrame();
+            }
+    }
+
+    // The cursor and the link under the pointer.
+    if (!view_.host)
+        return;
+    Element* link = linkOf(e);
+    CursorType cursor = CursorType::Arrow;
+    if (e && e->style) {
+        cursor = cursorFor(e->style->cursor);
+        if (e->style->cursor == Cursor::Auto) {
+            if (link)
+                cursor = CursorType::Pointer;
+            else if (isTextField(*e) || (hit.textNode && !hit.element))
+                cursor = CursorType::IBeam;
+        }
+    }
+    if (int(cursor) != cursor_) {
+        cursor_ = int(cursor);
+        view_.host->setCursor(view_, cursor);
+    }
+    const std::string url = link ? doc_->completeUrl(link->attribute(names::href)).href() : std::string();
+    if (url != hoverLink_) {
+        hoverLink_ = url;
+        view_.host->hoverLink(view_, url);
+    }
+}
+
+void Page::mouseExit()
+{
+    if (!doc_)
+        return;
+    setHover(nullptr);
+    lastX_ = lastY_ = -1;
+    if (view_.host && !hoverLink_.empty()) {
+        hoverLink_.clear();
+        view_.host->hoverLink(view_, std::string());
+    }
+}
+
+void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int modifiers)
+{
+    if (!doc_)
+        return;
+    const float cx = x / zoom, cy = y / zoom;
+    HitResult hit;
+    Ref<Element> e = elementAt(cx, cy, &hit);
+    const std::uint64_t gen = generation_;
+    userGesture_ = true;
+    pressed_ = e;
+    const int b = int(button);
+    const bool go = dispatchMouse(e.get(), "pointerdown", cx, cy, b, 1 << b, 0, modifiers) &&
+                    gen == generation_ && dispatchMouse(e.get(), "mousedown", cx, cy, b, 1 << b, clickCount, modifiers);
+    if (gen != generation_ || !go || button != MouseButton::Left) {
+        userGesture_ = false;
+        return;
+    }
+    setActive(e.get(), true);
+    Element* focusTarget = nullptr;
+    for (Element* p = e.get(); p; p = p->parentElement())
+        if (isFocusable(*p)) {
+            focusTarget = p;
+            break;
+        }
+    setFocus(focusTarget, true);
+    if (gen != generation_) {
+        userGesture_ = false;
+        return;
+    }
+    if (Element* field = editableField(); field && field == focusTarget && field->box && field->style) {
+        // The caret where the pointer is; two clicks select a word, three all.
+        ElementRare& r = field->rare();
+        const std::string value = r.value.str();
+        Rect rect;
+        std::uint32_t at = std::uint32_t(value.size());
+        if (elementRect(*field, rect))
+            if (platform::Font* font = fontFor(*field->style, platform_)) {
+                const float local = cx + pageScrollX - rect.x - field->box->contentX();
+                at = std::uint32_t(font->offsetForX(value, std::max(0.f, local)));
+            }
+        if (clickCount >= 3) {
+            r.selectionStart = 0;
+            r.selectionEnd = r.caret = std::uint32_t(value.size());
+        } else if (clickCount == 2) {
+            r.selectionStart = std::uint32_t(previousWord(value, at));
+            r.selectionEnd = r.caret = std::uint32_t(nextWord(value, r.selectionStart));
+        } else {
+            r.caret = r.selectionStart = r.selectionEnd = at;
+        }
+        caretOn_ = true;
+        needsPaint_ = true;
+        scheduleFrame();
+    }
+    if (focusTarget && focusTarget->hasTag(names::select) && !focusTarget->hasAttribute(names::multiple))
+        chooseOption(*focusTarget);
+    userGesture_ = false;
+}
+
+void Page::mouseUp(float x, float y, MouseButton button, int clickCount, int modifiers)
+{
+    if (!doc_)
+        return;
+    const float cx = x / zoom, cy = y / zoom;
+    Ref<Element> e = elementAt(cx, cy);
+    const std::uint64_t gen = generation_;
+    userGesture_ = true;
+    const int b = int(button);
+    dispatchMouse(e.get(), "pointerup", cx, cy, b, 0, 0, modifiers);
+    if (gen == generation_)
+        dispatchMouse(e.get(), "mouseup", cx, cy, b, 0, clickCount, modifiers);
+    if (gen != generation_) {
+        userGesture_ = false;
+        return;
+    }
+    Ref<Element> pressed = pressed_;
+    pressed_.reset();
+    if (pressed)
+        setActive(pressed.get(), false);
+    Ref<Element> target = pressed ? commonAncestor(pressed.get(), e.get()) : nullptr;
+    if (target) {
+        if (button == MouseButton::Left) {
+            const bool go = dispatchMouse(target.get(), "click", cx, cy, 0, 0, clickCount, modifiers);
+            if (gen == generation_ && go)
+                activate(*target, modifiers);
+            if (gen == generation_ && clickCount == 2)
+                dispatchMouse(target.get(), "dblclick", cx, cy, 0, 0, 2, modifiers);
+        } else if (button == MouseButton::Middle) {
+            const bool go = dispatchMouse(target.get(), "auxclick", cx, cy, 1, 0, clickCount, modifiers);
+            if (gen == generation_ && go)
+                if (Element* link = linkOf(target.get()))
+                    openWindow(doc_->completeUrl(link->attribute(names::href)), "_blank");
+        } else if (button == MouseButton::Right) {
+            dispatchMouse(target.get(), "contextmenu", cx, cy, 2, 0, 1, modifiers);
+        }
+    }
+    userGesture_ = false;
+}
+
+void Page::wheel(float x, float y, float dx, float dy, int modifiers)
+{
+    if (!doc_)
+        return;
+    const float cx = x / zoom, cy = y / zoom;
+    Element* e = elementAt(cx, cy);
+    if (!bindings_ || !e)
+        return;
+    Ref<Event> ev(new Event(names::wheel, EventInterface::WheelEvent));
+    ev->bubbles = ev->cancelable = ev->composed = ev->isTrusted = true;
+    ev->clientX = cx;
+    ev->clientY = cy;
+    ev->pageX = cx + pageScrollX;
+    ev->pageY = cy + pageScrollY;
+    ev->deltaX = dx;
+    ev->deltaY = dy;
+    ev->shiftKey = modifiers & ModifierShift;
+    ev->ctrlKey = modifiers & ModifierControl;
+    ev->altKey = modifiers & ModifierAlt;
+    ev->metaKey = modifiers & ModifierMeta;
+    const std::uint64_t gen = generation_;
+    const bool go = bindings_->dispatch(*e, *ev);
+    if (bindings_)
+        bindings_->runMicrotasks();
+    if (gen != generation_ || !go)
+        return;
+    scrollBy(e, dx / zoom, dy / zoom);
+}
+
+// ---------------------------------------------------------------------------------------- activation ---
+
+void Page::activate(Element& element, int modifiers)
+{
+    const std::uint64_t gen = generation_;
+    for (Element* e = &element; e; e = e->parentElement()) {
+        if (!e->isHtml())
+            continue;
+        if ((e->hasTag(names::a) || e->hasTag(names::area)) && e->hasAttribute(names::href)) {
+            if (e->hasAttribute(names::download))
+                return;
+            const Url url = doc_->completeUrl(e->attribute(names::href));
+            const std::string target(e->attribute(names::target));
+            if ((modifiers & ModifierMeta) || equalsIgnoringCase(target, "_blank")) {
+                openWindow(url, "_blank");
+                return;
+            }
+            URLRequest request(url.href());
+            startNavigation(request, NavigationType::LinkActivated, false, -1, true);
+            return;
+        }
+        if (isDisabled(*e))
+            return;
+        if (e->hasTag(names::input)) {
+            const std::string type = asciiLower(e->attribute(names::type));
+            if (type == "checkbox" || type == "radio") {
+                ElementRare& r = e->rare();
+                const bool was = r.checkedDirty ? r.checked : e->hasAttribute(names::checked);
+                if (type == "radio" && was)
+                    return;
+                if (type == "radio") {
+                    // The others of the group go off.
+                    const std::string_view name = e->attribute(names::name);
+                    Element* form = nullptr;
+                    for (Element* p = e->parentElement(); p && !form; p = p->parentElement())
+                        if (p->hasTag(names::form))
+                            form = p;
+                    Node* scope = form ? static_cast<Node*>(form) : doc_.get();
+                    for (Node* n = scope->firstChild(); n && !name.empty(); n = n->traverseNext(scope)) {
+                        Element* o = toElement(n);
+                        if (!o || o == e || !o->hasTag(names::input) || !equalsIgnoringCase(o->attribute(names::type), "radio") ||
+                            o->attribute(names::name) != name)
+                            continue;
+                        ElementRare& orare = o->rare();
+                        orare.checked = false;
+                        orare.checkedDirty = true;
+                        o->setState(StateChecked, false);
+                    }
+                }
+                r.checked = !was;
+                r.checkedDirty = true;
+                e->setState(StateChecked, r.checked);
+                fireInput(*e, "", std::string());
+                if (gen == generation_)
+                    fireChange(*e);
+                return;
+            }
+            if (type == "submit" || type == "image") {
+                for (Element* p = e->parentElement(); p; p = p->parentElement())
+                    if (p->hasTag(names::form)) {
+                        Ref<Event> ev(new Event(names::submit, EventInterface::SubmitEvent));
+                        ev->bubbles = ev->cancelable = ev->isTrusted = true;
+                        ev->relatedTarget = e;
+                        if (bindings_->dispatch(*p, *ev) && gen == generation_)
+                            submitForm(*p, e);
+                        return;
+                    }
+                return;
+            }
+            if (type == "reset") {
+                for (Element* p = e->parentElement(); p; p = p->parentElement())
+                    if (p->hasTag(names::form)) {
+                        resetForm(*p);
+                        return;
+                    }
+                return;
+            }
+            return;
+        }
+        if (e->hasTag(names::button)) {
+            const std::string type = e->hasAttribute(names::type) ? asciiLower(e->attribute(names::type)) : std::string("submit");
+            Element* form = nullptr;
+            for (Element* p = e->parentElement(); p && !form; p = p->parentElement())
+                if (p->hasTag(names::form))
+                    form = p;
+            if (!form)
+                return;
+            if (type == "submit") {
+                Ref<Event> ev(new Event(names::submit, EventInterface::SubmitEvent));
+                ev->bubbles = ev->cancelable = ev->isTrusted = true;
+                ev->relatedTarget = e;
+                if (bindings_->dispatch(*form, *ev) && gen == generation_)
+                    submitForm(*form, e);
+            } else if (type == "reset") {
+                resetForm(*form);
+            }
+            return;
+        }
+        if (e->hasTag(names::label)) {
+            Element* control = nullptr;
+            if (e->hasAttribute(names::for_)) {
+                control = doc_->getElementById(e->attribute(names::for_));
+            } else {
+                for (Node* n = e->firstChild(); n && !control; n = n->traverseNext(e))
+                    if (Element* c = toElement(n); c && (c->hasTag(names::input) || c->hasTag(names::select) ||
+                                                         c->hasTag(names::textarea) || c->hasTag(names::button)))
+                        control = c;
+            }
+            if (!control || control == &element || control->contains(&element))
+                return;
+            Ref<Element> keep(control);
+            setFocus(control, true);
+            if (gen == generation_ && dispatchMouse(control, "click", lastX_, lastY_, 0, 0, 1, modifiers) && gen == generation_)
+                activate(*control, modifiers);
+            return;
+        }
+        if (e->hasTag(names::summary)) {
+            Element* details = e->parentElement();
+            if (details && details->hasTag(names::details)) {
+                if (details->hasAttribute(names::open))
+                    details->removeAttribute(names::open);
+                else
+                    details->setAttribute(names::open, "");
+                fireSimpleEvent(*details, "toggle");
+            }
+            return;
+        }
+    }
+}
+
+void Page::chooseOption(Element& select)
+{
+    std::vector<Element*> options = selectOptions(select);
+    std::vector<std::string> texts;
+    for (Element* o : options) {
+        std::string t;
+        for (char c : o->textContent())
+            if (!isAsciiSpace(c) || (!t.empty() && t.back() != ' '))
+                t += isAsciiSpace(c) ? ' ' : c;
+        texts.push_back(t);
+    }
+    const int selected = selectedIndexOf(select);
+    Rect r;
+    float x = 0, y = 0;
+    if (elementRect(select, r)) {
+        x = (r.x - pageScrollX) * zoom;
+        y = (r.y + r.h - pageScrollY) * zoom;
+    }
+    if (!view_.uiDelegate)
+        return;
+    Ref<Element> keep(&select);
+    auto alive = alive_;
+    const std::uint64_t gen = generation_;
+    view_.uiDelegate->runSelectMenu(view_, texts, selected, x, y, [this, alive, gen, keep, selected](int index) {
+        if (!*alive || gen != generation_ || index < 0 || index == selected)
+            return;
+        ElementRare& r = keep->rare();
+        r.selectedIndex = index;
+        r.valueDirty = true;
+        keep->document().stateChanged(*keep);
+        fireInput(*keep, "", std::string());
+        if (gen == generation_)
+            fireChange(*keep);
+    });
+}
+
+void Page::resetForm(Element& form)
+{
+    Ref<Event> ev(new Event(names::reset));
+    ev->bubbles = ev->cancelable = ev->isTrusted = true;
+    if (!bindings_->dispatch(form, *ev))
+        return;
+    for (Element* e : formControls(form)) {
+        if (ElementRare* r = e->rareIfExists()) {
+            r->valueDirty = false;
+            r->checkedDirty = false;
+            r->selectedIndex = -1;
+            r->caret = r->selectionStart = r->selectionEnd = 0;
+            e->setState(StateChecked, e->hasAttribute(names::checked));
+            e->document().stateChanged(*e);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- the keys ---
+
+void Page::fireInput(Element& field, const char* inputType, const std::string& data)
+{
+    Ref<Event> ev(new Event(names::input_event, EventInterface::InputEvent));
+    ev->bubbles = ev->composed = ev->isTrusted = true;
+    ev->inputType = DomString(inputType);
+    ev->data = DomString(data);
+    bindings_->dispatch(field, *ev);
+    if (bindings_)
+        bindings_->runMicrotasks();
+}
+
+void Page::fireChange(Element& field)
+{
+    focusedValueAtFocus_ = fieldValue(field);
+    fireSimpleEvent(field, "change", true);
+}
+
+void Page::insertIntoField(Element& field, const std::string& input, const char* inputType)
+{
+    if (field.hasAttribute(names::readonly))
+        return;
+    std::string text = input;
+    if (!field.hasTag(names::textarea))
+        text.erase(std::remove_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\r'; }), text.end());
+    // beforeinput can cancel it.
+    Ref<Event> before(new Event(doc_->atoms().intern("beforeinput"), EventInterface::InputEvent));
+    before->bubbles = before->cancelable = before->composed = before->isTrusted = true;
+    before->inputType = DomString(inputType);
+    before->data = DomString(text);
+    const std::uint64_t gen = generation_;
+    if (!bindings_->dispatch(field, *before) || gen != generation_)
+        return;
+    ElementRare& r = field.rare();
+    std::string value = r.valueDirty ? r.value.str() : fieldValue(field);
+    std::uint32_t from = std::min<std::uint32_t>(r.selectionStart, std::uint32_t(value.size()));
+    std::uint32_t to = std::min<std::uint32_t>(std::max(r.selectionEnd, from), std::uint32_t(value.size()));
+    if (from == to)
+        from = to = std::min<std::uint32_t>(r.caret, std::uint32_t(value.size()));
+    long maxLength = -1;
+    if (field.hasAttribute(names::maxlength))
+        parseHtmlInteger(field.attribute(names::maxlength), maxLength);
+    if (maxLength >= 0) {
+        const std::size_t room = std::size_t(std::max<long>(0, maxLength - long(value.size() - (to - from))));
+        if (text.size() > room) {
+            std::size_t cut = room;
+            while (cut > 0 && (std::uint8_t(text[cut]) & 0xC0) == 0x80)
+                --cut;
+            text.resize(cut);
+        }
+    }
+    value.replace(from, to - from, text);
+    r.value = DomString(value);
+    r.valueDirty = true;
+    r.caret = r.selectionStart = r.selectionEnd = from + std::uint32_t(text.size());
+    caretOn_ = true;
+    field.document().stateChanged(field);
+    fireInput(field, inputType, text);
+}
+
+bool Page::editKey(Element& field, const KeyEventInfo& key)
+{
+    ElementRare& r = field.rare();
+    if (!r.valueDirty) {
+        r.value = DomString(fieldValue(field));
+        r.valueDirty = true;
+    }
+    const std::string value = r.value.str();
+    const bool shift = key.modifiers & ModifierShift;
+    const bool meta = key.modifiers & ModifierMeta;
+    const bool alt = key.modifiers & ModifierAlt;
+    const bool control = key.modifiers & ModifierControl;
+    const bool command = meta || (control && !meta);  // (Command on the Mac, Control elsewhere)
+    const std::uint32_t size = std::uint32_t(value.size());
+    std::uint32_t caret = std::min(r.caret, size);
+    const std::uint32_t anchor = caret == r.selectionStart ? std::min(r.selectionEnd, size) : std::min(r.selectionStart, size);
+    const bool hasSelection = r.selectionStart != r.selectionEnd;
+    auto moveTo = [&](std::size_t at) {
+        at = std::min<std::size_t>(at, size);
+        r.caret = std::uint32_t(at);
+        if (shift) {
+            r.selectionStart = std::min(anchor, r.caret);
+            r.selectionEnd = std::max(anchor, r.caret);
+        } else {
+            r.selectionStart = r.selectionEnd = r.caret;
+        }
+        caretOn_ = true;
+        needsPaint_ = true;
+        scheduleFrame();
+        return true;
+    };
+    auto erase = [&](std::size_t from, std::size_t to, const char* inputType) {
+        if (field.hasAttribute(names::readonly) || from >= to)
+            return true;
+        r.selectionStart = std::uint32_t(from);
+        r.selectionEnd = std::uint32_t(to);
+        r.caret = std::uint32_t(to);
+        insertIntoField(field, std::string(), inputType);
+        return true;
+    };
+    const std::string& k = key.key;
+    if (command && (k == "a" || k == "A")) {
+        r.selectionStart = 0;
+        r.selectionEnd = r.caret = size;
+        needsPaint_ = true;
+        scheduleFrame();
+        return true;
+    }
+    if (command && (k == "c" || k == "x" || k == "v")) {
+        if (k == "c")
+            copy();
+        else if (k == "x")
+            cut();
+        else
+            paste();
+        return true;
+    }
+    if (k == "Backspace") {
+        if (hasSelection)
+            return erase(r.selectionStart, r.selectionEnd, "deleteContentBackward");
+        const std::size_t from = meta ? lineStart(value, caret) : alt ? previousWord(value, caret) : previousBoundary(value, caret);
+        return erase(from, caret, alt ? "deleteWordBackward" : "deleteContentBackward");
+    }
+    if (k == "Delete") {
+        if (hasSelection)
+            return erase(r.selectionStart, r.selectionEnd, "deleteContentForward");
+        const std::size_t to = alt ? nextWord(value, caret) : nextBoundary(value, caret);
+        return erase(caret, to, "deleteContentForward");
+    }
+    if (k == "ArrowLeft") {
+        if (hasSelection && !shift)
+            return moveTo(r.selectionStart);
+        return moveTo(meta ? lineStart(value, caret) : alt ? previousWord(value, caret) : previousBoundary(value, caret));
+    }
+    if (k == "ArrowRight") {
+        if (hasSelection && !shift)
+            return moveTo(r.selectionEnd);
+        return moveTo(meta ? lineEnd(value, caret) : alt ? nextWord(value, caret) : nextBoundary(value, caret));
+    }
+    if (k == "Home" || (k == "ArrowUp" && (meta || !field.hasTag(names::textarea))))
+        return moveTo(meta || !field.hasTag(names::textarea) ? 0 : lineStart(value, caret));
+    if (k == "End" || (k == "ArrowDown" && (meta || !field.hasTag(names::textarea))))
+        return moveTo(meta || !field.hasTag(names::textarea) ? size : lineEnd(value, caret));
+    if (k == "ArrowUp" || k == "ArrowDown") {
+        // (a textarea: the same column of the line above or below)
+        const std::size_t start = lineStart(value, caret);
+        const std::size_t column = caret - start;
+        if (k == "ArrowUp") {
+            if (start == 0)
+                return moveTo(0);
+            const std::size_t prevStart = lineStart(value, start - 1);
+            return moveTo(std::min(prevStart + column, start - 1));
+        }
+        const std::size_t end = lineEnd(value, caret);
+        if (end >= size)
+            return moveTo(size);
+        return moveTo(std::min(end + 1 + column, lineEnd(value, end + 1)));
+    }
+    if (k == "Enter") {
+        if (!field.hasTag(names::textarea))
+            return false;  // (the form is sent: keyDown does it)
+        insertIntoField(field, "\n", "insertLineBreak");
+        return true;
+    }
+    if (!key.text.empty() && !command && std::uint8_t(key.text[0]) >= 0x20 && key.text[0] != 0x7F) {
+        insertIntoField(field, key.text, "insertText");
+        return true;
+    }
+    return false;
+}
+
+bool Page::keyDown(const KeyEventInfo& key)
+{
+    if (!doc_ || !bindings_)
+        return false;
+    Element* target = focused_ ? focused_.get() : doc_->body() ? doc_->body() : doc_->documentElement();
+    if (!target)
+        return false;
+    Ref<Element> keep(target);
+    const std::uint64_t gen = generation_;
+    userGesture_ = true;
+    auto make = [&](Atom type) {
+        Ref<Event> ev(new Event(type, EventInterface::KeyboardEvent));
+        ev->bubbles = ev->cancelable = ev->composed = ev->isTrusted = true;
+        ev->timeStamp = monotonicMilliseconds();
+        ev->key = DomString(key.key);
+        ev->code = DomString(key.code);
+        ev->keyCode = key.keyCode;
+        ev->repeat = key.repeat;
+        ev->shiftKey = key.modifiers & ModifierShift;
+        ev->ctrlKey = key.modifiers & ModifierControl;
+        ev->altKey = key.modifiers & ModifierAlt;
+        ev->metaKey = key.modifiers & ModifierMeta;
+        return ev;
+    };
+    Ref<Event> down = make(names::keydown);
+    bool go = bindings_->dispatch(*target, *down);
+    bindings_->runMicrotasks();
+    if (gen != generation_) {
+        userGesture_ = false;
+        return true;
+    }
+    const bool command = key.modifiers & (ModifierMeta | ModifierControl);
+    if (go && !key.text.empty() && !command) {
+        Ref<Event> press = make(names::keypress);
+        press->charCode = std::uint8_t(key.text[0]);
+        go = bindings_->dispatch(*target, *press);
+        bindings_->runMicrotasks();
+        if (gen != generation_) {
+            userGesture_ = false;
+            return true;
+        }
+    }
+    bool handled = !go;
+    if (go) {
+        const std::string& k = key.key;
+        Element* field = editableField();
+        if (k == "Tab" && !command) {
+            focusNext(key.modifiers & ModifierShift);
+            handled = true;
+        } else if (field && editKey(*field, key)) {
+            handled = true;
+        } else if (k == "Enter") {
+            if (field) {
+                // Implicit submission: the form's first submit button, else the form.
+                for (Element* p = field->parentElement(); p; p = p->parentElement())
+                    if (p->hasTag(names::form)) {
+                        Element* submitter = nullptr;
+                        for (Element* c : formControls(*p)) {
+                            const std::string type = asciiLower(c->attribute(names::type));
+                            if ((c->hasTag(names::button) && (type.empty() || type == "submit")) ||
+                                (c->hasTag(names::input) && (type == "submit" || type == "image"))) {
+                                submitter = c;
+                                break;
+                            }
+                        }
+                        if (submitter) {
+                            if (dispatchMouse(submitter, "click", 0, 0, 0, 0, 1, 0) && gen == generation_)
+                                activate(*submitter, 0);
+                        } else {
+                            Ref<Event> ev(new Event(names::submit, EventInterface::SubmitEvent));
+                            ev->bubbles = ev->cancelable = ev->isTrusted = true;
+                            if (bindings_->dispatch(*p, *ev) && gen == generation_)
+                                submitForm(*p, nullptr);
+                        }
+                        break;
+                    }
+                handled = true;
+            } else if (focused_ && (linkOf(focused_.get()) || focused_->hasTag(names::button) || focused_->hasTag(names::summary))) {
+                Ref<Element> f = focused_;
+                if (dispatchMouse(f.get(), "click", 0, 0, 0, 0, 1, key.modifiers) && gen == generation_)
+                    activate(*f, key.modifiers);
+                handled = true;
+            }
+        } else if (k == " " && focused_ && (focused_->hasTag(names::button) || focused_->hasTag(names::input))) {
+            Ref<Element> f = focused_;
+            if (dispatchMouse(f.get(), "click", 0, 0, 0, 0, 1, key.modifiers) && gen == generation_)
+                activate(*f, key.modifiers);
+            handled = true;
+        } else if (focused_ && focused_->hasTag(names::select) && (k == "ArrowUp" || k == "ArrowDown")) {
+            Element& select = *focused_;
+            const int count = int(selectOptions(select).size());
+            const int now = selectedIndexOf(select);
+            const int next = std::clamp(now + (k == "ArrowDown" ? 1 : -1), 0, std::max(0, count - 1));
+            if (count && next != now) {
+                ElementRare& r = select.rare();
+                r.selectedIndex = next;
+                r.valueDirty = true;
+                select.document().stateChanged(select);
+                fireInput(select, "", std::string());
+                if (gen == generation_)
+                    fireChange(select);
+            }
+            handled = true;
+        } else if (!field) {
+            // The page scrolls.
+            const float page = viewportHeight() * 0.875f;
+            float dx = 0, dy = 0;
+            if (k == "ArrowDown")
+                dy = command ? 1e9f : kLineScroll;
+            else if (k == "ArrowUp")
+                dy = command ? -1e9f : -kLineScroll;
+            else if (k == "ArrowRight")
+                dx = kLineScroll;
+            else if (k == "ArrowLeft")
+                dx = -kLineScroll;
+            else if (k == "PageDown" || (k == " " && !(key.modifiers & ModifierShift)))
+                dy = page;
+            else if (k == "PageUp" || k == " ")
+                dy = -page;
+            else if (k == "Home")
+                dy = -1e9f;
+            else if (k == "End")
+                dy = 1e9f;
+            if (dx || dy) {
+                scrollBy(focused_ ? focused_.get() : hover_.get(), dx, dy);
+                handled = true;
+            }
+        }
+    }
+    userGesture_ = false;
+    return handled;
+}
+
+void Page::keyUp(const KeyEventInfo& key)
+{
+    if (!doc_ || !bindings_)
+        return;
+    Element* target = focused_ ? focused_.get() : doc_->body() ? doc_->body() : doc_->documentElement();
+    if (!target)
+        return;
+    Ref<Event> ev(new Event(names::keyup, EventInterface::KeyboardEvent));
+    ev->bubbles = ev->cancelable = ev->composed = ev->isTrusted = true;
+    ev->key = DomString(key.key);
+    ev->code = DomString(key.code);
+    ev->keyCode = key.keyCode;
+    ev->shiftKey = key.modifiers & ModifierShift;
+    ev->ctrlKey = key.modifiers & ModifierControl;
+    ev->altKey = key.modifiers & ModifierAlt;
+    ev->metaKey = key.modifiers & ModifierMeta;
+    bindings_->dispatch(*target, *ev);
+    if (bindings_)
+        bindings_->runMicrotasks();
+}
+
+void Page::insertText(const std::string& text)
+{
+    if (Element* field = editableField())
+        insertIntoField(*field, text, "insertText");
+}
+
+void Page::setViewFocused(bool focusedNow)
+{
+    if (viewFocused_ == focusedNow)
+        return;
+    viewFocused_ = focusedNow;
+    caretOn_ = true;
+    if (bindings_)
+        fireSimpleEvent(bindings_->window(), focusedNow ? "focus" : "blur");
+    invalidate();
+}
+
+// ------------------------------------------------------------------------------------------ edit commands ---
+
+std::string Page::selectedText() const
+{
+    Element* field = editableField();
+    if (!field || !field->rareIfExists())
+        return std::string();
+    const ElementRare& r = *field->rareIfExists();
+    const std::string value = r.value.str();
+    const std::size_t from = std::min<std::size_t>(r.selectionStart, value.size());
+    const std::size_t to = std::min<std::size_t>(std::max(r.selectionEnd, r.selectionStart), value.size());
+    return value.substr(from, to - from);
+}
+
+void Page::copy()
+{
+    const std::string text = selectedText();
+    if (Element* field = editableField(); field && equalsIgnoringCase(field->attribute(names::type), "password"))
+        return;
+    if (!text.empty() && view_.host)
+        view_.host->writeClipboard(text);
+}
+
+void Page::cut()
+{
+    copy();
+    if (Element* field = editableField(); field && !selectedText().empty())
+        insertIntoField(*field, std::string(), "deleteByCut");
+}
+
+void Page::paste()
+{
+    if (Element* field = editableField(); field && view_.host) {
+        const std::string text = view_.host->readClipboard();
+        if (!text.empty())
+            insertIntoField(*field, text, "insertFromPaste");
+    }
+}
+
+void Page::selectAll()
+{
+    if (Element* field = editableField()) {
+        ElementRare& r = field->rare();
+        r.selectionStart = 0;
+        r.selectionEnd = r.caret = std::uint32_t(r.value.view().size());
+        invalidate();
+    }
+}
+
+bool Page::find(const std::string& text, bool backwards, bool caseSensitive)
+{
+    if (!doc_ || text.empty())
+        return false;
+    auto matches = [&](std::string_view hay, std::size_t from, std::size_t& at) {
+        if (caseSensitive) {
+            at = hay.find(text, from);
+            return at != std::string_view::npos;
+        }
+        const std::string lowerHay = asciiLower(hay), lowerText = asciiLower(text);
+        at = lowerHay.find(lowerText, from);
+        return at != std::string::npos;
+    };
+    // The text nodes in tree order, from after the last match (or before it), around once.
+    std::vector<Node*> texts;
+    for (Node* n = doc_->firstChild(); n; n = n->traverseNext())
+        if (n->isText())
+            if (const Element* parent = n->parentElement(); parent && parent->box)
+                texts.push_back(n);
+    if (texts.empty())
+        return false;
+    std::size_t start = 0;
+    if (findFrom_) {
+        auto it = std::find(texts.begin(), texts.end(), findFrom_.get());
+        if (it != texts.end())
+            start = std::size_t(it - texts.begin());
+    }
+    for (std::size_t k = 0; k <= texts.size(); ++k) {
+        const std::size_t i = backwards ? (start + texts.size() * 2 - k) % texts.size() : (start + k) % texts.size();
+        const std::string_view data = static_cast<CharacterData*>(texts[i])->data();
+        std::size_t at = 0;
+        const bool sameNode = findFrom_.get() == texts[i] && k == 0;
+        if (backwards) {
+            // The last match before the previous one in this node.
+            std::size_t last = std::string::npos, from = 0;
+            while (matches(data, from, at) && (!sameNode || at < findOffset_)) {
+                last = at;
+                from = at + 1;
+            }
+            if (last == std::string::npos)
+                continue;
+            at = last;
+        } else if (!matches(data, sameNode ? findOffset_ + 1 : 0, at)) {
+            continue;
+        }
+        findFrom_ = texts[i];
+        findOffset_ = at;
+        scrollIntoView(*texts[i]->parentElement(), true);
+        return true;
+    }
+    return false;
+}
+
+}  // namespace webkit

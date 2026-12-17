@@ -441,6 +441,14 @@ void Bindings::releaseListener(EventTarget& target, Listener& listener)
 
 bool Bindings::dispatch(EventTarget& target, Event& event) { return dispatchEvent(target, event, this); }
 
+void Bindings::setPayloadJson(Event& event, std::string_view json)
+{
+    Impl& d = *impl_;
+    Value v;
+    if (!json.empty() && d.guarded([&] { v = d.ctx.parseJson(json); }))
+        d.setPayload(event, v);
+}
+
 EventTarget& Bindings::window() { return *impl_->windowTarget; }
 
 Atom handlerEventType(Document& doc, std::string_view name)
@@ -724,7 +732,8 @@ void Bindings::runMicrotasks() { impl_->microtaskCheckpoint(); }
 
 Bindings::Impl::Module* Bindings::Impl::module(const Url& url)
 {
-    const std::string key = url.withoutFragment();
+    // The module map is keyed by the whole URL, the fragment included (an inline module of the page has one).
+    const std::string key = url.href();
     auto it = modules.find(key);
     if (it != modules.end())
         return it->second.get();

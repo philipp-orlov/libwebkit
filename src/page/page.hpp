@@ -1,0 +1,269 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The page of a web view: one document at a time, with its script bindings, its loads (the document, scripts,
+// style sheets, images, fonts), navigation and history, the frame loop (animation frames, style, layout, paint) and
+// the input (input.cpp).
+#pragma once
+
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "css/parser.hpp"
+#include "dom/document.hpp"
+#include "dom/rare.hpp"
+#include "html/parser.hpp"
+#include "js/bindings.hpp"
+#include "layout/layout.hpp"
+#include "mem/arena.hpp"
+#include "net/loader.hpp"
+#include "page/image_resource.hpp"
+#include "webkit/webkit.hpp"
+
+namespace webkit {
+
+/// The form-associated controls of a form, in tree order.
+std::vector<Element*> formControls(Element& form);
+std::vector<Element*> selectOptions(Element& select);
+/// The index of the selected option of a single select (-1: none).
+int selectedIndexOf(Element& select);
+
+class Page final : public ScriptHost, public DocumentClient
+{
+public:
+    Page(WebView& view, const WebViewConfiguration& configuration);
+    ~Page() override;
+    Page(const Page&) = delete;
+    Page& operator=(const Page&) = delete;
+
+    // Navigation (webview.cpp calls these).
+    Navigation load(const URLRequest& request, NavigationType type, int historyIndex = -1);
+    Navigation loadHtml(const std::string& html, const Url& baseUrl);
+    void stop();
+    Navigation goTo(int offset);
+    BackForwardList history;
+    Navigation navigation;  ///< the latest one
+    bool loading = false;
+    double progress = 0;
+    bool openedByScript = false;
+
+    // Script.
+    void evaluate(const std::string& source, std::function<void(const std::string&, const Error*)> completion);
+
+    // Size and drawing.
+    void setViewport(float width, float height);
+    void setZoom(float zoom);
+    void setDeviceScale(float scale);
+    float viewWidth = 800, viewHeight = 600;  ///< in view points
+    float zoom = 1, deviceScale = 1;
+    float pageScrollX = 0, pageScrollY = 0;
+    LayoutResult layoutResult;
+    const DisplayList& paint();
+    Document* currentDocument() { return doc_.get(); }
+
+    // Input (input.cpp).
+    void mouseMove(float x, float y, int modifiers);
+    void mouseDown(float x, float y, MouseButton button, int clickCount, int modifiers);
+    void mouseUp(float x, float y, MouseButton button, int clickCount, int modifiers);
+    void mouseExit();
+    void wheel(float x, float y, float dx, float dy, int modifiers);
+    bool keyDown(const KeyEventInfo& key);
+    void keyUp(const KeyEventInfo& key);
+    void insertText(const std::string& text);
+    void setViewFocused(bool focused);
+    bool editableFocus() const;
+    void copy();
+    void cut();
+    void paste();
+    void selectAll();
+    std::string selectedText() const;
+    bool find(const std::string& text, bool backwards, bool caseSensitive);
+
+    // ScriptHost
+    Document& document() override { return *doc_; }
+    platform::Platform& platform() override { return platform_; }
+    Loader& loader() override { return loader_; }
+    CookieJar& cookies() override;
+    LayoutBox* updateLayout() override;
+    void updateStyle() override { updateLayout(); }
+    const css::MediaEnvironment& media() override;
+    float viewportWidth() override { return viewWidth / zoom; }
+    float viewportHeight() override { return viewHeight / zoom; }
+    float scrollX() override { return pageScrollX; }
+    float scrollY() override { return pageScrollY; }
+    void scrollTo(float x, float y) override;
+    void elementScrolled(Element& element) override;
+    void focusElement(Element* element) override;
+    Element* focusedElement() override { return focused_.get(); }
+    void scheduleAnimationFrame() override { scheduleFrame(); }
+    void navigate(const Url& url, bool replace) override;
+    void reload() override;
+    void historyGo(int delta) override;
+    int historyLength() override { return int(history.entries_.size()); }
+    void historyPush(const Url& url, const std::string& state, bool replace) override;
+    std::string historyState() override;
+    std::vector<std::pair<std::string, std::string>>& storage(const std::string& origin, bool session) override;
+    void consoleMessage(ConsoleLevel level, std::string_view text) override;
+    void alert(const std::string& message) override;
+    bool confirm(const std::string& message) override;
+    bool prompt(const std::string& message, const std::string& defaultText, std::string& result) override;
+    void scriptMessage(const std::string& name, const std::string& body) override;
+    bool openWindow(const Url& url, const std::string& target) override;
+    void closeWindow() override;
+    std::string userAgent() override;
+    void titleChanged() override;
+    void submitForm(Element& form, Element* submitter) override;
+
+    // DocumentClient
+    void nodeInserted(Node& node) override;
+    void nodeRemoved(Node& node, Node& oldParent) override;
+    void attributeChanged(Element& element, Atom name, const std::string* oldValue) override;
+    void characterDataChanged(CharacterData& node, const std::string& oldValue) override;
+    void stateChanged(Element& element) override;
+
+    /// A change that needs a new frame (style, layout and paint).
+    void invalidate();
+    void scheduleFrame();
+
+private:
+    struct PendingScript
+    {
+        Ref<Element> element;
+        Url url;
+        std::string source;
+        bool module = false;
+        bool ready = false;
+        bool failed = false;
+    };
+    struct ImageWaiter
+    {
+        Ref<Element> element;
+        std::shared_ptr<ImageResource> resource;
+    };
+
+    // Navigation and the document.
+    void startNavigation(URLRequest request, NavigationType type, bool replace, int historyIndex, bool fromScript);
+    void beginLoad(const Url& url, const URLRequest& request, NavigationType type, bool replace, int historyIndex);
+    void receive(ResourceResponse&& response, NavigationType type, bool replace, int historyIndex);
+    void commit(const Url& url, const std::string& html, const std::string& mimeType, bool replace, int historyIndex,
+                NavigationType type, const URLRequest& request);
+    void tearDown();
+    void fail(const Error& error, bool provisional);
+    void changed();
+    bool sameDocumentNavigation(const Url& url, NavigationType type, bool replace, int historyIndex);
+    void scrollToFragment(const std::string& fragment);
+
+    // Parsing and scripts.
+    void continueParsing();
+    void finishParsing();
+    void runDeferred();
+    void prepareScript(Element& script, bool parserInserted);
+    void runScript(PendingScript& script);
+    void fireSimpleEvent(EventTarget& target, const char* type, bool bubbles = false, bool cancelable = false);
+    void checkLoadComplete();
+    void elementClosed(Element& element);
+    void runUserScripts(UserScriptInjectionTime time);
+
+    // Subresources.
+    std::uint64_t loadResource(const Url& url, std::function<void(ResourceResponse&&)> done, bool counts = true);
+    void loadStyleSheet(Element& link);
+    void loadImports(const std::shared_ptr<css::StyleSheet>& sheet, std::function<void()> done);
+    void loadFonts(const std::shared_ptr<css::StyleSheet>& sheet);
+    void loadImage(Element& img);
+    std::shared_ptr<ImageResource> image(const std::string& url, bool counts);
+    void imageArrived(const std::shared_ptr<ImageResource>& resource);
+    void collectSheets(std::vector<std::shared_ptr<css::StyleSheet>>& out);
+    void watchSubtree(Node& node);
+
+    // Frames.
+    void frame();
+    void clampScroll();
+
+    // Input helpers (input.cpp).
+    friend struct InputHandler;
+    Element* elementAt(float x, float y, HitResult* hit = nullptr);
+    void setHover(Element* element);
+    void setFocus(Element* element, bool fromUser);
+    bool dispatchMouse(Element* target, const char* type, float x, float y, int button, int buttons, int detail,
+                       int modifiers, Element* related = nullptr);
+    void activate(Element& element, int modifiers);
+    bool editKey(Element& field, const KeyEventInfo& key);
+    void insertIntoField(Element& field, const std::string& text, const char* inputType);
+    void fireInput(Element& field, const char* inputType, const std::string& data);
+    void fireChange(Element& field);
+    void caretTick();
+    /// Scroll the page so that the element shows: at the top, or (ifNeeded) only as far as it must.
+    void scrollIntoView(Element& element, bool ifNeeded = false);
+    bool scrollBy(Element* from, float dx, float dy);
+    void focusNext(bool backwards);
+    void chooseOption(Element& select);
+    void resetForm(Element& form);
+    void setActive(Element* element, bool on);
+    Element* editableField() const;
+    Ref<Node> findFrom_;
+    std::size_t findOffset_ = 0;
+
+    WebView& view_;
+    WebViewConfiguration config_;
+    platform::Platform& platform_;
+    std::shared_ptr<WebsiteDataStore> store_;
+    Loader loader_;
+    std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> sessionStorage_;
+
+    Ref<Document> doc_;
+    std::unique_ptr<Bindings> bindings_;
+    std::unique_ptr<HtmlParser> parser_;
+    std::uint64_t generation_ = 0;  ///< changes with each document: late callbacks of an older one do nothing
+    std::uint64_t provisional_ = 0;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+
+    // The document's loads.
+    std::vector<std::uint64_t> loads_;
+    int pending_ = 0;
+    bool parsing_ = false;
+    bool parserBlocked_ = false;
+    bool finishedParsing_ = false;
+    bool deferredDone_ = false;
+    bool loadFired_ = false;
+    std::vector<std::unique_ptr<PendingScript>> deferred_;
+    std::size_t deferredIndex_ = 0;
+    bool deferredWaiting_ = false;  ///< a deferred module runs
+    int inlineModules_ = 0;
+    bool restoreScroll_ = false;    ///< back or forward: the scroll position of the entry after the load
+    float restoreX_ = 0, restoreY_ = 0;
+    int loadsStarted_ = 0, loadsDone_ = 0;
+    std::unordered_set<std::string> fontsRequested_;
+    std::unordered_map<std::string, std::shared_ptr<ImageResource>> images_;
+    std::vector<ImageWaiter> imageWaiters_;
+
+    // Style, layout, paint.
+    mem::Arena styleArena_, layoutArena_;
+    std::uint64_t laidOutVersion_ = ~std::uint64_t(0);
+    std::uint64_t epoch_ = 1, laidOutEpoch_ = 0;
+    css::MediaEnvironment media_;
+    DisplayList displayList_;
+    bool frameScheduled_ = false;
+    bool needsPaint_ = true;
+    bool laidOut_ = false;  ///< a layout ran since the observers last heard of one
+    bool scrollEventPending_ = false;
+    bool resizeEventPending_ = false;
+    double lastFrame_ = 0;
+
+    // Input state.
+    Ref<Element> focused_;
+    Ref<Element> hover_;
+    Ref<Element> pressed_;
+    bool viewFocused_ = true;
+    bool caretOn_ = true;
+    std::uint64_t caretTimer_ = 0;
+    bool userGesture_ = false;
+    float lastX_ = -1, lastY_ = -1;
+    std::string hoverLink_;
+    int cursor_ = -1;
+    std::string focusedValueAtFocus_;
+};
+
+}  // namespace webkit

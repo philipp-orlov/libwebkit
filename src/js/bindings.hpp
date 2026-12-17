@@ -116,6 +116,8 @@ public:
     /// For WebView::evaluateJavaScript: the result as JSON, or an error message.
     bool evaluate(std::string_view source, std::string& json, std::string& error);
 
+    /// The script value of an event (PopStateEvent.state) from JSON.
+    void setPayloadJson(Event& event, std::string_view json);
     /// Dispatch an event through the listeners. False when a listener canceled it.
     bool dispatch(EventTarget& target, Event& event);
     /// The window as an event target (load, resize, popstate, ...).

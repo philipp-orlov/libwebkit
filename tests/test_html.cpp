@@ -37,6 +37,7 @@ int main()
     CHECK_EQ(parse("<ul><li>a<li>b</ul>"), "<html><head></head><body><ul><li>a</li><li>b</li></ul></body></html>");
     CHECK_EQ(parse("<p>&lt;&copy;&#x41;&#65;&notin;&notit;"),
              "<html><head></head><body><p>&lt;\xC2\xA9" "AA\xE2\x88\x89\xC2\xACit;</p></body></html>");
+    CHECK_EQ(parse("<p>q=1&c=on & &zz;"), "<html><head></head><body><p>q=1&amp;c=on &amp; &amp;zz;</p></body></html>");
     CHECK_EQ(parse("<script>if (a < b) document.write('</p>')</script>"),
              "<html><head><script>if (a < b) document.write('</p>')</script></head><body></body></html>");
     CHECK_EQ(parse("<svg viewbox='0 0 1 1'><foreignObject><p>x</p></foreignObject></svg>"),

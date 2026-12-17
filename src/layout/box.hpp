@@ -134,8 +134,9 @@ struct LayoutBox
     // Helpers.
     bool isBlockContainer() const { return kind == BoxKind::Block || kind == BoxKind::TableCell; }
     bool isInlineLevel() const { return kind == BoxKind::Inline || kind == BoxKind::Text || kind == BoxKind::LineBreak || atomicInline; }
-    bool isOutOfFlow() const { return style && style->isOutOfFlow() && !anonymous; }
-    bool isFloating() const { return style && style->isFloating() && !isOutOfFlow() && !anonymous; }
+    // Text has the style of its element, but it is never out of flow or floating itself.
+    bool isOutOfFlow() const { return style && style->isOutOfFlow() && !anonymous && kind != BoxKind::Text; }
+    bool isFloating() const { return style && style->isFloating() && !isOutOfFlow() && !anonymous && kind != BoxKind::Text; }
     bool inFlow() const { return !isOutOfFlow() && !isFloating(); }
     float contentX() const { return border[3] + padding[3]; }
     float contentY() const { return border[0] + padding[0]; }

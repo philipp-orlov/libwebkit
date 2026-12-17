@@ -143,6 +143,13 @@ int main()
         CHECK_EQ(p.rect("#x"), "0,0 10x10");
     }
     {
+        // An absolute or floating box with no width shrinks to its text.
+        Page p("<style>body{margin:0} p{position:absolute;left:0;top:60px;margin:0;font:20px serif}</style><p>Text</p>");
+        CHECK_EQ(p.rect("p"), "0,60 40x20");
+        Page f("<style>body{margin:0} p{float:left;margin:0}</style><p>Text</p>");
+        CHECK_EQ(f.rect("p"), "0,0 32x16");
+    }
+    {
         // Inline-block and images without data.
         Page p("<style>body{margin:0} span{display:inline-block;width:20px;height:30px}</style><div>ab<span id=s></span></div>");
         CHECK_EQ(p.rect("#s"), "16,0 20x30");

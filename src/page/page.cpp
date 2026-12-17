@@ -1,0 +1,1676 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The page: navigation, the document's loads and scripts, history, the frame loop. Input is in input.cpp.
+
+#include "page/page.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cmath>
+#include <cstdlib>
+
+#include "base/string.hpp"
+#include "dom/selector_query.hpp"
+#include "net/cookies.hpp"
+#include "paint/painter.hpp"
+#include "style/resolver.hpp"
+
+namespace webkit {
+
+namespace {
+
+std::string escapeHtml(std::string_view s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        default: out += c;
+        }
+    }
+    return out;
+}
+
+bool hasToken(std::string_view list, std::string_view token)
+{
+    while (!list.empty()) {
+        while (!list.empty() && isAsciiSpace(list[0]))
+            list.remove_prefix(1);
+        std::size_t end = 0;
+        while (end < list.size() && !isAsciiSpace(list[end]))
+            ++end;
+        if (end && equalsIgnoringCase(list.substr(0, end), token))
+            return true;
+        list.remove_prefix(end);
+    }
+    return false;
+}
+
+bool isJavaScriptType(std::string_view type)
+{
+    static const char* const kTypes[] = {"", "text/javascript", "application/javascript", "text/ecmascript",
+                                         "application/ecmascript", "application/x-javascript", "text/x-javascript",
+                                         "text/jscript", "text/livescript", "text/x-ecmascript"};
+    for (const char* t : kTypes)
+        if (equalsIgnoringCase(type, t))
+            return true;
+    return false;
+}
+
+/// The source to load from a srcset: the candidate nearest to the screen's density (x), or the narrowest that
+/// covers the viewport (w).
+std::string pickSrcset(std::string_view srcset, float density, float viewportWidth)
+{
+    std::string best;
+    float bestScore = 1e9f;
+    while (!srcset.empty()) {
+        while (!srcset.empty() && (isAsciiSpace(srcset[0]) || srcset[0] == ','))
+            srcset.remove_prefix(1);
+        std::size_t end = 0;
+        while (end < srcset.size() && !isAsciiSpace(srcset[end]))
+            ++end;
+        std::string url(srcset.substr(0, end));
+        srcset.remove_prefix(end);
+        if (!url.empty() && url.back() == ',') {
+            url.pop_back();
+        } else {
+            const std::size_t comma = srcset.find(',');
+            std::string_view descriptor = trimSpace(srcset.substr(0, comma));
+            srcset.remove_prefix(comma == std::string_view::npos ? srcset.size() : comma);
+            float value = 1;
+            char kind = 'x';
+            if (!descriptor.empty()) {
+                kind = descriptor.back();
+                value = std::strtof(std::string(descriptor.substr(0, descriptor.size() - 1)).c_str(), nullptr);
+            }
+            const float want = kind == 'w' ? viewportWidth * density : density;
+            const float score = value >= want ? value - want : (want - value) * 4;
+            if (url.empty() || score >= bestScore)
+                continue;
+            bestScore = score;
+            best = url;
+            continue;
+        }
+        if (url.empty())
+            continue;
+        const float score = std::abs(1 - density);
+        if (score < bestScore) {
+            bestScore = score;
+            best = url;
+        }
+    }
+    return best;
+}
+
+}  // namespace
+
+// --------------------------------------------------------------------------------------------------- page ---
+
+Page::Page(WebView& view, const WebViewConfiguration& configuration)
+    : view_(view),
+      config_(configuration),
+      platform_(configuration.platform ? *configuration.platform : platform::defaultPlatform()),
+      store_(configuration.websiteDataStore ? configuration.websiteDataStore : WebsiteDataStore::nonPersistentDataStore()),
+      loader_(platform_.runLoop(), store_->cookieJar())
+{
+    if (!config_.userContentController)
+        config_.userContentController = std::make_shared<UserContentController>();
+    // A view starts with an empty document, so that scripts can run before the first load.
+    commit(Url::parse("about:blank"), std::string(), "text/html", true, -1, NavigationType::Other, URLRequest("about:blank"));
+    history.entries_.clear();
+    history.current_ = -1;
+    loading = false;
+    progress = 0;
+}
+
+Page::~Page()
+{
+    *alive_ = false;
+    if (provisional_)
+        loader_.cancel(provisional_);
+    tearDown();
+}
+
+std::string Page::userAgent()
+{
+    if (!view_.customUserAgent.empty())
+        return view_.customUserAgent;
+#if defined(__APPLE__)
+    const char* system = "Macintosh; Intel Mac OS X 10_15_7";
+#elif defined(_WIN32)
+    const char* system = "Windows NT 10.0; Win64; x64";
+#else
+    const char* system = "X11; Linux x86_64";
+#endif
+    std::string ua = std::string("Mozilla/5.0 (") + system + ") AppleWebKit/605.1.15 (KHTML, like Gecko)";
+    if (!config_.applicationNameForUserAgent.empty())
+        ua += " " + config_.applicationNameForUserAgent;
+    return ua;
+}
+
+CookieJar& Page::cookies() { return store_->cookieJar(); }
+
+void Page::changed()
+{
+    if (view_.onChange)
+        view_.onChange(view_);
+}
+
+// --------------------------------------------------------------------------------------------- navigation ---
+
+Navigation Page::load(const URLRequest& request, NavigationType type, int historyIndex)
+{
+    startNavigation(request, type, type == NavigationType::Reload, historyIndex, false);
+    return navigation;
+}
+
+Navigation Page::loadHtml(const std::string& html, const Url& baseUrl)
+{
+    if (provisional_) {
+        loader_.cancel(provisional_);
+        provisional_ = 0;
+    }
+    static std::uint64_t ids = 1u << 30;
+    navigation = Navigation{++ids, baseUrl.href()};
+    loading = true;
+    progress = 0.1;
+    if (view_.navigationDelegate)
+        view_.navigationDelegate->didStartProvisionalNavigation(view_, navigation);
+    commit(baseUrl, html, "text/html", false, -1, NavigationType::Other, URLRequest(baseUrl.href()));
+    return navigation;
+}
+
+Navigation Page::goTo(int offset)
+{
+    const int index = history.current_ + offset;
+    if (offset == 0 || index < 0 || index >= int(history.entries_.size()))
+        return navigation;
+    if (history.current_ >= 0) {
+        history.entries_[std::size_t(history.current_)].scrollX = pageScrollX;
+        history.entries_[std::size_t(history.current_)].scrollY = pageScrollY;
+    }
+    const BackForwardList::Entry& e = history.entries_[std::size_t(index)];
+    URLRequest request(e.item.url);
+    request.httpMethod = e.method;
+    request.httpBody = e.body;
+    startNavigation(request, NavigationType::BackForward, false, index, false);
+    return navigation;
+}
+
+void Page::stop()
+{
+    if (provisional_) {
+        loader_.cancel(provisional_);
+        provisional_ = 0;
+        fail(Error{ErrorCanceled, "NSURLErrorDomain", "cancelled", navigation.url}, true);
+    }
+    for (std::uint64_t id : loads_)
+        loader_.cancel(id);
+    loads_.clear();
+    if (loading) {
+        loading = false;
+        changed();
+    }
+}
+
+void Page::startNavigation(URLRequest request, NavigationType type, bool replace, int historyIndex, bool fromScript)
+{
+    if (fromScript) {
+        // A script's navigation starts after the script: it must not tear down the document it runs in.
+        auto alive = alive_;
+        const std::uint64_t gen = generation_;
+        platform_.runLoop().post([this, alive, gen, request = std::move(request), type, replace, historyIndex]() mutable {
+            if (*alive && gen == generation_)
+                startNavigation(std::move(request), type, replace, historyIndex, false);
+        });
+        return;
+    }
+    Url url = doc_ ? Url::parse(request.url, &doc_->url) : Url::parse(request.url);
+    static std::uint64_t ids = 0;
+    if (!url.valid) {
+        navigation = Navigation{++ids, request.url};
+        fail(Error{ErrorBadURL, "NSURLErrorDomain", "The URL is not valid.", request.url}, true);
+        return;
+    }
+    if (url.scheme == "javascript") {
+        if (bindings_ && config_.javaScriptEnabled) {
+            bindings_->runScript(percentDecode(request.url.substr(request.url.find(':') + 1)), "javascript:");
+            invalidate();
+        }
+        return;
+    }
+    request.url = url.href();
+    navigation = Navigation{++ids, request.url};
+    NavigationAction action;
+    action.request = request;
+    action.navigationType = type;
+    auto alive = alive_;
+    const std::uint64_t id = navigation.id;
+    auto proceed = [this, alive, id, url, request, type, replace, historyIndex](NavigationActionPolicy policy) {
+        if (!*alive || id != navigation.id || policy == NavigationActionPolicy::Cancel)
+            return;
+        if (sameDocumentNavigation(url, type, replace, historyIndex))
+            return;
+        beginLoad(url, request, type, replace, historyIndex);
+    };
+    if (view_.navigationDelegate)
+        view_.navigationDelegate->decidePolicyForNavigationAction(view_, action, proceed);
+    else
+        proceed(NavigationActionPolicy::Allow);
+}
+
+bool Page::sameDocumentNavigation(const Url& url, NavigationType type, bool replace, int historyIndex)
+{
+    if (!doc_ || type == NavigationType::Reload || type == NavigationType::FormSubmitted)
+        return false;
+    const Url old = doc_->url;
+    if (historyIndex >= 0) {
+        BackForwardList::Entry& e = history.entries_[std::size_t(historyIndex)];
+        if (e.document != generation_)
+            return false;
+        history.current_ = historyIndex;
+        doc_->url = url;
+        Ref<Event> ev(new Event(doc_->atoms().intern("popstate"), EventInterface::PopStateEvent));
+        ev->isTrusted = true;
+        bindings_->setPayloadJson(*ev, e.state);
+        bindings_->dispatch(bindings_->window(), *ev);
+        bindings_->runMicrotasks();
+        if (old.fragment != url.fragment) {
+            Ref<Event> hc(new Event(doc_->atoms().intern("hashchange"), EventInterface::HashChangeEvent));
+            hc->isTrusted = true;
+            hc->oldURL = DomString(old.href());
+            hc->newURL = DomString(url.href());
+            bindings_->dispatch(bindings_->window(), *hc);
+            bindings_->runMicrotasks();
+        }
+        scrollTo(e.scrollX, e.scrollY);
+        changed();
+        return true;
+    }
+    if (!url.hasFragment || !url.sameDocument(old))
+        return false;
+    doc_->url = url;
+    BackForwardList::Entry e;
+    e.item = BackForwardListItem{url.href(), doc_->title(), url.href()};
+    e.document = generation_;
+    if (replace && history.current_ >= 0) {
+        history.entries_[std::size_t(history.current_)] = e;
+    } else {
+        history.entries_.resize(std::size_t(history.current_ + 1));
+        history.entries_.push_back(e);
+        history.current_ = int(history.entries_.size()) - 1;
+    }
+    scrollToFragment(url.fragment);
+    if (old.fragment != url.fragment || old.hasFragment != url.hasFragment) {
+        Ref<Event> hc(new Event(doc_->atoms().intern("hashchange"), EventInterface::HashChangeEvent));
+        hc->isTrusted = true;
+        hc->oldURL = DomString(old.href());
+        hc->newURL = DomString(url.href());
+        bindings_->dispatch(bindings_->window(), *hc);
+        bindings_->runMicrotasks();
+    }
+    if (view_.navigationDelegate)
+        view_.navigationDelegate->didFinishNavigation(view_, navigation);
+    changed();
+    return true;
+}
+
+void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType type, bool replace, int historyIndex)
+{
+    if (provisional_) {
+        loader_.cancel(provisional_);
+        provisional_ = 0;
+    }
+    loading = true;
+    progress = 0.1;
+    if (view_.navigationDelegate)
+        view_.navigationDelegate->didStartProvisionalNavigation(view_, navigation);
+    changed();
+    if (url.scheme == "about") {
+        commit(url, std::string(), "text/html", replace, historyIndex, type, request);
+        return;
+    }
+    loader_.setUserAgent(userAgent());
+    ResourceRequest rq;
+    rq.url = url;
+    rq.method = asciiUpper(request.httpMethod.empty() ? std::string("GET") : request.httpMethod);
+    for (const auto& h : request.headers)
+        rq.headers.emplace_back(h.first, h.second);
+    rq.body = request.httpBody;
+    if (doc_ && doc_->url.isHttp())
+        rq.referrer = doc_->url.withoutFragment();
+    rq.credentials = true;
+    rq.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+    auto alive = alive_;
+    const std::uint64_t id = navigation.id;
+    provisional_ = loader_.load(std::move(rq), [this, alive, id, type, replace, historyIndex, request](ResourceResponse&& r) {
+        if (!*alive || id != navigation.id)
+            return;
+        provisional_ = 0;
+        auto response = std::make_shared<ResourceResponse>(std::move(r));
+        if (response->status == 0) {
+            const std::string& m = response->error;
+            const int code = m.find("resolve") != std::string::npos || m.find("host") != std::string::npos ? ErrorCannotFindHost
+                             : m.find("timed out") != std::string::npos || m.find("timeout") != std::string::npos ? ErrorTimedOut
+                                                                                                                   : ErrorNetwork;
+            fail(Error{code, "NSURLErrorDomain", m.empty() ? std::string("The network connection was lost.") : m, navigation.url}, true);
+            return;
+        }
+        if (response->redirected && view_.navigationDelegate)
+            view_.navigationDelegate->didReceiveServerRedirectForProvisionalNavigation(view_, navigation);
+        URLResponse resp;
+        resp.url = response->url.href();
+        resp.statusCode = response->status;
+        resp.mimeType = response->mimeType;
+        for (const auto& h : response->headers)
+            resp.headers.emplace_back(h.first, h.second);
+        const std::string mime = asciiLower(response->mimeType);
+        const std::string disposition = asciiLower(response->header("content-disposition"));
+        const bool canShow = disposition.rfind("attachment", 0) != 0 &&
+                             (mime.empty() || mime == "text/html" || mime == "application/xhtml+xml" ||
+                              mime.rfind("text/", 0) == 0 || mime.rfind("image/", 0) == 0 || mime == "application/json" ||
+                              mime == "application/javascript" || mime == "application/xml" || mime.find("+json") != std::string::npos ||
+                              mime.find("+xml") != std::string::npos);
+        auto decide = [this, alive, id, response, resp, canShow, mime, type, replace, historyIndex, request](NavigationResponsePolicy policy) {
+            if (!*alive || id != navigation.id)
+                return;
+            if (policy == NavigationResponsePolicy::Cancel || !canShow) {
+                if (view_.navigationDelegate)
+                    view_.navigationDelegate->didReceiveDownload(view_, resp, response->body);
+                fail(Error{ErrorFrameLoadInterrupted, "WebKitErrorDomain", "Frame load interrupted", navigation.url}, true);
+                return;
+            }
+            std::string html;
+            std::string shownMime = mime.empty() ? std::string("text/html") : mime;
+            if (shownMime == "text/html" || shownMime == "application/xhtml+xml") {
+                html = decodeText(response->body, response->charset, true);
+            } else if (shownMime.rfind("image/", 0) == 0) {
+                html = "<!DOCTYPE html><html><body style=\"margin:0;background:#0e0e0e;display:flex;align-items:center;"
+                       "justify-content:center;min-height:100vh\"><img src=\"" +
+                       escapeHtml(response->url.href()) + "\" style=\"max-width:100%\"></body></html>";
+                shownMime = "text/html";
+            } else {
+                html = "<!DOCTYPE html><html><head><meta name=\"color-scheme\" content=\"light dark\"></head><body><pre "
+                       "style=\"word-wrap:break-word;white-space:pre-wrap\">" +
+                       escapeHtml(decodeText(response->body, response->charset, false)) + "</pre></body></html>";
+                shownMime = "text/html";
+            }
+            commit(response->url, html, shownMime, replace, historyIndex, type, request);
+        };
+        if (view_.navigationDelegate)
+            view_.navigationDelegate->decidePolicyForNavigationResponse(view_, resp, canShow, decide);
+        else
+            decide(canShow ? NavigationResponsePolicy::Allow : NavigationResponsePolicy::Cancel);
+    });
+}
+
+void Page::fail(const Error& error, bool provisional)
+{
+    loading = false;
+    progress = 0;
+    if (view_.navigationDelegate) {
+        if (provisional)
+            view_.navigationDelegate->didFailProvisionalNavigation(view_, navigation, error);
+        else
+            view_.navigationDelegate->didFailNavigation(view_, navigation, error);
+    }
+    changed();
+}
+
+void Page::tearDown()
+{
+    for (std::uint64_t id : loads_)
+        loader_.cancel(id);
+    loads_.clear();
+    if (caretTimer_) {
+        platform_.runLoop().cancelTimer(caretTimer_);
+        caretTimer_ = 0;
+    }
+    if (doc_ && bindings_ && loadFired_) {
+        fireSimpleEvent(bindings_->window(), "pagehide");
+        fireSimpleEvent(bindings_->window(), "unload");
+    }
+    parser_.reset();
+    deferred_.clear();
+    imageWaiters_.clear();
+    focused_.reset();
+    hover_.reset();
+    pressed_.reset();
+    // The bindings go before the document: their wrappers hold its nodes.
+    bindings_.reset();
+    if (doc_) {
+        doc_->client = nullptr;
+        doc_->window = nullptr;
+        doc_->page = nullptr;
+    }
+    doc_.reset();
+    layoutResult = LayoutResult();
+    layoutArena_.reset();
+    styleArena_.reset();
+    displayList_.clear();
+    images_.clear();
+    ++generation_;
+}
+
+void Page::commit(const Url& url, const std::string& html, const std::string& mimeType, bool replace, int historyIndex,
+                  NavigationType type, const URLRequest& request)
+{
+    tearDown();
+    doc_ = Ref<Document>(new Document());
+    doc_->url = url;
+    doc_->contentType = mimeType;
+    doc_->page = this;
+    pageScrollX = pageScrollY = 0;
+    pending_ = 0;
+    parsing_ = parserBlocked_ = finishedParsing_ = deferredDone_ = loadFired_ = false;
+    deferredIndex_ = 0;
+    loadsStarted_ = loadsDone_ = 0;
+    fontsRequested_.clear();
+    deferredWaiting_ = false;
+    inlineModules_ = 0;
+    ++epoch_;
+    bindings_ = std::make_unique<Bindings>(*this, config_.userContentController->handlerNames());
+    doc_->window = &bindings_->window();
+    doc_->client = this;
+
+    // History.
+    BackForwardList::Entry e;
+    e.item = BackForwardListItem{url.href(), std::string(), request.url.empty() ? url.href() : request.url};
+    e.document = generation_;
+    e.method = request.httpMethod;
+    e.body = request.httpBody;
+    if (historyIndex >= 0 && historyIndex < int(history.entries_.size())) {
+        history.current_ = historyIndex;
+        BackForwardList::Entry& old = history.entries_[std::size_t(historyIndex)];
+        restoreScroll_ = true;
+        restoreX_ = old.scrollX;
+        restoreY_ = old.scrollY;
+        old.document = generation_;
+        old.item.url = url.href();
+    } else if ((replace || type == NavigationType::Reload) && history.current_ >= 0) {
+        e.state = type == NavigationType::Reload ? history.entries_[std::size_t(history.current_)].state : std::string();
+        history.entries_[std::size_t(history.current_)] = e;
+    } else {
+        history.entries_.resize(std::size_t(history.current_ + 1));
+        history.entries_.push_back(e);
+        if (history.entries_.size() > 100)
+            history.entries_.erase(history.entries_.begin());
+        history.current_ = int(history.entries_.size()) - 1;
+    }
+
+    navigation.url = url.href();
+    progress = 0.5;
+    if (view_.navigationDelegate)
+        view_.navigationDelegate->didCommitNavigation(view_, navigation);
+    changed();
+
+    const std::uint64_t gen = generation_;
+    runUserScripts(UserScriptInjectionTime::AtDocumentStart);
+    if (gen != generation_)
+        return;
+    parser_ = std::make_unique<HtmlParser>(*doc_, config_.javaScriptEnabled);
+    parser_->onElementClosed = [this](Element& element) { elementClosed(element); };
+    parser_->append(html);
+    parser_->finish();
+    parsing_ = true;
+    continueParsing();
+}
+
+void Page::navigate(const Url& url, bool replace)
+{
+    startNavigation(URLRequest(url.href()), NavigationType::Other, replace, -1, true);
+}
+
+void Page::reload()
+{
+    URLRequest request(doc_ ? doc_->url.href() : std::string("about:blank"));
+    if (history.current_ >= 0) {
+        const BackForwardList::Entry& e = history.entries_[std::size_t(history.current_)];
+        request.httpMethod = e.method;
+        request.httpBody = e.body;
+    }
+    startNavigation(request, NavigationType::Reload, true, -1, true);
+}
+
+void Page::historyGo(int delta)
+{
+    auto alive = alive_;
+    platform_.runLoop().post([this, alive, delta] {
+        if (*alive)
+            goTo(delta);
+    });
+}
+
+void Page::historyPush(const Url& url, const std::string& state, bool replace)
+{
+    doc_->url = url;
+    BackForwardList::Entry e;
+    e.item = BackForwardListItem{url.href(), doc_->title(), url.href()};
+    e.state = state;
+    e.document = generation_;
+    if (replace && history.current_ >= 0) {
+        e.item.initialUrl = history.entries_[std::size_t(history.current_)].item.initialUrl;
+        history.entries_[std::size_t(history.current_)] = e;
+    } else {
+        if (history.current_ >= 0) {
+            history.entries_[std::size_t(history.current_)].scrollX = pageScrollX;
+            history.entries_[std::size_t(history.current_)].scrollY = pageScrollY;
+        }
+        history.entries_.resize(std::size_t(history.current_ + 1));
+        history.entries_.push_back(e);
+        history.current_ = int(history.entries_.size()) - 1;
+    }
+    navigation.url = url.href();
+    changed();
+}
+
+std::string Page::historyState()
+{
+    if (history.current_ < 0)
+        return std::string();
+    return history.entries_[std::size_t(history.current_)].state;
+}
+
+void Page::scrollToFragment(const std::string& fragment)
+{
+    if (!doc_)
+        return;
+    const std::string id = percentDecode(fragment);
+    if (id.empty() || equalsIgnoringCase(id, "top")) {
+        scrollTo(0, 0);
+        return;
+    }
+    Element* target = doc_->getElementById(id);
+    if (!target) {
+        for (Node* n = doc_->firstChild(); n && !target; n = n->traverseNext())
+            if (Element* e = toElement(n); e && e->hasTag(names::a) && e->attribute(names::name) == id)
+                target = e;
+    }
+    if (target)
+        scrollIntoView(*target);
+}
+
+// ------------------------------------------------------------------------------------ parsing and scripts ---
+
+void Page::continueParsing()
+{
+    if (!parser_ || parserBlocked_)
+        return;
+    const std::uint64_t gen = generation_;
+    while (parser_ && !parserBlocked_ && !parser_->done()) {
+        Element* script = parser_->run();
+        if (gen != generation_)
+            return;
+        if (!script)
+            break;
+        Ref<Element> keep(script);
+        prepareScript(*script, true);
+        if (gen != generation_)
+            return;
+    }
+    if (parser_ && !parserBlocked_ && !finishedParsing_)
+        finishParsing();
+}
+
+void Page::finishParsing()
+{
+    finishedParsing_ = true;
+    parsing_ = false;
+    const std::uint64_t gen = generation_;
+    doc_->readyState = ReadyState::Interactive;
+    fireSimpleEvent(*doc_, "readystatechange");
+    if (gen != generation_)
+        return;
+    runUserScripts(UserScriptInjectionTime::AtDocumentEnd);
+    if (gen != generation_)
+        return;
+    invalidate();
+    runDeferred();
+}
+
+void Page::runDeferred()
+{
+    if (!finishedParsing_ || deferredWaiting_ || deferredDone_)
+        return;
+    const std::uint64_t gen = generation_;
+    while (deferredIndex_ < deferred_.size()) {
+        PendingScript& p = *deferred_[deferredIndex_];
+        if (!p.ready && !p.failed)
+            return;  // (it runs when its load ends)
+        ++deferredIndex_;
+        if (p.module && !p.failed) {
+            deferredWaiting_ = true;
+            auto alive = alive_;
+            Ref<Element> element = p.element;
+            const bool external = element->hasAttribute(names::src);
+            bindings_->runModule(p.source, p.url, [this, alive, gen, element, external] {
+                if (!*alive || gen != generation_)
+                    return;
+                if (external)
+                    fireSimpleEvent(*element, "load");
+                deferredWaiting_ = false;
+                runDeferred();
+            });
+            return;
+        }
+        runScript(p);
+        if (gen != generation_)
+            return;
+    }
+    deferredDone_ = true;
+    fireSimpleEvent(*doc_, "DOMContentLoaded", true);
+    if (gen != generation_)
+        return;
+    checkLoadComplete();
+}
+
+void Page::prepareScript(Element& script, bool parserInserted)
+{
+    if (!config_.javaScriptEnabled || !script.isConnected())
+        return;
+    ElementRare& rare = script.rare();
+    if (rare.scriptStarted)
+        return;
+    const std::string_view type = trimSpace(script.attribute(names::type));
+    const bool module = equalsIgnoringCase(type, "module");
+    if (!module && !isJavaScriptType(type))
+        return;
+    if (!module && script.hasAttribute(names::nomodule))
+        return;
+    const bool external = script.hasAttribute(names::src);
+    if (!external && !parserInserted && script.textContent().empty())
+        return;  // (it starts when it gets text)
+    rare.scriptStarted = true;
+
+    auto p = std::make_unique<PendingScript>();
+    p->element = &script;
+    p->module = module;
+    if (external) {
+        const std::string_view src = trimSpace(script.attribute(names::src));
+        p->url = doc_->completeUrl(src);
+        if (src.empty() || !p->url.valid) {
+            Ref<Element> keep(&script);
+            auto alive = alive_;
+            const std::uint64_t gen = generation_;
+            platform_.runLoop().post([this, alive, gen, keep] {
+                if (*alive && gen == generation_)
+                    fireSimpleEvent(*keep, "error");
+            });
+            return;
+        }
+    } else {
+        p->source = script.textContent();
+        p->ready = true;
+        p->url = doc_->url;
+        if (module) {
+            // Each inline module is a module of its own in the module map.
+            p->url.fragment = "webkit-inline-module-" + std::to_string(++inlineModules_);
+            p->url.hasFragment = true;
+        }
+    }
+    const bool asyncAttr = script.hasAttribute(names::async);
+
+    // Modules: their imports load first; they run after parsing, or when ready with async.
+    if (module) {
+        if (parserInserted && !asyncAttr) {
+            p->ready = true;  // (runModule loads it)
+            deferred_.push_back(std::move(p));
+            return;
+        }
+        ++pending_;
+        auto alive = alive_;
+        const std::uint64_t gen = generation_;
+        Ref<Element> element = p->element;
+        bindings_->runModule(p->source, p->url, [this, alive, gen, element, external] {
+            if (!*alive || gen != generation_)
+                return;
+            if (external)
+                fireSimpleEvent(*element, "load");
+            --pending_;
+            checkLoadComplete();
+        });
+        return;
+    }
+
+    if (!external) {
+        runScript(*p);
+        return;
+    }
+
+    const bool defer = parserInserted && script.hasAttribute(names::defer) && !asyncAttr;
+    const bool async = asyncAttr || !parserInserted;
+    std::shared_ptr<PendingScript> shared;
+    PendingScript* raw = p.get();
+    if (defer) {
+        deferred_.push_back(std::move(p));
+    } else {
+        shared = std::shared_ptr<PendingScript>(std::move(p));
+        raw = shared.get();
+        if (!async)
+            parserBlocked_ = true;
+    }
+    const std::string charset(script.attribute(names::charset));
+    loadResource(raw->url, [this, raw, shared, defer, async, charset](ResourceResponse&& r) {
+        if (r.status == 0 || r.status >= 400) {
+            raw->failed = true;
+        } else {
+            raw->source = decodeText(r.body, r.charset.empty() ? charset : r.charset, false);
+            raw->ready = true;
+        }
+        const std::uint64_t gen = generation_;
+        if (defer) {
+            runDeferred();
+            return;
+        }
+        runScript(*raw);
+        if (gen != generation_ || async)
+            return;
+        parserBlocked_ = false;
+        continueParsing();
+    });
+}
+
+void Page::runScript(PendingScript& p)
+{
+    Element& script = *p.element;
+    const bool external = script.hasAttribute(names::src);
+    if (p.failed) {
+        fireSimpleEvent(script, "error");
+        return;
+    }
+    const std::uint64_t gen = generation_;
+    bindings_->runScript(p.source, p.url.href(), &script);
+    if (gen != generation_)
+        return;
+    if (external)
+        fireSimpleEvent(script, "load");
+    invalidate();
+}
+
+void Page::fireSimpleEvent(EventTarget& target, const char* type, bool bubbles, bool cancelable)
+{
+    if (!bindings_ || !doc_)
+        return;
+    Ref<Event> ev(new Event(doc_->atoms().intern(type)));
+    ev->bubbles = bubbles;
+    ev->cancelable = cancelable;
+    ev->isTrusted = true;
+    ev->timeStamp = monotonicMilliseconds();
+    bindings_->dispatch(target, *ev);
+    if (bindings_)
+        bindings_->runMicrotasks();
+}
+
+void Page::checkLoadComplete()
+{
+    if (!doc_ || !deferredDone_ || pending_ > 0 || loadFired_)
+        return;
+    loadFired_ = true;
+    const std::uint64_t gen = generation_;
+    doc_->readyState = ReadyState::Complete;
+    fireSimpleEvent(*doc_, "readystatechange");
+    if (gen != generation_)
+        return;
+    fireSimpleEvent(bindings_->window(), "load");
+    if (gen != generation_)
+        return;
+    fireSimpleEvent(bindings_->window(), "pageshow");
+    if (gen != generation_)
+        return;
+    if (restoreScroll_) {
+        restoreScroll_ = false;
+        scrollTo(restoreX_, restoreY_);
+    } else if (doc_->url.hasFragment) {
+        scrollToFragment(doc_->url.fragment);
+    }
+    loading = false;
+    progress = 1;
+    if (view_.navigationDelegate)
+        view_.navigationDelegate->didFinishNavigation(view_, navigation);
+    changed();
+    invalidate();
+}
+
+void Page::elementClosed(Element& element)
+{
+    if (element.hasTag(names::title))
+        titleChanged();
+    else if (element.hasTag(names::style))
+        invalidate();
+}
+
+void Page::runUserScripts(UserScriptInjectionTime time)
+{
+    if (!bindings_)
+        return;
+    int n = 0;
+    for (const UserScript& s : config_.userContentController->userScripts()) {
+        ++n;
+        if (s.injectionTime == time)
+            bindings_->runScript(s.source, "user-script:" + std::to_string(n));
+    }
+}
+
+void Page::evaluate(const std::string& source, std::function<void(const std::string&, const Error*)> completion)
+{
+    std::string json, error;
+    const bool ok = bindings_ && bindings_->evaluate(source, json, error);
+    if (bindings_)
+        bindings_->runMicrotasks();
+    invalidate();
+    if (!completion)
+        return;
+    if (ok) {
+        completion(json, nullptr);
+    } else {
+        Error e{ErrorJavaScript, "WKErrorDomain", error.empty() ? std::string("A JavaScript exception occurred") : error, navigation.url};
+        completion(std::string(), &e);
+    }
+}
+
+// ------------------------------------------------------------------------------------------- subresources ---
+
+std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResponse&&)> done, bool counts)
+{
+    if (counts) {
+        ++pending_;
+        ++loadsStarted_;
+    }
+    ResourceRequest rq;
+    rq.url = url;
+    if (doc_->url.isHttp())
+        rq.referrer = doc_->url.withoutFragment();
+    rq.credentials = true;
+    auto alive = alive_;
+    const std::uint64_t gen = generation_;
+    const std::uint64_t id = loader_.load(std::move(rq), [this, alive, gen, counts, done = std::move(done)](ResourceResponse&& r) {
+        if (!*alive || gen != generation_)
+            return;
+        done(std::move(r));
+        if (!*alive || gen != generation_ || !counts)
+            return;
+        --pending_;
+        ++loadsDone_;
+        if (!loadFired_ && loadsStarted_) {
+            progress = 0.5 + 0.5 * double(loadsDone_) / double(loadsStarted_);
+            changed();
+        }
+        checkLoadComplete();
+    });
+    loads_.push_back(id);
+    return id;
+}
+
+void Page::loadStyleSheet(Element& link)
+{
+    const std::string_view rel = link.attribute(names::rel);
+    if (!hasToken(rel, "stylesheet") || hasToken(rel, "alternate"))
+        return;
+    const std::string_view href = trimSpace(link.attribute(names::href));
+    if (href.empty())
+        return;
+    const Url url = doc_->completeUrl(href);
+    if (!url.valid)
+        return;
+    ElementRare& rare = link.rare();
+    if (rare.sheet && rare.sheet->baseUrl.href() == url.href())
+        return;
+    rare.sheet = std::make_shared<css::StyleSheet>();  // (empty while it loads)
+    rare.sheet->baseUrl = url;
+    Ref<Element> keep(&link);
+    loadResource(url, [this, keep, url](ResourceResponse&& r) {
+        const ElementRare* now = keep->rareIfExists();
+        if (!now || !now->sheet || now->sheet->baseUrl.href() != url.href())
+            return;  // (the link changed meanwhile)
+        if (r.status == 0 || r.status >= 400) {
+            fireSimpleEvent(*keep, "error");
+            return;
+        }
+        auto sheet = css::parseStyleSheet(decodeText(r.body, r.charset, false), r.url, doc_->atoms());
+        sheet->baseUrl = url;
+        if (keep->hasAttribute(names::media))
+            sheet->media = css::parseMediaQueryList(keep->attribute(names::media));
+        keep->rare().sheet = sheet;
+        loadImports(sheet, [this] {
+            ++epoch_;
+            invalidate();
+        });
+        loadFonts(sheet);
+        ++epoch_;
+        invalidate();
+        fireSimpleEvent(*keep, "load");
+    });
+}
+
+void Page::loadImports(const std::shared_ptr<css::StyleSheet>& sheet, std::function<void()> done)
+{
+    for (std::size_t i = 0; i < sheet->imports.size(); ++i) {
+        if (sheet->imports[i].sheet || !sheet->imports[i].url.valid)
+            continue;
+        loadResource(sheet->imports[i].url, [this, sheet, i, done](ResourceResponse&& r) {
+            if (r.status == 0 || r.status >= 400)
+                return;
+            auto child = css::parseStyleSheet(decodeText(r.body, r.charset, false), r.url, doc_->atoms());
+            sheet->imports[i].sheet = child;
+            loadImports(child, done);
+            loadFonts(child);
+            done();
+        });
+    }
+}
+
+void Page::loadFonts(const std::shared_ptr<css::StyleSheet>& sheet)
+{
+    for (const css::FontFaceRule& face : sheet->fontFaces) {
+        const std::string key = face.family + "|" + std::to_string(face.weight) + (face.italic ? "i|" : "|") +
+                                (face.sources.empty() ? std::string() : face.sources[0].href());
+        if (!fontsRequested_.insert(key).second)
+            continue;
+        // The sources in order, until the system takes one.
+        auto tryNext = std::make_shared<std::function<void(std::size_t)>>();
+        auto weak = std::weak_ptr<std::function<void(std::size_t)>>(tryNext);
+        *tryNext = [this, face, weak](std::size_t i) {
+            if (i >= face.sources.size())
+                return;
+            auto self = weak.lock();
+            loadResource(face.sources[i], [this, face, i, self](ResourceResponse&& r) {
+                if (r.ok() && platform_.fonts().registerFont(face.family, face.weight, face.italic, r.body)) {
+                    ++epoch_;
+                    invalidate();
+                    return;
+                }
+                if (self)
+                    (*self)(i + 1);
+            });
+        };
+        (*tryNext)(0);
+    }
+}
+
+std::shared_ptr<ImageResource> Page::image(const std::string& url, bool counts)
+{
+    auto it = images_.find(url);
+    if (it != images_.end())
+        return it->second;
+    auto resource = std::make_shared<ImageResource>();
+    resource->url = url;
+    resource->loading = true;
+    images_.emplace(url, resource);
+    std::weak_ptr<ImageResource> weak = resource;
+    loadResource(Url::parse(url), [this, weak](ResourceResponse&& r) {
+        auto res = weak.lock();
+        if (!res)
+            return;
+        res->loading = false;
+        if (r.ok())
+            res->image = platform_.decodeImage(r.body);
+        res->failed = !res->image;
+        imageArrived(res);
+    }, counts);
+    return resource;
+}
+
+void Page::loadImage(Element& img)
+{
+    std::string src(trimSpace(img.attribute(names::src)));
+    if (img.hasAttribute(names::srcset)) {
+        const std::string picked = pickSrcset(img.attribute(names::srcset), deviceScale * zoom, viewportWidth());
+        if (!picked.empty())
+            src = picked;
+    }
+    ElementRare& rare = img.rare();
+    if (src.empty()) {
+        if (rare.image) {
+            rare.image.reset();
+            ++epoch_;
+            invalidate();
+        }
+        return;
+    }
+    const Url url = doc_->completeUrl(src);
+    if (rare.image && rare.image->url == url.href())
+        return;
+    Ref<Element> keep(&img);
+    if (!url.valid) {
+        rare.image.reset();
+        auto alive = alive_;
+        const std::uint64_t gen = generation_;
+        platform_.runLoop().post([this, alive, gen, keep] {
+            if (*alive && gen == generation_)
+                fireSimpleEvent(*keep, "error");
+        });
+        return;
+    }
+    auto resource = image(url.href(), true);
+    rare.image = resource;
+    if (resource->loading) {
+        imageWaiters_.push_back(ImageWaiter{keep, resource});
+    } else {
+        auto alive = alive_;
+        const std::uint64_t gen = generation_;
+        const bool failed = resource->failed;
+        platform_.runLoop().post([this, alive, gen, keep, failed] {
+            if (*alive && gen == generation_)
+                fireSimpleEvent(*keep, failed ? "error" : "load");
+        });
+    }
+    ++epoch_;
+    invalidate();
+}
+
+void Page::imageArrived(const std::shared_ptr<ImageResource>& resource)
+{
+    std::vector<Ref<Element>> done;
+    for (auto it = imageWaiters_.begin(); it != imageWaiters_.end();) {
+        if (it->resource == resource) {
+            done.push_back(it->element);
+            it = imageWaiters_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    ++epoch_;
+    invalidate();
+    const std::uint64_t gen = generation_;
+    for (const Ref<Element>& e : done) {
+        const ElementRare* r = e->rareIfExists();
+        if (!r || r->image != resource)
+            continue;  // (its source changed meanwhile)
+        fireSimpleEvent(*e, resource->failed ? "error" : "load");
+        if (gen != generation_)
+            return;
+    }
+}
+
+void Page::collectSheets(std::vector<std::shared_ptr<css::StyleSheet>>& out)
+{
+    for (Node* n = doc_->firstChild(); n; n = n->traverseNext()) {
+        Element* e = toElement(n);
+        if (!e)
+            continue;
+        if (e->hasTag(names::style)) {
+            std::string text = e->textContent();
+            ElementRare& r = e->rare();
+            if (!r.sheet || r.sheet->source != text) {
+                r.sheet = css::parseStyleSheet(std::move(text), doc_->baseUrl(), doc_->atoms());
+                if (e->hasAttribute(names::media))
+                    r.sheet->media = css::parseMediaQueryList(e->attribute(names::media));
+                loadImports(r.sheet, [this] {
+                    ++epoch_;
+                    invalidate();
+                });
+                loadFonts(r.sheet);
+            }
+            out.push_back(r.sheet);
+        } else if (e->hasTag(names::link)) {
+            if (const ElementRare* r = e->rareIfExists(); r && r->sheet && !e->hasAttribute(names::disabled))
+                out.push_back(r->sheet);
+        }
+    }
+}
+
+void Page::watchSubtree(Node& node)
+{
+    for (Node* n = &node; n; n = n->traverseNext(&node)) {
+        Element* e = toElement(n);
+        if (!e || !e->isHtml())
+            continue;
+        if (e->hasTag(names::img)) {
+            loadImage(*e);
+        } else if (e->hasTag(names::link)) {
+            loadStyleSheet(*e);
+        } else if (e->hasTag(names::script)) {
+            if (!(e->rareIfExists() && e->rareIfExists()->parserInserted))
+                prepareScript(*e, false);
+        } else if (e->hasTag(names::title)) {
+            titleChanged();
+        }
+    }
+}
+
+// -------------------------------------------------------------------------------------------- the tree ---
+
+void Page::nodeInserted(Node& node)
+{
+    const std::uint64_t gen = generation_;
+    if (bindings_)
+        bindings_->nodeInserted(node);
+    if (gen != generation_)
+        return;
+    if (node.isConnected())
+        watchSubtree(node);
+    invalidate();
+}
+
+void Page::nodeRemoved(Node& node, Node& oldParent)
+{
+    if (focused_ && (focused_.get() == &node || node.contains(focused_.get())))
+        focused_.reset();
+    if (hover_ && (hover_.get() == &node || node.contains(hover_.get())))
+        hover_.reset();
+    if (pressed_ && (pressed_.get() == &node || node.contains(pressed_.get())))
+        pressed_.reset();
+    if (bindings_)
+        bindings_->nodeRemoved(node, oldParent);
+    if (Element* e = toElement(&oldParent); e && e->hasTag(names::title))
+        titleChanged();
+    invalidate();
+}
+
+void Page::attributeChanged(Element& element, Atom name, const std::string* oldValue)
+{
+    const std::uint64_t gen = generation_;
+    if (bindings_)
+        bindings_->attributeChanged(element, name, oldValue);
+    if (gen != generation_)
+        return;
+    if (element.isConnected() && element.isHtml()) {
+        if (element.hasTag(names::img) && (name == names::src || name == names::srcset)) {
+            loadImage(element);
+        } else if (element.hasTag(names::link) && (name == names::href || name == names::rel || name == names::media)) {
+            element.rare().sheet.reset();
+            loadStyleSheet(element);
+            ++epoch_;
+        } else if (element.hasTag(names::script) && name == names::src) {
+            if (!(element.rareIfExists() && element.rareIfExists()->parserInserted))
+                prepareScript(element, false);
+        }
+    }
+    invalidate();
+}
+
+void Page::characterDataChanged(CharacterData& node, const std::string& oldValue)
+{
+    const std::uint64_t gen = generation_;
+    if (bindings_)
+        bindings_->characterDataChanged(node, oldValue);
+    if (gen != generation_)
+        return;
+    if (Element* parent = node.parentElement(); parent && parent->isConnected()) {
+        if (parent->hasTag(names::title))
+            titleChanged();
+        else if (parent->hasTag(names::script) && !(parent->rareIfExists() && parent->rareIfExists()->parserInserted))
+            prepareScript(*parent, false);
+    }
+    invalidate();
+}
+
+void Page::stateChanged(Element&)
+{
+    ++epoch_;
+    invalidate();
+}
+
+// ------------------------------------------------------------------------------------------ script host ---
+
+const css::MediaEnvironment& Page::media()
+{
+    media_.width = viewportWidth();
+    media_.height = viewportHeight();
+    media_.devicePixelRatio = deviceScale * zoom;
+    return media_;
+}
+
+std::vector<std::pair<std::string, std::string>>& Page::storage(const std::string& origin, bool session)
+{
+    return session ? sessionStorage_[origin] : store_->localStorage(origin);
+}
+
+void Page::consoleMessage(ConsoleLevel level, std::string_view text)
+{
+    if (view_.host) {
+        view_.host->consoleMessage(view_, int(level), std::string(text));
+        return;
+    }
+    if (std::getenv("WEBKIT_CONSOLE"))
+        std::fprintf(stderr, "[console] %.*s\n", int(text.size()), text.data());
+}
+
+void Page::alert(const std::string& message)
+{
+    if (view_.uiDelegate)
+        view_.uiDelegate->runJavaScriptAlertPanel(view_, message, [] {});
+}
+
+bool Page::confirm(const std::string& message)
+{
+    auto result = std::make_shared<bool>(false);
+    if (view_.uiDelegate)
+        view_.uiDelegate->runJavaScriptConfirmPanel(view_, message, [result](bool ok) { *result = ok; });
+    return *result;
+}
+
+bool Page::prompt(const std::string& message, const std::string& defaultText, std::string& out)
+{
+    auto result = std::make_shared<std::pair<bool, std::string>>(false, std::string());
+    if (view_.uiDelegate)
+        view_.uiDelegate->runJavaScriptTextInputPanel(view_, message, defaultText, [result](bool ok, const std::string& text) {
+            *result = {ok, text};
+        });
+    out = result->second;
+    return result->first;
+}
+
+void Page::scriptMessage(const std::string& name, const std::string& body)
+{
+    UserContentController& controller = *config_.userContentController;
+    if (ScriptMessageHandler* h = controller.handler(name))
+        h->didReceiveScriptMessage(controller, ScriptMessage{name, body, doc_ ? doc_->url.href() : std::string()});
+}
+
+bool Page::openWindow(const Url& url, const std::string& target)
+{
+    if (!view_.uiDelegate || (!userGesture_ && !config_.javaScriptCanOpenWindowsAutomatically))
+        return false;
+    NavigationAction action;
+    action.request = URLRequest(url.href());
+    action.targetIsMainFrame = false;
+    action.navigationType = userGesture_ ? NavigationType::LinkActivated : NavigationType::Other;
+    WebView* opened = view_.uiDelegate->createWebView(view_, config_, action, WindowFeatures());
+    if (!opened)
+        return false;
+    opened->page().openedByScript = true;
+    opened->load(action.request);
+    (void)target;
+    return true;
+}
+
+void Page::closeWindow()
+{
+    if (!openedByScript || !view_.uiDelegate)
+        return;
+    auto alive = alive_;
+    platform_.runLoop().post([this, alive] {
+        if (*alive)
+            view_.uiDelegate->webViewDidClose(view_);
+    });
+}
+
+void Page::titleChanged()
+{
+    if (!doc_)
+        return;
+    if (history.current_ >= 0)
+        history.entries_[std::size_t(history.current_)].item.title = doc_->title();
+    changed();
+}
+
+// ------------------------------------------------------------------------------------------------- forms ---
+
+namespace {
+
+bool isListedControl(const Element& e)
+{
+    return e.hasTag(names::input) || e.hasTag(names::select) || e.hasTag(names::textarea) || e.hasTag(names::button);
+}
+
+std::string controlValueOf(const Element& e)
+{
+    if (const ElementRare* r = e.rareIfExists(); r && r->valueDirty)
+        return r->value.str();
+    if (e.hasTag(names::textarea))
+        return e.textContent();
+    return std::string(e.attribute(names::value));
+}
+
+bool isChecked(const Element& e)
+{
+    if (const ElementRare* r = e.rareIfExists(); r && r->checkedDirty)
+        return r->checked;
+    return e.hasAttribute(names::checked);
+}
+
+std::string optionValue(const Element& option)
+{
+    if (option.hasAttribute(names::value))
+        return std::string(option.attribute(names::value));
+    // The text with its white space collapsed.
+    std::string out;
+    for (char c : option.textContent()) {
+        if (isAsciiSpace(c)) {
+            if (!out.empty() && out.back() != ' ')
+                out += ' ';
+        } else {
+            out += c;
+        }
+    }
+    if (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    return out;
+}
+
+}  // namespace
+
+std::vector<Element*> formControls(Element& form)
+{
+    std::vector<Element*> out;
+    const std::string id(form.id().view());
+    Document& doc = form.document();
+    for (Node* n = doc.firstChild(); n; n = n->traverseNext()) {
+        Element* e = toElement(n);
+        if (!e || !isListedControl(*e))
+            continue;
+        if (e->hasAttribute(names::form) ? (!id.empty() && e->attribute(names::form) == id) : form.contains(e)) {
+            // (a control in a nested form belongs to that form)
+            Element* owner = nullptr;
+            for (Element* p = e->parentElement(); p; p = p->parentElement())
+                if (p->hasTag(names::form)) {
+                    owner = p;
+                    break;
+                }
+            if (!e->hasAttribute(names::form) && owner != &form)
+                continue;
+            out.push_back(e);
+        }
+    }
+    return out;
+}
+
+std::vector<Element*> selectOptions(Element& select)
+{
+    std::vector<Element*> out;
+    for (Node* n = select.firstChild(); n; n = n->traverseNext(&select))
+        if (Element* e = toElement(n); e && e->hasTag(names::option))
+            out.push_back(e);
+    return out;
+}
+
+int selectedIndexOf(Element& select)
+{
+    // As the bindings have it: the chosen option, else the last with the attribute, else the first enabled one.
+    std::vector<Element*> options = selectOptions(select);
+    if (const ElementRare* r = select.rareIfExists(); r && r->valueDirty)
+        return r->selectedIndex < int(options.size()) ? r->selectedIndex : -1;
+    int last = -1;
+    for (std::size_t i = 0; i < options.size(); ++i)
+        if (options[i]->hasAttribute(names::selected))
+            last = int(i);
+    if (last >= 0 || select.hasAttribute(names::multiple))
+        return last;
+    for (std::size_t i = 0; i < options.size(); ++i)
+        if (!options[i]->hasAttribute(names::disabled))
+            return int(i);
+    return -1;
+}
+
+void Page::submitForm(Element& form, Element* submitter)
+{
+    if (!doc_)
+        return;
+    AtomTable& atoms = doc_->atoms();
+    auto attr = [&](const char* formName, Atom formAttr) -> std::string {
+        if (submitter && submitter->hasAttribute(atoms.intern(formName)))
+            return std::string(submitter->attribute(atoms.intern(formName)));
+        return std::string(form.attribute(formAttr));
+    };
+    const std::string action = attr("formaction", names::action);
+    Url target = action.empty() ? doc_->url : doc_->completeUrl(action);
+    if (!target.valid)
+        return;
+    const std::string method = asciiLower(attr("formmethod", names::method));
+    const std::string enctype = asciiLower(attr("formenctype", names::enctype));
+    const std::string targetName = attr("formtarget", names::target);
+
+    std::vector<std::pair<std::string, std::string>> entries;
+    for (Element* e : formControls(form)) {
+        if (e->hasAttribute(names::disabled))
+            continue;
+        const std::string name(e->attribute(names::name));
+        if (e->hasTag(names::select)) {
+            if (name.empty())
+                continue;
+            std::vector<Element*> options = selectOptions(*e);
+            if (e->hasAttribute(names::multiple)) {
+                for (Element* o : options)
+                    if (o->hasAttribute(names::selected))
+                        entries.emplace_back(name, optionValue(*o));
+            } else if (const int i = selectedIndexOf(*e); i >= 0) {
+                entries.emplace_back(name, optionValue(*options[std::size_t(i)]));
+            }
+            continue;
+        }
+        const std::string type = e->hasTag(names::button) ? asciiLower(e->hasAttribute(names::type) ? e->attribute(names::type) : "submit")
+                                 : e->hasTag(names::textarea) ? std::string("textarea")
+                                                              : asciiLower(e->attribute(names::type));
+        if (type == "submit" || type == "image" || type == "button" || type == "reset") {
+            if (e != submitter || name.empty())
+                continue;
+            if (type == "image") {
+                entries.emplace_back(name + ".x", "0");
+                entries.emplace_back(name + ".y", "0");
+                continue;
+            }
+            entries.emplace_back(name, controlValueOf(*e));
+            continue;
+        }
+        if (name.empty() || type == "file")
+            continue;
+        if (type == "checkbox" || type == "radio") {
+            if (isChecked(*e))
+                entries.emplace_back(name, e->hasAttribute(names::value) ? std::string(e->attribute(names::value)) : std::string("on"));
+            continue;
+        }
+        std::string value = controlValueOf(*e);
+        if (type == "textarea") {
+            // Line breaks go as CR LF.
+            std::string crlf;
+            for (std::size_t i = 0; i < value.size(); ++i) {
+                if (value[i] == '\n' && (i == 0 || value[i - 1] != '\r'))
+                    crlf += '\r';
+                crlf += value[i];
+            }
+            value = std::move(crlf);
+        }
+        entries.emplace_back(name, value);
+    }
+
+    URLRequest request;
+    if (method == "post") {
+        request.httpMethod = "POST";
+        if (enctype == "multipart/form-data") {
+            const std::string boundary = "----WebKitFormBoundary" + std::to_string(std::uint64_t(monotonicMilliseconds() * 1000));
+            for (const auto& kv : entries)
+                request.httpBody += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + kv.first + "\"\r\n\r\n" + kv.second + "\r\n";
+            request.httpBody += "--" + boundary + "--\r\n";
+            request.headers.emplace_back("Content-Type", "multipart/form-data; boundary=" + boundary);
+        } else if (enctype == "text/plain") {
+            for (const auto& kv : entries)
+                request.httpBody += kv.first + "=" + kv.second + "\r\n";
+            request.headers.emplace_back("Content-Type", "text/plain");
+        } else {
+            for (const auto& kv : entries)
+                request.httpBody += (request.httpBody.empty() ? "" : "&") + formUrlEncode(kv.first) + "=" + formUrlEncode(kv.second);
+            request.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
+        }
+    } else {
+        std::string query;
+        for (const auto& kv : entries)
+            query += (query.empty() ? "" : "&") + formUrlEncode(kv.first) + "=" + formUrlEncode(kv.second);
+        target.query = query;
+        target.hasQuery = true;
+    }
+    request.url = target.href();
+    if (targetName == "_blank") {
+        openWindow(target, targetName);
+        return;
+    }
+    startNavigation(request, NavigationType::FormSubmitted, false, -1, true);
+}
+
+// ------------------------------------------------------------------------------------- style, layout, paint ---
+
+LayoutBox* Page::updateLayout()
+{
+    if (!doc_)
+        return nullptr;
+    if (doc_->version == laidOutVersion_ && epoch_ == laidOutEpoch_)
+        return layoutResult.root;
+    std::vector<std::shared_ptr<css::StyleSheet>> sheets;
+    collectSheets(sheets);
+    StyleEnvironment env;
+    env.media = media();
+    env.minimumFontSize = config_.minimumFontSize;
+    layoutResult = LayoutResult();
+    layoutArena_.reset();
+    styleArena_.reset();
+    StyleResolver(*doc_, env, styleArena_, sheets).resolveDocument();
+    layoutResult = layoutDocument(*doc_, layoutArena_, platform_, viewportWidth(), viewportHeight());
+    laidOutVersion_ = doc_->version;
+    laidOutEpoch_ = epoch_;
+    clampScroll();
+    needsPaint_ = true;
+    laidOut_ = true;
+    return layoutResult.root;
+}
+
+void Page::clampScroll()
+{
+    const float maxX = std::max(0.f, layoutResult.documentWidth - viewportWidth());
+    const float maxY = std::max(0.f, layoutResult.documentHeight - viewportHeight());
+    pageScrollX = std::clamp(pageScrollX, 0.f, maxX);
+    pageScrollY = std::clamp(pageScrollY, 0.f, maxY);
+}
+
+void Page::scrollTo(float x, float y)
+{
+    updateLayout();
+    const float oldX = pageScrollX, oldY = pageScrollY;
+    pageScrollX = std::isnan(x) ? 0 : x;
+    pageScrollY = std::isnan(y) ? 0 : y;
+    clampScroll();
+    if (pageScrollX == oldX && pageScrollY == oldY)
+        return;
+    scrollEventPending_ = true;
+    needsPaint_ = true;
+    scheduleFrame();
+}
+
+void Page::elementScrolled(Element&)
+{
+    needsPaint_ = true;
+    scheduleFrame();
+}
+
+void Page::setViewport(float width, float height)
+{
+    if (width == viewWidth && height == viewHeight)
+        return;
+    viewWidth = std::max(1.f, width);
+    viewHeight = std::max(1.f, height);
+    ++epoch_;
+    resizeEventPending_ = true;
+    invalidate();
+}
+
+void Page::setZoom(float z)
+{
+    z = std::clamp(z, 0.25f, 5.f);
+    if (z == zoom)
+        return;
+    zoom = z;
+    ++epoch_;
+    resizeEventPending_ = true;
+    invalidate();
+}
+
+void Page::setDeviceScale(float scale)
+{
+    if (scale <= 0 || scale == deviceScale)
+        return;
+    deviceScale = scale;
+    ++epoch_;
+    invalidate();
+}
+
+void Page::invalidate()
+{
+    needsPaint_ = true;
+    scheduleFrame();
+}
+
+void Page::scheduleFrame()
+{
+    if (frameScheduled_)
+        return;
+    frameScheduled_ = true;
+    const double now = monotonicMilliseconds();
+    const double delay = std::max(0.0, 16.0 - (now - lastFrame_));
+    auto alive = alive_;
+    platform_.runLoop().addTimer(delay, [this, alive] {
+        if (*alive)
+            frame();
+    });
+}
+
+void Page::frame()
+{
+    frameScheduled_ = false;
+    lastFrame_ = monotonicMilliseconds();
+    if (!doc_ || !bindings_)
+        return;
+    const std::uint64_t gen = generation_;
+    if (resizeEventPending_) {
+        resizeEventPending_ = false;
+        updateLayout();
+        fireSimpleEvent(bindings_->window(), "resize");
+        if (gen != generation_)
+            return;
+    }
+    if (scrollEventPending_) {
+        scrollEventPending_ = false;
+        fireSimpleEvent(*doc_, "scroll", true);
+        if (gen != generation_)
+            return;
+    }
+    bindings_->animationFrame(lastFrame_);
+    bindings_->runMicrotasks();
+    if (gen != generation_)
+        return;
+    updateLayout();
+    if (laidOut_) {
+        laidOut_ = false;
+        bindings_->layoutDone();
+        bindings_->runMicrotasks();
+        if (gen != generation_)
+            return;
+        updateLayout();
+        laidOut_ = false;
+    }
+    if (needsPaint_) {
+        paint();
+        if (view_.host)
+            view_.host->setNeedsDisplay(view_);
+    }
+}
+
+const DisplayList& Page::paint()
+{
+    updateLayout();
+    if (!needsPaint_)
+        return displayList_;
+    needsPaint_ = false;
+    displayList_.clear();
+    if (!layoutResult.root)
+        return displayList_;
+    PaintOptions options;
+    options.viewportWidth = viewportWidth();
+    options.viewportHeight = viewportHeight();
+    options.scrollX = pageScrollX;
+    options.scrollY = pageScrollY;
+    options.focused = focused_.get();
+    options.caretVisible = viewFocused_ && caretOn_ && editableFocus();
+    options.image = [this](const char* url) -> std::shared_ptr<platform::Image> {
+        if (!url)
+            return nullptr;
+        return image(url, false)->image;
+    };
+    paintDocument(layoutResult.root, platform_, options, displayList_);
+    return displayList_;
+}
+
+}  // namespace webkit

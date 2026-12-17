@@ -1,0 +1,263 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// WebView against a local server on the headless platform: loads, scripts, subresources, forms, input, history,
+// the delegates, cookies and the data store.
+
+#include <chrono>
+#include <filesystem>
+#include <thread>
+
+#include <http/server.hpp>
+
+#include "webkit/webkit.hpp"
+
+#include "check.hpp"
+
+using namespace webkit;
+
+namespace {
+
+platform::RunLoop& loop() { return platform::headlessPlatform().runLoop(); }
+
+/// Run the loop until `done` or a time limit.
+bool runUntil(const std::function<bool()>& done, int milliseconds = 5000)
+{
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+    while (!done() && std::chrono::steady_clock::now() < end) {
+        loop().addTimer(5, [] { loop().stop(); });
+        loop().run();
+    }
+    return done();
+}
+
+struct Delegate final : NavigationDelegate, UIDelegate
+{
+    std::vector<std::string> events;
+    int finished = 0;
+    std::string alerts;
+    bool blockEvil = true;
+
+    void decidePolicyForNavigationAction(WebView&, const NavigationAction& action,
+                                         std::function<void(NavigationActionPolicy)> decision) override
+    {
+        const bool evil = blockEvil && action.request.url.find("/evil") != std::string::npos;
+        decision(evil ? NavigationActionPolicy::Cancel : NavigationActionPolicy::Allow);
+    }
+    void didStartProvisionalNavigation(WebView&, const Navigation&) override { events.push_back("start"); }
+    void didCommitNavigation(WebView&, const Navigation&) override { events.push_back("commit"); }
+    void didFinishNavigation(WebView&, const Navigation&) override
+    {
+        events.push_back("finish");
+        ++finished;
+    }
+    void didFailProvisionalNavigation(WebView&, const Navigation&, const Error& e) override
+    {
+        events.push_back("fail " + std::to_string(e.code));
+        ++finished;
+    }
+    void runJavaScriptAlertPanel(WebView&, const std::string& message, std::function<void()> done) override
+    {
+        alerts += message + ";";
+        done();
+    }
+};
+
+struct Messages final : ScriptMessageHandler
+{
+    std::vector<std::string> bodies;
+    void didReceiveScriptMessage(UserContentController&, const ScriptMessage& m) override { bodies.push_back(m.body); }
+};
+
+std::string eval(WebView& view, const std::string& source)
+{
+    std::string out;
+    bool done = false;
+    view.evaluateJavaScript(source, [&](const std::string& result, const Error* error) {
+        out = error ? "error: " + error->description : result;
+        done = true;
+    });
+    runUntil([&] { return done; });
+    return out;
+}
+
+/// Load and wait for the next didFinish (or failure).
+void loadAndWait(WebView& view, Delegate& d, const std::function<void()>& start)
+{
+    const int before = d.finished;
+    start();
+    runUntil([&] { return d.finished > before; });
+}
+
+}  // namespace
+
+int main()
+{
+    http::ServerConfig config;
+    config.host = "127.0.0.1";
+    config.port = 0;
+    config.ioThreads = 1;
+    http::Server server(config);
+    server.onGet("/", [](http::HttpContext& c) {
+        c.text("<!doctype html><title>Home</title><link rel=stylesheet href=/style.css>"
+               "<script src=/app.js></script><script defer src=/late.js></script>"
+               "<p id=p>text</p><a id=link href=/second>next</a>"
+               "<form id=f method=post action=/submit><input name=q value='a b'><input type=checkbox name=c checked>"
+               "<button id=go>Go</button></form>",
+               "text/html; charset=utf-8");
+    });
+    server.onGet("/style.css", [](http::HttpContext& c) { c.text("#p { color: rgb(1, 2, 3); width: 120px }", "text/css"); });
+    server.onGet("/app.js", [](http::HttpContext& c) {
+        c.text("window.order = ['app']; document.cookie = 'js=1; path=/';"
+               "document.addEventListener('DOMContentLoaded', () => order.push('ready'));"
+               "addEventListener('load', () => { order.push('load'); webkit.messageHandlers.native.postMessage({loaded: true}); });",
+               "text/javascript");
+    });
+    server.onGet("/late.js", [](http::HttpContext& c) { c.text("order.push('defer')", "text/javascript"); });
+    server.onGet("/second", [](http::HttpContext& c) {
+        c.text("<title>Second</title><p id=cookie></p><script>"
+               "document.getElementById('cookie').textContent = document.cookie;</script>",
+               "text/html");
+    });
+    server.onPost("/submit", [](http::HttpContext& c) {
+        c.text("<title>Posted</title><pre id=body>" + std::string(c.request().body.view()) + "</pre>", "text/html");
+    });
+    server.onGet("/redirect", [](http::HttpContext& c) { c.status(302).header("Location", "/second").text(""); });
+    server.onGet("/set", [](http::HttpContext& c) {
+        http::CookieOptions o;
+        o.name = "server";
+        o.value = "yes";
+        o.maxAgeSeconds = 3600;
+        o.httpOnly = false;
+        c.setCookie(o).text("<title>set</title>", "text/html");
+    });
+    server.onGet("/download", [](http::HttpContext& c) { c.text("PK\x03\x04", "application/zip"); });
+    std::thread serverThread([&] { server.run(); });
+    for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const std::string base = "http://127.0.0.1:" + std::to_string(server.boundPort());
+
+    const std::filesystem::path dataDir = std::filesystem::temp_directory_path() / ("webkit-test-" + std::to_string(::getpid()));
+    {
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = std::make_shared<WebsiteDataStore>(dataDir.string());
+        Messages messages;
+        cfg.userContentController->addScriptMessageHandler(&messages, "native");
+        UserScript early;
+        early.source = "window.userEarly = document.readyState;";
+        early.injectionTime = UserScriptInjectionTime::AtDocumentStart;
+        cfg.userContentController->addUserScript(early);
+
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.uiDelegate = &d;
+        view.setFrame(800, 600);
+
+        // A page with a stylesheet, a blocking and a deferred script.
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/")); });
+        CHECK_EQ(view.title(), std::string("Home"));
+        CHECK_EQ(view.url(), base + "/");
+        CHECK(!view.isLoading());
+        CHECK_EQ(eval(view, "order.join()"), std::string("\"app,defer,ready,load\""));
+        CHECK_EQ(eval(view, "const p = document.getElementById('p'); getComputedStyle(p).color + ' ' + p.getBoundingClientRect().width"), std::string("\"rgb(1, 2, 3) 120\""));
+        CHECK_EQ(eval(view, "userEarly"), std::string("\"loading\""));
+        CHECK(runUntil([&] { return !messages.bodies.empty(); }));
+        CHECK_EQ(messages.bodies[0], std::string("{\"loaded\":true}"));
+        CHECK_EQ(d.events.size() >= 3 ? d.events[0] + " " + d.events[1] + " " + d.events[2] : std::string(), std::string("start commit finish"));
+        CHECK(view.displayList().items.size() > 0);
+
+        // A click on a link: a new page that sees the cookie the script set.
+        loadAndWait(view, d, [&] {
+            const char* rect = "document.getElementById('link').getBoundingClientRect()";
+            const float x = std::stof(eval(view, std::string(rect) + ".x")) + 2;
+            const float y = std::stof(eval(view, std::string(rect) + ".y")) + 2;
+            view.mouseMove(x, y, 0);
+            view.mouseDown(x, y, MouseButton::Left, 1, 0);
+            view.mouseUp(x, y, MouseButton::Left, 1, 0);
+        });
+        CHECK_EQ(view.title(), std::string("Second"));
+        CHECK_EQ(eval(view, "document.getElementById('cookie').textContent"), std::string("\"js=1\""));
+        CHECK(view.canGoBack());
+
+        // Back: the first page again, from the server.
+        loadAndWait(view, d, [&] { view.goBack(); });
+        CHECK_EQ(view.title(), std::string("Home"));
+        CHECK(view.canGoForward());
+
+        // Typing into the field and a submit by Enter: a POST with the form's data.
+        eval(view, "document.querySelector('input').focus(); document.querySelector('input').select()");
+        CHECK(view.hasEditableFocus());
+        view.insertText("x&y");
+        loadAndWait(view, d, [&] {
+            KeyEventInfo enter;
+            enter.key = "Enter";
+            enter.code = "Enter";
+            enter.keyCode = 13;
+            view.keyDown(enter);
+        });
+        CHECK_EQ(view.title(), std::string("Posted"));
+        CHECK_EQ(eval(view, "document.getElementById('body').textContent"), std::string("\"q=x%26y&c=on\""));
+        CHECK(!view.canGoForward());
+
+        // A redirect, a canceled navigation, a download and a failure.
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/redirect")); });
+        CHECK_EQ(view.url(), base + "/second");
+        const std::size_t before = d.events.size();
+        view.load(URLRequest(base + "/evil"));
+        runUntil([] { return false; }, 100);
+        CHECK(d.events.size() == before);
+        CHECK_EQ(view.url(), base + "/second");
+        loadAndWait(view, d, [&] { view.load(URLRequest("http://127.0.0.1:1/")); });
+        CHECK(d.events.back().rfind("fail ", 0) == 0);
+        CHECK_EQ(view.url(), base + "/second");
+
+        // History from script and same-document navigations.
+        CHECK_EQ(eval(view, "history.pushState({n: 1}, '', '#one'); location.hash"), std::string("\"#one\""));
+        CHECK_EQ(view.url(), base + "/second#one");
+        eval(view, "window.popped = ''; addEventListener('popstate', e => popped = JSON.stringify(e.state)); history.back()");
+        runUntil([&] { return eval(view, "popped") != "\"\""; });
+        CHECK_EQ(view.url(), base + "/second");
+
+        // An alert and an HTML string.
+        loadAndWait(view, d, [&] { view.loadHTMLString("<title>Inline</title><script>alert('hi')</script>", base + "/inline"); });
+        CHECK_EQ(view.title(), std::string("Inline"));
+        CHECK_EQ(d.alerts, std::string("hi;"));
+        CHECK_EQ(eval(view, "location.href"), "\"" + base + "/inline\"");
+
+        // Cookies from the server, and storage, kept in the data store.
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/set")); });
+        eval(view, "localStorage.setItem('k', 'v')");
+        std::vector<HTTPCookie> cookies;
+        cfg.websiteDataStore->httpCookieStore().getAllCookies([&](std::vector<HTTPCookie> all) { cookies = std::move(all); });
+        bool server = false;
+        for (const HTTPCookie& c : cookies)
+            server |= c.name == "server" && c.value == "yes";
+        CHECK(server);
+
+        // A snapshot of the headless platform fails cleanly.
+        bool snapshot = false;
+        view.takeSnapshot({}, [&](const platform::Bitmap*, const Error*) { snapshot = true; });
+        CHECK(snapshot);
+        cfg.websiteDataStore->save();
+    }
+    {
+        // A new store from the same folder: the persistent cookie and the storage are back, the session cookie is not.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = std::make_shared<WebsiteDataStore>(dataDir.string());
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/second")); });
+        CHECK_EQ(eval(view, "document.getElementById('cookie').textContent"), std::string("\"server=yes\""));
+        CHECK_EQ(eval(view, "localStorage.getItem('k')"), std::string("\"v\""));
+        cfg.websiteDataStore->removeAllData(nullptr);
+    }
+    std::filesystem::remove_all(dataDir);
+
+    server.stop();
+    serverThread.join();
+    return check::finish("webview");
+}

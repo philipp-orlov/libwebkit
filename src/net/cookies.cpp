@@ -215,6 +215,19 @@ std::vector<Cookie> CookieJar::all()
     return cookies_;
 }
 
+void CookieJar::insert(Cookie cookie)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    cookies_.erase(std::remove_if(cookies_.begin(), cookies_.end(),
+                                  [&](const Cookie& c) {
+                                      return c.domain == cookie.domain && c.name == cookie.name && c.path == cookie.path;
+                                  }),
+                   cookies_.end());
+    if (cookie.expires >= 0 && cookie.expires <= now())
+        return;
+    cookies_.push_back(std::move(cookie));
+}
+
 void CookieJar::remove(const std::string& domain, const std::string& name, const std::string& path)
 {
     std::lock_guard<std::mutex> lock(mutex_);

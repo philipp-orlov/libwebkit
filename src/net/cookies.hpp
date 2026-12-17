@@ -35,6 +35,9 @@ public:
     /// The Cookie header value for `url`; `forScript` leaves out HttpOnly cookies.
     std::string get(const Url& url, bool forScript = false);
     std::vector<Cookie> all();
+    /// Put a cookie in as it is (a saved jar, the cookie store of the API): it replaces one of the same domain, name
+    /// and path.
+    void insert(Cookie cookie);
     void remove(const std::string& domain, const std::string& name, const std::string& path);
     void clear();
 

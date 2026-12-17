@@ -152,8 +152,8 @@ void HtmlTokenizer::readText(HtmlToken& token)
             ++pos_;
             continue;
         }
-        // Copy a run of plain bytes at once.
-        std::size_t run = pos_;
+        // Copy a run of plain bytes at once (an "&" that starts no reference is one of them).
+        std::size_t run = c == '&' ? pos_ + 1 : pos_;
         while (run < input_.size() && input_[run] != '<' && input_[run] != '&' && input_[run] != '\r' && input_[run] != 0)
             ++run;
         token.data.append(input_, pos_, run - pos_);
