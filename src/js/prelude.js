@@ -273,6 +273,7 @@ Object.defineProperty(global.SVGElement.prototype, 'className', {
 // ------------------------------------------------------------------------------------- style sheets, fonts ---
 class CSSRuleList extends Array {
     item(i) { return this[i] ?? null; }
+    get [Symbol.toStringTag]() { return 'CSSRuleList'; }
 }
 const newConstructedSheet = global.__newConstructedSheet, setConstructedSheet = global.__setConstructedSheet;
 const adoptSheets = global.__adoptSheets;
@@ -2785,6 +2786,15 @@ define('DOMPoint', DOMPoint);
 define('DOMMatrixReadOnly', DOMMatrixReadOnly);
 define('DOMMatrix', DOMMatrix);
 define('WebKitCSSMatrix', DOMMatrix);
+
+// --------------------------------------------------------------------------------------------- DOM lists ---
+// The lists of the DOM are arrays inside (their indexes are fast), but no arrays to scripts, as in the browsers:
+// Array.isArray says false (scripts tell a list from an array so).
+{
+    const isArray = Array.isArray, protoOf = Object.getPrototypeOf;
+    const lists = new Set([NodeList, HTMLCollection, CSSRuleList, StyleSheetList, FileList, PluginArray, MimeTypeArray].map((C) => C.prototype));
+    Array.isArray = { isArray(value) { return isArray(value) && !lists.has(protoOf(value)); } }.isArray;
+}
 
 // ------------------------------------------------------------------------------------ named access on window ---
 // An element with an id is a property of the window, and so is an embed, form, img or object with a name: the

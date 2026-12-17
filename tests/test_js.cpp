@@ -317,6 +317,13 @@ int main()
         h.run("const ah = document.createElement('div'), ar = ah.attachShadow({ mode: 'open' }), as1 = new CSSStyleSheet(), as2 = new CSSStyleSheet();"
               " ar.adoptedStyleSheets = [as1, as2]; ar.adoptedStyleSheets = [as1, as2]; ar.adoptedStyleSheets.push(as2);");
         CHECK(h.sheetChanges == 2);
+        // The lists of the DOM are no arrays to scripts; they keep their indexes and iteration.
+        CHECK_EQ(h.run("const ls = document.createElement('div'); ls.innerHTML = '<p></p><p></p>';"
+                       " const lists = [ls.querySelectorAll('p'), ls.children, ls.childNodes, ls.getElementsByTagName('p'), document.styleSheets, new CSSRuleList(),"
+                       " navigator.plugins, navigator.mimeTypes, Object.assign(document.createElement('input'), { type: 'file' }).files];"
+                       " console.log([lists.map(Array.isArray).join(' '), Array.isArray([]), Array.isArray(new Proxy([], {})), Array.isArray.name, Array.isArray.length,"
+                       " lists[0][1].localName, [...lists[1]].length, Object.prototype.toString.call(lists[5]), Object.prototype.toString.call(lists[4])].join())"),
+                 "false false false false false false false false false,true,true,isArray,1,p,2,[object CSSRuleList],[object StyleSheetList]");
         // window has its own getter of document.
         CHECK_EQ(h.run("const dd = Object.getOwnPropertyDescriptor(window, 'document'); console.log(dd.get.call(window) === document, dd.configurable, 'value' in dd)"),
                  "true false false");

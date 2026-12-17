@@ -1369,12 +1369,16 @@ void Bindings::Impl::installNodes()
         Value arrayProto = global.get("Array").get("prototype");
         makeClass("NodeList", nodeListProto, arrayProto);
         makeClass("HTMLCollection", collectionProto, arrayProto);
+        makeClass("StyleSheetList", styleSheetListProto, arrayProto);
+        makeClass("FileList", fileListProto, arrayProto);
         auto item = [](CallInfo& c) {
             Value v = c.thisValue().get(std::uint32_t(std::max(0, c.arg(0).toInt())));
             return v.isObject() && c.arg(0).toDouble() >= 0 ? v : Value::null();
         };
         method(nodeListProto, "item", item, 1);
         method(collectionProto, "item", item, 1);
+        method(styleSheetListProto, "item", item, 1);
+        method(fileListProto, "item", item, 1);
         // (each collection has a length of its own: this one answers a call of the getter on a collection)
         accessor(collectionProto, "length", [](CallInfo& c) { return Value(double(c.thisValue().length())); });
         method(collectionProto, "namedItem", [this](CallInfo& c) {
@@ -2153,7 +2157,7 @@ void Bindings::Impl::installNodes()
                      });
             accessor(input, "files", [this](CallInfo&) {
                 Value a = ctx.array();
-                a.set("item", ctx.function("item", [](CallInfo&) -> Value { return Value::null(); }, 1));
+                a.setPrototype(fileListProto);
                 return a;
             });
             accessor(input, "list", [this, elementThis](CallInfo& c) {
@@ -3015,6 +3019,7 @@ void Bindings::Impl::installNodes()
                 if (s.isObject())
                     a.push(s);
             }
+            a.setPrototype(styleSheetListProto);
             return a;
         });
         accessor(p, "fonts", [this](CallInfo& c) {

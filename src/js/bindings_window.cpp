@@ -553,10 +553,20 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             host.loader().load(std::move(rq), [](ResourceResponse&&) {});
             return Value(true);
         }, 1);
-        Value plugins = ctx.array();
-        plugins.set("refresh", ctx.function("refresh", [](CallInfo&) -> Value { return Value::undefined(); }));
+        // No plugins: an empty PluginArray and MimeTypeArray.
+        Value arrayProto = global.get("Array").get("prototype"), pluginsProto, mimeTypesProto;
+        makeClass("PluginArray", pluginsProto, arrayProto);
+        makeClass("MimeTypeArray", mimeTypesProto, arrayProto);
+        for (Value* proto : {&pluginsProto, &mimeTypesProto}) {
+            method(*proto, "item", [](CallInfo&) -> Value { return Value::null(); }, 1);
+            method(*proto, "namedItem", [](CallInfo&) -> Value { return Value::null(); }, 1);
+        }
+        method(pluginsProto, "refresh", [](CallInfo&) -> Value { return Value::undefined(); });
+        Value plugins = ctx.array(), mimeTypes = ctx.array();
+        plugins.setPrototype(pluginsProto);
+        mimeTypes.setPrototype(mimeTypesProto);
         nav.set("plugins", plugins);
-        nav.set("mimeTypes", ctx.array());
+        nav.set("mimeTypes", mimeTypes);
         g.defineProperty("navigator", nav, script::PropertyFlags::Hidden);
         g.defineProperty("clientInformation", nav, script::PropertyFlags::Hidden);
     }

@@ -78,7 +78,7 @@ struct Bindings::Impl
     // Prototypes by interface.
     Value eventTargetProto, nodeProto, characterDataProto, textProto, commentProto, documentProto, docTypeProto,
         fragmentProto, shadowRootProto, elementProto, htmlElementProto, svgElementProto, styleProto, tokenListProto, rectProto,
-        nodeListProto, collectionProto, eventProto, scriptTargetProto;
+        nodeListProto, collectionProto, eventProto, scriptTargetProto, styleSheetListProto, fileListProto;
     Value contextProto, gradientProto, patternProto, path2dProto, textMetricsProto;  ///< of the canvas (bindings_canvas.cpp)
     std::unordered_map<const void*, Value> elementProtos;  ///< by the local name's atom data
     std::unordered_map<const void*, Value> svgElementProtos;  ///< the same for SVG elements
