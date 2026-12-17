@@ -1325,6 +1325,13 @@ void Bindings::Impl::installNodes()
             if (!p.hasOwn(dashedToCamel(alias)))
                 define(alias);
         }
+        // float is also cssFloat (the name jQuery sets).
+        p.defineAccessor("cssFloat", ctx.function("cssFloat", [this, ref, read](CallInfo& c) -> Value { return str(read(ref(c), "float")); }),
+                         ctx.function("cssFloat", [ref, write](CallInfo& c) -> Value {
+                             write(ref(c), "float", c.arg(0), false);
+                             return Value::undefined();
+                         }, 1),
+                         script::PropertyFlags::Configurable);
         auto styleOf = [this](Element& e, bool computed, std::string pseudo) {
             auto* r = new StyleRef{Ref<Node>(&e), computed, std::move(pseudo)};
             Value v = ctx.native(&kStyleKey, r, finalizeStyle, r);

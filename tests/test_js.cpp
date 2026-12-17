@@ -742,6 +742,11 @@ int main()
         CHECK(out == "fetch hi there|xhr 200 3" || out == "xhr 200 3|fetch hi there");
         if (out != "fetch hi there|xhr 200 3" && out != "xhr 200 3|fetch hi there")
             std::fprintf(stderr, "  fetch/xhr: %s\n", out.c_str());
+        // style.cssFloat is float.
+        Host hf("<p id=f></p>");
+        CHECK_EQ(hf.run("const pf = document.getElementById('f'); pf.style.cssFloat = 'left';"
+                        " console.log(pf.style.float, pf.style.cssFloat, getComputedStyle(pf).cssFloat, pf.getAttribute('style'))"),
+                 "left left left float: left;");
         // A blob: URL of the page's origin serves the bytes of its Blob until it is revoked.
         Host hb("<body>");
         hb.run("window.bu = URL.createObjectURL(new Blob(['h\u00e9'], { type: 'text/plain;charset=utf-8' }));"
