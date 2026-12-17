@@ -201,6 +201,18 @@ int main()
                  "true a b a b [object SVGAnimatedString] true|svg http://www.w3.org/2000/svg 0 0 4 4 path true");
     }
     {
+        // The event handler properties: of an element, the document and the window; a value that is no function is null;
+        // elements, SVG elements and the document share the accessors; the helpers that make them are gone.
+        Host h("<p>x</p>");
+        CHECK_EQ(h.run("const d = (o, n) => Object.getOwnPropertyDescriptor(o, n);"
+                       " const b = document.createElement('b'); let n = 0; b.onclick = () => n++; b.click(); b.onclick = 'x';"
+                       " window.onmessage = () => {}; document.onclick = () => {};"
+                       " console.log(n, b.onclick, typeof window.onmessage, document.onreadystatechange, 'onreadystatechange' in b,"
+                       " typeof document.onclick, window.onclick, d(HTMLElement.prototype, 'onclick').get === d(Document.prototype, 'onclick').get,"
+                       " d(Window.prototype, 'onclick').enumerable, typeof __handlerGet, typeof __handlerNames)"),
+                 "1 null function null false function null true true undefined undefined");
+    }
+    {
         // The CSS properties of a style declaration, by each of their names: camelCase, dashed, the -webkit- forms and
         // cssFloat; the names of one property share its accessors; the helpers that make them are gone.
         Host h("<p>x</p>");

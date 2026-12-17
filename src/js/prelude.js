@@ -311,6 +311,27 @@ Object.defineProperty(global.SVGElement.prototype, 'className', {
 }
 
 // ------------------------------------------------------------------------------------- style sheets, fonts ---
+// The event handler properties ("onclick") of elements, the document and the window (bindings_node.cpp gives them).
+{
+    const get = global.__handlerGet, set = global.__handlerSet, [all, windowOnly, documentOnly] = global.__handlerNames;
+    const make = (protos, types, ofWindow) => {
+        for (const type of types) {
+            const d = {
+                get() { return get(this, type, ofWindow); },
+                set(value) { set(this, type, value, ofWindow); },
+                configurable: true,
+                enumerable: true,
+            };
+            for (const proto of protos) Object.defineProperty(proto, 'on' + type, d);
+        }
+    };
+    make([HTMLElement.prototype, SVGElement.prototype, Document.prototype], all, false);
+    make([Window.prototype], [...all, ...windowOnly], true);
+    make([Document.prototype], documentOnly, false);
+    delete global.__handlerGet;
+    delete global.__handlerSet;
+    delete global.__handlerNames;
+}
 // The CSS properties of a style declaration, by each of their names (bindings_node.cpp gives them).
 {
     const read = global.__styleRead, write = global.__styleWrite, proto = CSSStyleDeclaration.prototype;

@@ -3308,7 +3308,9 @@ void Bindings::Impl::installNodes()
         global.defineProperty("customElements", registry, script::PropertyFlags::Hidden);
     }
 
-    // The event handler properties ("onclick") of elements, the document and the window.
+    // The event handler properties ("onclick") of elements, the document and the window. The prelude makes their
+    // accessors, over __handlerGet(target, type, ofWindow) and __handlerSet(target, type, value, ofWindow), from
+    // __handlerNames: [the types of all, of the window only, of the document only].
     {
         static const char* const kHandlers[] = {
             "abort", "animationend", "animationiteration", "animationstart", "auxclick", "beforeinput", "blur",
@@ -3323,31 +3325,28 @@ void Bindings::Impl::installNodes()
         static const char* const kWindowOnly[] = {"beforeunload", "hashchange", "message", "offline", "online",
                                                   "pagehide", "pageshow", "popstate", "storage", "unload",
                                                   "unhandledrejection", "rejectionhandled"};
-        auto define = [this](Value& object, const char* type, bool windowTarget) {
-            const Atom t = host.document().atoms().intern(type);
-            const std::string name = std::string("on") + type;
-            accessor(object, name, [this, t, windowTarget](CallInfo& c) {
-                EventTarget* target = windowTarget ? static_cast<EventTarget*>(this->windowTarget) : targetOf(c.thisValue());
-                return target ? attributeHandler(*target, t) : Value::null();
-            }, [this, t, windowTarget](CallInfo& c) {
-                EventTarget* target = windowTarget ? static_cast<EventTarget*>(this->windowTarget) : targetOf(c.thisValue());
-                if (target)
-                    setAttributeHandler(*target, t, c.arg(0).isFunction() ? c.arg(0) : Value::null());
-                return Value::undefined();
-            });
+        static const char* const kDocumentOnly[] = {"readystatechange", "visibilitychange", "DOMContentLoaded"};
+        auto list = [this](const auto& types) {
+            Value a = ctx.array();
+            for (const char* t : types)
+                a.push(str(t));
+            return a;
         };
-        Value windowProto = global.prototype();
-        for (const char* h : kHandlers) {
-            define(htmlElementProto, h, false);
-            define(svgElementProto, h, false);
-            define(documentProto, h, false);
-            define(windowProto, h, true);
-        }
-        for (const char* h : kWindowOnly)
-            define(windowProto, h, true);
-        define(documentProto, "readystatechange", false);
-        define(documentProto, "visibilitychange", false);
-        define(documentProto, "DOMContentLoaded", false);
+        global.defineProperty("__handlerNames", ctx.array({list(kHandlers), list(kWindowOnly), list(kDocumentOnly)}),
+                              script::PropertyFlags::Hidden);
+        auto targetIn = [this](CallInfo& c, std::size_t ofWindow) {
+            return c.arg(ofWindow).toBool() ? static_cast<EventTarget*>(windowTarget) : targetOf(c.arg(0));
+        };
+        method(global, "__handlerGet", [this, targetIn](CallInfo& c) {
+            EventTarget* target = targetIn(c, 2);
+            return target ? attributeHandler(*target, host.document().atoms().intern(c.arg(1).toString())) : Value::null();
+        }, 3);
+        method(global, "__handlerSet", [this, targetIn](CallInfo& c) {
+            if (EventTarget* target = targetIn(c, 3))
+                setAttributeHandler(*target, host.document().atoms().intern(c.arg(1).toString()),
+                                    c.arg(2).isFunction() ? c.arg(2) : Value::null());
+            return Value::undefined();
+        }, 4);
     }
 
     // The document's wrapper: the getter keeps it (and through it, the tree's wrappers). As in the browsers, window has
