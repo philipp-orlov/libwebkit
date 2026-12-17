@@ -66,6 +66,36 @@ struct MutationObserverState
     std::vector<Value> records;
 };
 
+/// The bytes of a buffer on the way to the other context, which takes them.
+struct Bytes
+{
+    void* data = nullptr;
+    std::size_t size = 0;
+    script::Context::ReleaseBytes release = nullptr;
+    void* owner = nullptr;
+
+    Bytes() = default;
+    Bytes(Bytes&& o) noexcept : data(o.data), size(o.size), release(o.release), owner(o.owner) { o.release = nullptr; }
+    Bytes& operator=(Bytes&&) = delete;
+    ~Bytes()
+    {
+        if (release)
+            release(data, owner);
+    }
+};
+
+struct Message
+{
+    std::string json;
+    std::vector<Bytes> buffers;
+};
+
+/// The message of a postMessage: (json, buffers, moved) of the prelude's encoder at `first`. A moved buffer is
+/// detached here.
+std::shared_ptr<Message> takeMessage(script::CallInfo& c, int first);
+/// The buffers of a message in the context that receives it.
+script::Value buffersIn(script::Context& ctx, Message& m);
+
 struct Bindings::Impl
 {
     Impl(Bindings& self, ScriptHost& host);
@@ -257,6 +287,8 @@ struct Bindings::Impl
     void installTimers();
     void installCanvas();
     void installWorkers();
+    /// The prelude's function for the messages from other frames (json, buffers, origin, source frame).
+    Value frameListener;
 
     // Dedicated workers that this context made (bindings_worker.cpp), by id.
     struct Worker;

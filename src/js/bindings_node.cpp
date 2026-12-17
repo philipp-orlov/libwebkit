@@ -2650,7 +2650,6 @@ void Bindings::Impl::installNodes()
             reflectString(iframe, "width", "width");
             reflectString(iframe, "height", "height");
             reflectBool(iframe, "allowFullscreen", "allowfullscreen");
-            accessor(iframe, "contentWindow", [](CallInfo&) { return Value::null(); });
             accessor(iframe, "contentDocument", [](CallInfo&) { return Value::null(); });
             accessor(iframe, "sandbox", [this, elementThis](CallInfo& c) {
                 Element& e = elementThis(c);

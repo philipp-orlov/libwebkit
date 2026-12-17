@@ -193,6 +193,13 @@ int main()
                "<script>window.loads = 0; f.onload = () => loads++;</script>",
                "text/html");
     });
+    server.onGet("/talk", [](http::HttpContext& c) {
+        // A frame that answers its parent: what it got, its origin, and what it knows of its parent and top.
+        c.text("<script>addEventListener('message', (e) => e.source.postMessage({ got: e.data, from: e.origin,"
+               " same: e.source === parent && parent === top && top !== window, n: e.data.n + 1 }, '*'));"
+               "parent.postMessage('ready', '*');</script>",
+               "text/html");
+    });
     server.onGet("/inner", [](http::HttpContext& c) {
         c.text("<body style='margin:0'><p style='margin:0;height:50px' onclick='this.textContent = \"clicked \" + innerWidth'>"
                "inner text</p>",
@@ -663,6 +670,20 @@ int main()
         eval(view, "f.remove(); 0");
         CHECK(runUntil([&] { return !painted("clicked"); }, 2000));
         CHECK(painted("from srcdoc"));
+        // Messages between frames: to a frame through contentWindow and back through event.source; parent and top;
+        // a target origin that is not the frame's stops the message; location navigates the frame.
+        eval(view, "window.log = []; window.t = document.createElement('iframe'); t.src = '/talk'; document.body.append(t);"
+                   " addEventListener('message', (e) => { log.push(e.data === 'ready' ? 'ready ' + (e.source === t.contentWindow)"
+                   " : JSON.stringify(e.data)); if (e.data === 'ready') { t.contentWindow.postMessage({ n: 1 }, 'http://other.test');"
+                   " t.contentWindow.postMessage({ n: 41 }, '*'); } }); [length, top === window, parent === window].join()");
+        CHECK(runUntil([&] { return eval(view, "log.length") == "2"; }, 3000));
+        CHECK_EQ(eval(view, "log.join(' ')"),
+                 "\"ready true {\\\"got\\\":{\\\"n\\\":41},\\\"from\\\":\\\"" + base + "\\\",\\\"same\\\":true,\\\"n\\\":42}\"");
+        CHECK_EQ(eval(view, "[length, t.contentWindow.length, t.contentWindow.closed, typeof t.contentDocument,"
+                            " (() => { try { t.contentWindow.document; } catch (e) { return e.name; } })()].join()"),
+                 std::string("\"2,0,false,object,SecurityError\""));
+        eval(view, "t.contentWindow.location.href = '/inner'; 0");
+        CHECK(runUntil([&] { return painted("inner text"); }, 3000));
     }
     std::filesystem::remove_all(dataDir);
 

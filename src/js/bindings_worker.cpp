@@ -17,33 +17,10 @@ namespace webkit {
 
 namespace {
 
-/// The bytes of a buffer on the way to the other context, which takes them.
-struct Bytes
-{
-    void* data = nullptr;
-    std::size_t size = 0;
-    script::Context::ReleaseBytes release = nullptr;
-    void* owner = nullptr;
-
-    Bytes() = default;
-    Bytes(Bytes&& o) noexcept : data(o.data), size(o.size), release(o.release), owner(o.owner) { o.release = nullptr; }
-    Bytes& operator=(Bytes&&) = delete;
-    ~Bytes()
-    {
-        if (release)
-            release(data, owner);
-    }
-};
-
-struct Message
-{
-    std::string json;
-    std::vector<Bytes> buffers;
-};
-
 void freeBytes(void* data, void*) { std::free(data); }
 
-/// The message of a postMessage: (json, buffers, moved) of the prelude's encoder. A moved buffer is detached here.
+}  // namespace
+
 std::shared_ptr<Message> takeMessage(script::CallInfo& c, int first)
 {
     auto m = std::make_shared<Message>();
@@ -70,7 +47,6 @@ std::shared_ptr<Message> takeMessage(script::CallInfo& c, int first)
     return m;
 }
 
-/// The buffers of a message in the context that receives it.
 script::Value buffersIn(script::Context& ctx, Message& m)
 {
     script::Value list = ctx.array(m.buffers.size());
@@ -84,8 +60,6 @@ script::Value buffersIn(script::Context& ctx, Message& m)
     }
     return list;
 }
-
-}  // namespace
 
 /// A worker, the host of its context: its document is a document of its own (the worker's URL, for relative URLs);
 /// the rest is the owner's.
@@ -314,6 +288,18 @@ void Bindings::Impl::installWorkers()
         ctx.eval(decodeText(r.body, r.charset, false), r.url.href(), script::Language::JavaScript);
         return Value::undefined();
     }, 1);
+}
+
+void Bindings::frameMessage(Message& message, const std::string& origin, std::uint64_t source)
+{
+    Impl& d = *impl_;
+    if (!d.frameListener.isFunction())
+        return;
+    d.enter();
+    d.guarded([&] { d.frameListener.call({d.str(message.json), buffersIn(d.ctx, message), d.str(origin), Value(double(source))}); });
+    d.leave();
+    if (d.scriptDepth == 0)
+        d.microtaskCheckpoint();
 }
 
 }  // namespace webkit

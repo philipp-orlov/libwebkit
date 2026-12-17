@@ -389,6 +389,54 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             throwDom("DataCloneError", "The value cannot be cloned.");
         return c.arg(0).isObject() ? copy : c.arg(0);
     }, 1);
+    // Frames (prelude.js): the pages of the frames by id, and messages to them.
+    method(g, "__frameSelf", [this](CallInfo&) { return Value(double(host.frameId())); });
+    method(g, "__frameInfo", [this](CallInfo& c) -> Value {
+        // [parent, top, frame count, URL] of the frame, or null when it went.
+        ScriptHost* f = frameHost(std::uint64_t(c.arg(0).toDouble()));
+        if (!f)
+            return Value::null();
+        std::uint64_t top = f->frameId();
+        for (ScriptHost* p = f; p && p->parentFrameId(); p = frameHost(p->parentFrameId()))
+            top = p->parentFrameId();
+        Value r = ctx.array();
+        r.push(Value(double(f->parentFrameId())));
+        r.push(Value(double(top)));
+        r.push(Value(double(f->childFrameIds().size())));
+        r.push(str(f->frameUrl()));
+        return r;
+    }, 1);
+    method(g, "__frameOfElement", [this](CallInfo& c) -> Value {
+        Element* e = elementOf(c.arg(0));
+        return Value(e ? double(host.frameIdOf(*e)) : 0.0);
+    }, 1);
+    method(g, "__framePost", [this](CallInfo& c) -> Value {
+        // (id, json, buffers, moved, target origin: "*" or an origin) A task delivers it, if the frame's origin is the
+        // target's then.
+        const auto id = std::uint64_t(c.arg(0).toDouble());
+        std::shared_ptr<Message> m = takeMessage(c, 1);
+        const std::string target = c.arg(4).toString();
+        const std::string origin = host.document().url.origin();
+        const std::uint64_t source = host.frameId();
+        host.platform().runLoop().post([id, m, target, origin, source] {
+            ScriptHost* to = frameHost(id);
+            Bindings* b = to ? to->scriptBindings() : nullptr;
+            if (b && (target == "*" || Url::parse(to->frameUrl()).origin() == target))
+                b->frameMessage(*m, origin, source);
+        });
+        return Value::undefined();
+    }, 5);
+    method(g, "__frameNavigate", [this](CallInfo& c) -> Value {
+        ScriptHost* f = frameHost(std::uint64_t(c.arg(0).toDouble()));
+        const Url u = host.document().completeUrl(c.arg(1).toString());
+        if (f && u.valid)
+            f->navigate(u, false);
+        return Value::undefined();
+    }, 2);
+    method(g, "__frameListen", [this](CallInfo& c) {
+        frameListener = c.arg(0);
+        return Value::undefined();
+    }, 1);
     method(g, "reportError", [this](CallInfo& c) {
         host.consoleMessage(ConsoleLevel::Error, "Uncaught " + c.arg(0).toString());
         return Value::undefined();

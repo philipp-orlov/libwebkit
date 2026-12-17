@@ -2405,11 +2405,13 @@ function decodeMessage(json, buffers, back, ports = []) {
     };
     return read(JSON.parse(json));
 }
-const messageFrom = (json, buffers, back) => {
+// `from`: the origin and the source of a message from another frame.
+const messageFrom = (json, buffers, back, from = undefined) => {
     try {
         const ports = [];
         const e = new MessageEvent('message', { data: decodeMessage(json, buffers, back, ports) });
         if (ports.length) Object.defineProperty(e, 'ports', { value: Object.freeze(ports), enumerable: true });
+        for (const k in from) Object.defineProperty(e, k, { value: from[k], enumerable: true });
         return e;
     } catch {
         return new MessageEvent('messageerror');
@@ -2438,6 +2440,91 @@ class Worker extends EventTarget {
     terminate() { workerNatives.terminate(this.#id); }
 }
 define('Worker', Worker);
+// ----------------------------------------------------------------------------------------------------- frames ---
+// The window of another frame is a proxy: it posts messages to the frame and navigates it. Its document is in
+// another script context, out of reach: as for a frame of another origin, `document` is a SecurityError and
+// contentDocument is null. Frames go by the id of their page; the proxy of a frame that went is closed.
+{
+    const N = { self: global.__frameSelf, info: global.__frameInfo, of: global.__frameOfElement, post: global.__framePost,
+                go: global.__frameNavigate, listen: global.__frameListen };
+    for (const name of ['__frameSelf', '__frameInfo', '__frameOfElement', '__framePost', '__frameNavigate', '__frameListen'])
+        delete global[name];
+    const selfId = N.self ? N.self() : 0;
+    const proxies = new Map();
+    const windowOf = (id) => {
+        if (!id) return null;
+        if (id === selfId) return global;
+        let w = proxies.get(id);
+        if (!w) proxies.set(id, (w = frameWindow(id)));
+        return w;
+    };
+    const targetOf = (targetOrigin) => {
+        const t = targetOrigin === undefined ? '/' : String(targetOrigin);
+        if (t === '*') return t;
+        if (t === '/') return location.origin;
+        try {
+            return new URL(t).origin;
+        } catch {
+            throw new DOMException(`Invalid target origin '${t}' in a call to 'postMessage'.`, 'SyntaxError');
+        }
+    };
+    const crossOrigin = () => new DOMException(`Blocked a frame with origin "${location.origin}" from accessing a cross-origin frame.`, 'SecurityError');
+    class FrameLocation {
+        #id;
+        constructor(id) { this.#id = id; }
+        get href() {
+            const info = N.info(this.#id);
+            if (info && info[3] && new URL(info[3]).origin !== location.origin) throw crossOrigin();
+            return info ? info[3] : '';
+        }
+        set href(url) { N.go(this.#id, String(url)); }
+        assign(url) { N.go(this.#id, String(url)); }
+        replace(url) { N.go(this.#id, String(url)); }
+        toString() { return this.href; }
+    }
+    function frameWindow(id) {
+        const info = () => N.info(id);
+        const where = new FrameLocation(id);
+        const w = {
+            postMessage(message, options, transfer) {
+                const o = options !== null && typeof options === 'object' ? options : { targetOrigin: options, transfer };
+                const target = targetOf(o.targetOrigin);
+                const via = (j, b, m) => N.post(id, j, b, m, '*');
+                const [json, buffers, moved] = encodeMessage(message, o.transfer, via);
+                N.post(id, json, buffers, moved, target);
+            },
+            get location() { return where; },
+            set location(url) { N.go(id, String(url)); },
+            get parent() { const i = info(); return i ? windowOf(i[0]) ?? w : null; },
+            get top() { const i = info(); return i ? windowOf(i[1]) : null; },
+            get frames() { return w; },
+            get self() { return w; },
+            get window() { return w; },
+            get length() { const i = info(); return i ? i[2] : 0; },
+            get closed() { return !info(); },
+            get opener() { return null; },
+            get document() { throw crossOrigin(); },
+            focus() {},
+            blur() {},
+            close() {},
+        };
+        Object.defineProperty(w, Symbol.toStringTag, { value: 'Window' });
+        return w;
+    }
+    if (selfId) {
+        Object.defineProperty(global, 'parent', { get() { return windowOf(N.info(selfId)[0]) ?? global; }, configurable: true, enumerable: true });
+        Object.defineProperty(global, 'top', { get() { return windowOf(N.info(selfId)[1]); }, configurable: true, enumerable: true });
+        Object.defineProperty(global, 'length', { get() { return N.info(selfId)[2]; }, configurable: true });
+        Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+            get() { return windowOf(N.of(this)); }, configurable: true, enumerable: true,
+        });
+        N.listen((json, buffers, origin, source) => {
+            const back = (j, b, m) => N.post(source, j, b, m, '*');
+            if (json[0] === 'P') toPort(json, buffers, back);
+            else global.dispatchEvent(messageFrom(json, buffers, back, { origin, source: windowOf(source) }));
+        });
+    }
+}
 // The global of a worker: no document and no window; postMessage, close and importScripts of a worker.
 hidden(global, '__setUpWorker', (name) => {
     delete global.__setUpWorker;

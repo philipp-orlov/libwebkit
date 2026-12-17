@@ -14,6 +14,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <script/script.hpp>
 
@@ -44,6 +45,9 @@ enum class ConsoleLevel : std::uint8_t
     Error,
     Debug,
 };
+
+class Bindings;
+struct Message;
 
 /// What the bindings need from the page that shows the document.
 class ScriptHost
@@ -115,7 +119,25 @@ public:
     virtual bool isWorker() const { return false; }
     /// An uncaught error that no error listener canceled (a worker reports it to its owner).
     virtual void uncaughtError(const std::string& message) { (void)message; }
+
+    // Frames. Each page has an id (0: none): the scripts of a frame reach the windows of the others by it (frameHost).
+    virtual std::uint64_t frameId() { return 0; }
+    virtual std::uint64_t parentFrameId() { return 0; }
+    /// The id of the page of an <iframe> of this document, or 0.
+    virtual std::uint64_t frameIdOf(Element& iframe)
+    {
+        (void)iframe;
+        return 0;
+    }
+    virtual std::vector<std::uint64_t> childFrameIds() { return {}; }
+    /// The URL of the document, empty before the first one.
+    virtual std::string frameUrl() { return {}; }
+    /// The bindings of the document: a message from another frame goes to them.
+    virtual Bindings* scriptBindings() { return nullptr; }
 };
+
+/// The page of a frame id, or null when it went.
+ScriptHost* frameHost(std::uint64_t id);
 
 class Bindings final : public ListenerInvoker
 {
@@ -156,6 +178,8 @@ public:
     void characterDataChanged(CharacterData& node, const std::string& oldValue);
     /// After each layout: intersection and resize observers.
     void layoutDone();
+    /// A message from the frame `source` of `origin` (frame.postMessage): the message event at the window.
+    void frameMessage(Message& message, const std::string& origin, std::uint64_t source);
     /// An attribute changed: the "on*" attribute handlers are compiled again on use; custom elements hear of it.
     void attributeChanged(Element& element, Atom name, const std::string* oldValue);
 

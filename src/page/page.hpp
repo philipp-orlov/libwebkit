@@ -130,6 +130,12 @@ public:
     void titleChanged() override;
     void submitForm(Element& form, Element* submitter) override;
     bool click(Element& element) override;
+    std::uint64_t frameId() override { return frameId_; }
+    std::uint64_t parentFrameId() override { return parent_ ? parent_->frameId_ : 0; }
+    std::uint64_t frameIdOf(Element& iframe) override;
+    std::vector<std::uint64_t> childFrameIds() override;
+    std::string frameUrl() override { return doc_ ? doc_->url.href() : std::string(); }
+    Bindings* scriptBindings() override { return bindings_.get(); }
 
     // DocumentClient
     void nodeInserted(Node& node) override;
@@ -214,6 +220,7 @@ private:
     NavigationDelegate* navigationDelegate() const { return parent_ ? nullptr : view_.navigationDelegate; }
     Page* parent_ = nullptr;
     Element* owner_ = nullptr;
+    std::uint64_t frameId_ = 0;
     std::vector<Frame> frames_;
     std::vector<std::unique_ptr<Page>> droppedFrames_;
     /// The frame of an <iframe> under (cx, cy) in this page's viewport, with the point in that frame's viewport.

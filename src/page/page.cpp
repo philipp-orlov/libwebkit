@@ -113,6 +113,24 @@ std::string pickSrcset(std::string_view srcset, float density, float viewportWid
 
 // --------------------------------------------------------------------------------------------------- page ---
 
+namespace {
+
+/// The pages by frame id (the main thread's).
+std::unordered_map<std::uint64_t, Page*>& frameRegistry()
+{
+    static std::unordered_map<std::uint64_t, Page*> pages;
+    return pages;
+}
+
+std::uint64_t registerFrame(Page* page)
+{
+    static std::uint64_t next = 0;
+    frameRegistry()[++next] = page;
+    return next;
+}
+
+}  // namespace
+
 Page::Page(WebView& view, const WebViewConfiguration& configuration, Page* parent, Element* owner)
     : view_(view),
       config_(configuration),
@@ -122,6 +140,7 @@ Page::Page(WebView& view, const WebViewConfiguration& configuration, Page* paren
       loader_(platform_.runLoop(), store_->cookieJar(), parent ? &parent->loader_ : nullptr)
 {
     parent_ = parent;
+    frameId_ = registerFrame(this);
     viewFocused_ = !parent;  // (a frame has the focus when its <iframe> has it)
     if (!config_.userContentController)
         config_.userContentController = std::make_shared<UserContentController>();
@@ -140,6 +159,7 @@ Page::Page(WebView& view, const WebViewConfiguration& configuration, Page* paren
 
 Page::~Page()
 {
+    frameRegistry().erase(frameId_);
     *alive_ = false;
     if (provisional_)
         loader_.cancel(provisional_);
@@ -1942,6 +1962,26 @@ const DisplayList& Page::paint()
 }
 
 // ---------------------------------------------------------------------------------------------------- frames ---
+
+ScriptHost* frameHost(std::uint64_t id)
+{
+    auto it = frameRegistry().find(id);
+    return it == frameRegistry().end() ? nullptr : it->second;
+}
+
+std::uint64_t Page::frameIdOf(Element& iframe)
+{
+    const Page* page = frameOf(iframe);
+    return page ? page->frameId_ : 0;
+}
+
+std::vector<std::uint64_t> Page::childFrameIds()
+{
+    std::vector<std::uint64_t> ids;
+    for (const Frame& f : frames_)
+        ids.push_back(f.page->frameId_);
+    return ids;
+}
 
 Page* Page::frameOf(const Element& iframe) const
 {
