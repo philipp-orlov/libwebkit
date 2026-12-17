@@ -322,6 +322,10 @@ int main()
                        " 'WebkitTransitionTimingFunction', 'webkitTransitionDuration', 'backfaceVisibility', 'WebkitBackfaceVisibility',"
                        " 'perspective', 'transformOrigin', 'animationName'].map((n) => n in st).join())"),
                  "true,true,true,true,true,true,true,true,true");
+        // The names of a style by index.
+        CHECK_EQ(h.run("const sx = document.createElement('p'); sx.style.cssText = 'color: red; width: 1px';"
+                       " console.log([sx.style[0], sx.style[1], sx.style[2]].join())"),
+                 "color,width,");
         // The tokens of a token list by index.
         CHECK_EQ(h.run("const tl = document.createElement('p'); tl.className = 'a b'; console.log([tl.classList[0], tl.classList[1], tl.classList[2]].join())"),
                  "a,b,");

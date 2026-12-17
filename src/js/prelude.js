@@ -83,6 +83,9 @@ URLSearchParams.prototype.values = function () { return this.__entries().map((e)
 CSSStyleDeclaration.prototype[Symbol.iterator] = function* () {
     for (let i = 0; i < this.length; ++i) yield this.item(i);
 };
+// style[0]: the names by index, as for token lists (a computed style has fewer than 256 names).
+for (let i = 0; i < 256; ++i)
+    Object.defineProperty(CSSStyleDeclaration.prototype, i, { get() { return i < this.length ? this.item(i) : undefined; }, configurable: true });
 NodeList.prototype.entries = Array.prototype.entries;
 
 // ------------------------------------------------------------------------------------------------- dataset ---
