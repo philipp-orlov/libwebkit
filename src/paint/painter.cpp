@@ -553,14 +553,47 @@ private:
             out_.gradients.push_back(dg);
             DisplayItem item;
             item.kind = DisplayItem::Kind::Gradient;
-            item.x = px;
-            item.y = py;
-            item.w = pw;
-            item.h = ph;
-            if (r)
-                std::copy(r, r + 4, item.radii);
             item.index = std::uint32_t(out_.gradients.size() - 1);
-            out_.items.push_back(item);
+            // A gradient has no size of its own: the positioning area's, or that of background-size.
+            float tw = pw, th = ph;
+            if (s.sizeKind == BackgroundSizeKind::Lengths) {
+                if (s.sizeW.isSpecified())
+                    tw = s.sizeW.resolve(pw, pw);
+                if (s.sizeH.isSpecified())
+                    th = s.sizeH.resolve(ph, ph);
+            }
+            if (tw <= 0 || th <= 0)
+                return;
+            const float ox = px + s.positionX.resolve(pw - tw, 0), oy = py + s.positionY.resolve(ph - th, 0);
+            if (tw == pw && th == ph && ox == px && oy == py) {
+                item.x = px;
+                item.y = py;
+                item.w = pw;
+                item.h = ph;
+                if (r)
+                    std::copy(r, r + 4, item.radii);
+                out_.items.push_back(item);
+                return;
+            }
+            // Tiles in the box, as many as an image's (a limit keeps small tiles over a large box cheap).
+            const bool rx = s.repeat == BackgroundRepeat::Repeat || s.repeat == BackgroundRepeat::RepeatX;
+            const bool ry = s.repeat == BackgroundRepeat::Repeat || s.repeat == BackgroundRepeat::RepeatY;
+            const float x0 = rx ? ox - std::ceil((ox - x) / tw) * tw : ox, y0 = ry ? oy - std::ceil((oy - y) / th) * th : oy;
+            const int cols = rx ? int(std::ceil((x + w - x0) / tw)) : 1, rows = ry ? int(std::ceil((y + h - y0) / th)) : 1;
+            if (cols <= 0 || rows <= 0 || cols * rows > 1024)
+                return;
+            out_.items.push_back(clip);
+            for (int j = 0; j < rows; ++j)
+                for (int i = 0; i < cols; ++i) {
+                    item.x = x0 + float(i) * tw;
+                    item.y = y0 + float(j) * th;
+                    item.w = tw;
+                    item.h = th;
+                    out_.items.push_back(item);
+                }
+            DisplayItem restore;
+            restore.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(restore);
             return;
         }
         if (!s.image.url || !options_.image)

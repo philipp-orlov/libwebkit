@@ -591,6 +591,21 @@ int main()
         CHECK_EQ(clips, "5,5 10x10;0,0 100x100;");
     }
     {
+        // A gradient is sized, placed and repeated as background-size, -position and -repeat say.
+        Page p("<style>body{margin:0} div{width:100px;height:40px;background-image:linear-gradient(red,blue)}</style><div></div>"
+               "<div style='background-size:400% 2px;background-position:left 100% top 100%;background-repeat:no-repeat'></div>"
+               "<div style='background-size:30px 20px'></div>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string tiles;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Gradient)
+                tiles += std::to_string(std::lround(item.x)) + "," + std::to_string(std::lround(item.y)) + " " +
+                         std::to_string(std::lround(item.w)) + "x" + std::to_string(std::lround(item.h)) + ";";
+        CHECK_EQ(tiles, "0,0 100x40;-300,78 400x2;0,80 30x20;30,80 30x20;60,80 30x20;90,80 30x20;0,100 30x20;30,100 30x20;"
+                        "60,100 30x20;90,100 30x20;");
+    }
+    {
         // A mask shows nothing outside the border box of its element, also of a positioned descendant.
         Page p("<style>body{margin:0} #m{display:inline-block;position:relative;width:50px;height:20px;"
                "mask-image:linear-gradient(black,transparent)} #a{position:absolute;top:100%;left:0;width:50px;height:20px;"
