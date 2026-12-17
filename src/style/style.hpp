@@ -211,6 +211,7 @@ struct SvgStyle
     SvgPaint fill{SvgPaint::Solid, Color::rgb(0, 0, 0), nullptr};
     SvgPaint stroke;
     float strokeWidth = 1;
+    bool strokeWidthPercent = false;  ///< strokeWidth is a percent of the diagonal of the SVG viewport
     float fillOpacity = 1;
     float strokeOpacity = 1;
     bool fillEvenOdd = false;
@@ -390,6 +391,7 @@ struct ComputedStyle
     std::uint8_t lineClamp = 0;
     bool isLink = false;  ///< an <a href> or inside one (for the pointer and the status text)
     bool hasFilterOrClip = false;
+    bool appearanceNone = false;  ///< appearance: none: a control draws no parts of its own (the arrow of a select)
     bool clipEmpty = false;  ///< clip: rect() without an area: an absolutely positioned box does not show
     ContainerType containerType = ContainerType::Normal;
     const char* containerName = nullptr;  ///< the names, each between spaces (" a b "); null: none

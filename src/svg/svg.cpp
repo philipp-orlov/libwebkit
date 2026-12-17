@@ -698,6 +698,8 @@ private:
         paint("fill", out.svg.fill);
         paint("stroke", out.svg.stroke);
         number("stroke-width", out.svg.strokeWidth, false);
+        if (const std::string_view w = trimSpace(attr(e, "stroke-width")); !w.empty())
+            out.svg.strokeWidthPercent = w.back() == '%';
         number("fill-opacity", out.svg.fillOpacity, true);
         number("stroke-opacity", out.svg.strokeOpacity, true);
         if (!attr(e, "opacity").empty())
@@ -1098,12 +1100,13 @@ private:
         // vector-effect: non-scaling-stroke keeps the stroke's width in CSS px.
         const bool fixed = (e.style && e.style->nonScalingStroke) || trimSpace(attr(e, "vector-effect")) == "non-scaling-stroke";
         const float strokeScale = fixed ? 1 : m.scale();
+        const float strokeWidth = state.svg.strokeWidthPercent ? state.svg.strokeWidth * diagonal / 100 : state.svg.strokeWidth;
         if (hitTesting_) {
             // pointer-events: visiblePainted: the fill and the stroke that have a paint, a transparent one too.
-            const float half = std::max(state.svg.strokeWidth * strokeScale / 2, 1.f);
+            const float half = std::max(strokeWidth * strokeScale / 2, 1.f);
             if (!(e.style && e.style->pointerEventsNone) &&
                 ((state.svg.fill.kind != SvgPaint::None && p.contains(point_[0], point_[1], state.svg.fillEvenOdd)) ||
-                 (state.svg.stroke.kind != SvgPaint::None && state.svg.strokeWidth > 0 && p.onStroke(point_[0], point_[1], half))))
+                 (state.svg.stroke.kind != SvgPaint::None && strokeWidth > 0 && p.onStroke(point_[0], point_[1], half))))
                 hit_ = owner_ ? owner_ : &e;
             p.discard();
             return;
@@ -1130,7 +1133,7 @@ private:
             path.fillGradient = -1;
             path.stroke = coverage(state.svg.stroke, path.stroke, state.svg.strokeOpacity);
         }
-        path.strokeWidth = state.svg.strokeWidth * strokeScale;
+        path.strokeWidth = strokeWidth * strokeScale;
         path.dashCount = state.svg.dashCount;
         for (int i = 0; i < path.dashCount; ++i)
             path.dashes[i] = state.svg.dashes[i] * strokeScale;

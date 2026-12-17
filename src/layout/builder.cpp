@@ -481,7 +481,8 @@ private:
             if (chosen)
                 text = chosen->hasAttribute(names::label_attr) ? std::string(chosen->attribute(names::label_attr))
                                                                 : std::string(trimSpace(chosen->textContent()));
-            text += "  \xE2\x8C\x84";
+            if (!s->appearanceNone)
+                text += "  \xE2\x8C\x84";
         } else {
             text = controlValue(e);
             std::string type = asciiLower(inputType(e));

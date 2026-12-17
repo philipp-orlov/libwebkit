@@ -203,6 +203,7 @@ int main()
         "<text id='t' x='100' y='50' font-size='40' font-family='Helvetica' text-anchor='middle' dominant-baseline='central' "
         "fill='rgb(255,0,0)'>HH<tspan id='n' fill='rgb(0,128,0)'>H</tspan></text>"
         "<line x1='0' x2='200' y1='90' y2='90' stroke='rgb(0,0,255)' stroke-width='4' stroke-dasharray='20 20'/>"
+        "<line x1='0' x2='40' y1='50' y2='50' stroke='rgb(128,0,128)' style='stroke-width:10%'/>"
         "<rect id='z' x='150' y='0' width='40' height='20' fill='transparent'/>"
         "<circle id='c' cx='20' cy='20' r='10' fill='rgb(0,128,0)' style='pointer-events:none'/>"
         "<path id='p' d='M60 5h20v10h-20z' fill='none' stroke='rgb(0,0,0)' stroke-width='4'/></svg>",
@@ -232,6 +233,10 @@ int main()
         CHECK_EQ(pixel(textShot, 10, 90), "0,0,255");      // a dash
         CHECK_EQ(pixel(textShot, 30, 90), "255,255,255");  // a gap
         CHECK_EQ(pixel(textShot, 50, 90), "0,0,255");
+        // stroke-width: 10% of the diagonal of the viewport (158 / 10: from y 42 to y 58).
+        CHECK_EQ(pixel(textShot, 20, 44), "128,0,128");
+        CHECK_EQ(pixel(textShot, 20, 56), "128,0,128");
+        CHECK_EQ(pixel(textShot, 20, 39), "255,255,255");
     }
     std::string hits;
     textView.evaluateJavaScript("[[160, 10], [20, 20], [100, 50], [130, 50], [5, 60], [61, 10], [70, 10]].map(p => document.elementFromPoint(p[0], p[1]).id).join()",

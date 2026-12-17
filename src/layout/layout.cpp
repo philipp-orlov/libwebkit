@@ -806,8 +806,13 @@ void elementRects(const Element& element, std::vector<Rect>& out)
     if (!b)
         return;
     float ox = 0, oy = 0;
-    if (b->parent)
+    if (b->parent) {
         boxOrigin(b->parent, ox, oy);
+        float sx, sy;
+        scrollOf(b->parent, sx, sy);  // (a child of a scroll container moves with its content)
+        ox -= sx;
+        oy -= sy;
+    }
     fragmentRects(b, ox, oy, out);
 }
 

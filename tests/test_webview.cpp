@@ -757,6 +757,40 @@ int main()
         view.mouseMove(410, 200, 0);
         CHECK_EQ(eval(view, "log.join() + ' ' + s.hasPointerCapture(1)"), std::string("\"down true,move 300,up 400 false\""));
     }
+    {
+        // What the Angular Material pages need of the script interfaces.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<body style='margin:0'><div id=h style='width:50px;height:50px'></div>"
+                                "<div id=c style='height:100px;overflow:auto'><div style='height:500px'></div><p id=t style='margin:0;height:20px'></p>"
+                                "<div style='height:500px'></div></div><select id=a style='appearance:none'><option>One</select>"
+                                "<select id=b><option>One</select><script>window.log = [];"
+                                " for (const n of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointerout', 'pointerleave', 'mouseout', 'mouseleave'])"
+                                " h.addEventListener(n, () => log.push(n));</script>",
+                                base + "/material");
+        });
+        // An operation of an interface is enumerable (zone.js lists them with for-in).
+        CHECK_EQ(eval(view, "(() => { const l = []; for (const k in MutationObserver.prototype) l.push(k); return l.includes('observe'); })()"),
+                 std::string("true"));
+        // No touch handlers on a desktop.
+        CHECK_EQ(eval(view, "'ontouchstart' in window || 'ontouchstart' in document.body"), std::string("false"));
+        // scrollIntoView scrolls the scroll container of the element.
+        CHECK_EQ(eval(view, "t.scrollIntoView(); c.scrollTop + ' ' + Math.round(t.getBoundingClientRect().top - c.getBoundingClientRect().top)"),
+                 std::string("\"500 0\""));
+        CHECK_EQ(eval(view, "c.scrollTop = 0; t.scrollIntoView({block: 'end'}); c.scrollTop"), std::string("420"));
+        // The pointer events of a hover change go before its mouse events.
+        view.mouseMove(10, 10, 0);
+        view.mouseMove(10, 400, 0);
+        CHECK_EQ(eval(view, "log.join()"),
+                 std::string("\"pointerover,pointerenter,mouseover,mouseenter,pointerout,pointerleave,mouseout,mouseleave\""));
+        // appearance: none: a select without the arrow of the engine is narrower.
+        CHECK_EQ(eval(view, "a.getBoundingClientRect().width < b.getBoundingClientRect().width"), std::string("true"));
+    }
 
     server.stop();
     serverThread.join();

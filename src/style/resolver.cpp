@@ -2016,9 +2016,11 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     }
     case P::Quotes:
     case P::CounterReset:
+    case P::Appearance:
+        s.appearanceNone = keyword(t, n, {"none"}) == 0;
+        return true;
     case P::CounterIncrement:
     case P::Resize:
-    case P::Appearance:
     case P::ColumnCount:
     case P::Isolation:
     case P::Contain:
@@ -2043,11 +2045,13 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         Length l;
         if (css::parseNumber(t, n, v) && v >= 0) {
             ownSvg(c).strokeWidth = float(v);
+            ownSvg(c).strokeWidthPercent = false;
             return true;
         }
-        if (!length(c, t, n, l, false) || l.kind != Length::Fixed)
+        if (!length(c, t, n, l, false) || (l.kind != Length::Fixed && l.kind != Length::Percent))
             return false;
-        ownSvg(c).strokeWidth = l.px;
+        ownSvg(c).strokeWidth = l.kind == Length::Percent ? l.percent : l.px;
+        ownSvg(c).strokeWidthPercent = l.kind == Length::Percent;
         return true;
     }
     case P::FillOpacity:
@@ -2324,6 +2328,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::Filter:
     case P::ClipPath: d.hasFilterOrClip = s.hasFilterOrClip; break;
     case P::Clip: d.clipEmpty = s.clipEmpty; break;
+    case P::Appearance: d.appearanceNone = s.appearanceNone; break;
     default: break;
     }
 }
