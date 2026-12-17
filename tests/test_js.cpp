@@ -250,6 +250,18 @@ int main()
                  "null true true|1 2|id p null|true false|NotFoundError");
     }
     {
+        // window.event is the event whose listener runs, also in a nested dispatch; undefined outside.
+        Host h("<p id=p>x</p>");
+        CHECK_EQ(h.run("const p = document.getElementById('p'); const seen = [];"
+                       " p.addEventListener('outer', (e) => { seen.push(window.event === e); p.dispatchEvent(new Event('inner'));"
+                       " seen.push(event === e); });"
+                       " p.addEventListener('inner', (e) => seen.push(event.type));"
+                       " p.setAttribute('onclick', 'seen.push(event.type)'); p.click();"
+                       " p.dispatchEvent(new Event('outer')); console.log(seen.join(), typeof window.event);"
+                       " window.event = 5; console.log(window.event)"),
+                 "click,true,inner,true undefined|5");
+    }
+    {
         // window.name holds a string.
         Host h("<p>x</p>");
         CHECK_EQ(h.run("window.name = 45; const a = typeof name + ' ' + name.match(/4/)[0]; name = null;"

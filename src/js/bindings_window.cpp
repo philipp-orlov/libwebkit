@@ -255,6 +255,11 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                  return Value();
              });
     g.defineProperty("status", str(""), script::PropertyFlags::Default);
+    // window.event: replaceable, as the web has it (a page may declare its own `event`).
+    accessor(g, "event", [this](CallInfo&) { return currentEvent; }, [this](CallInfo& c) {
+        global.defineProperty("event", c.arg(0), script::PropertyFlags::Default);
+        return Value();
+    });
     // import() in a classic script reads `%module` from the global (a module gets its own): it resolves by the URL of
     // the running script, else by the document's base URL.
     Value classic = ctx.object();

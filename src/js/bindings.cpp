@@ -420,6 +420,9 @@ void Bindings::invoke(EventTarget& currentTarget, Event& event, Listener& listen
         return;
     Value thisValue = d.wrap(&currentTarget);
     Value ev = d.wrap(&event);
+    Value outerEvent = d.currentEvent;
+    Node* targetNode = currentTarget.asNode();
+    d.currentEvent = targetNode && targetNode->root()->isShadowRoot() ? Value::undefined() : ev;
     d.enter();
     d.guarded([&] {
         Value result;
@@ -442,6 +445,7 @@ void Bindings::invoke(EventTarget& currentTarget, Event& event, Listener& listen
         if (listener.attribute && result.isBool() && !result.toBool() && event.cancelable)
             event.defaultPrevented = true;
     });
+    d.currentEvent = outerEvent;
     d.leave();
     if (d.scriptDepth == 0)
         d.microtaskCheckpoint();

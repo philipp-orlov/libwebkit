@@ -181,6 +181,7 @@ struct Bindings::Impl
     void accessor(Value& object, std::string_view name, script::NativeFunction get, script::NativeFunction set = nullptr);
     Value makeClass(std::string_view name, Value& proto, const Value& parentProto, script::NativeFunction ctor = nullptr);
     std::string windowName;  ///< window.name
+    Value currentEvent = Value::undefined();  ///< window.event: the event whose listener runs (undefined in a shadow tree)
     std::string classNames;  ///< of makeClass, comma-separated: their prototypes get a Symbol.toStringTag after the prelude
     [[noreturn]] void throwDom(std::string_view name, std::string_view message);
     [[noreturn]] void throwType(std::string_view message);
