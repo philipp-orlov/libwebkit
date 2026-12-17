@@ -119,6 +119,10 @@ int main()
                "hhh iii jjj kkk lll mmm nnn ooo ppp</div>", 400);
         CHECK(p.result.documentWidth == 400);
         CHECK_EQ(p.rect("#f"), "0,0 200x48");
+        // A <button> with display:flex lays out its children as flex items.
+        Page b("<style>body{margin:0} button{display:flex;padding:0;border:0;margin:0;font-size:16px}</style>"
+               "<button><span>ab</span><i id=i style='display:block;width:20px;height:10px'></i></button>");
+        CHECK_EQ(b.rect("#i").substr(0, b.rect("#i").find(',')), "16");
     }
     {
         // Grid: fixed, fr, spans, areas.

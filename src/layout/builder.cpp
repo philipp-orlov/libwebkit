@@ -407,10 +407,17 @@ private:
             b->control = c;
             return b;
         }
-        b = newBox(ctx_, BoxKind::Block, s, &e);
+        // A <button> lays out its children as its display says (flex, grid), other controls as a block.
+        const Display d = s->display;
+        const bool button = c == Control::Button && e.hasTag(names::button);
+        const BoxKind kind = !button                                             ? BoxKind::Block
+                             : d == Display::Flex || d == Display::InlineFlex ? BoxKind::Flex
+                             : d == Display::Grid || d == Display::InlineGrid ? BoxKind::Grid
+                                                                              : BoxKind::Block;
+        b = newBox(ctx_, kind, s, &e);
         b->control = c;
         b->bfcRoot = true;
-        if (c == Control::Button && e.hasTag(names::button))
+        if (button)
             return b;  // its children are its content
         std::string text;
         bool placeholder = false;
