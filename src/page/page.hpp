@@ -243,6 +243,8 @@ private:
     mem::Arena styleArena_, layoutArena_;
     std::uint64_t laidOutVersion_ = ~std::uint64_t(0);
     std::uint64_t epoch_ = 1, laidOutEpoch_ = 0;
+    /// Changes that need a new layout but keep the styles (an image arrived).
+    std::uint64_t layoutEpoch_ = 1, laidOutLayoutEpoch_ = 0;
     css::MediaEnvironment media_;
     DisplayList displayList_;
     bool frameScheduled_ = false;

@@ -1089,7 +1089,8 @@ void Page::imageArrived(const std::shared_ptr<ImageResource>& resource)
             ++it;
         }
     }
-    ++epoch_;
+    // An image changes the size of its <img>, not any style.
+    ++layoutEpoch_;
     invalidate();
     const std::uint64_t gen = generation_;
     for (const Ref<Element>& e : done) {
@@ -1523,20 +1524,29 @@ LayoutBox* Page::updateLayout()
 {
     if (!doc_)
         return nullptr;
-    if (doc_->version == laidOutVersion_ && epoch_ == laidOutEpoch_)
+    const bool stylesValid = doc_->version == laidOutVersion_ && epoch_ == laidOutEpoch_;
+    if (stylesValid && layoutEpoch_ == laidOutLayoutEpoch_)
         return layoutResult.root;
-    std::vector<std::shared_ptr<css::StyleSheet>> sheets;
-    collectSheets(sheets);
-    StyleEnvironment env;
-    env.media = media();
-    env.minimumFontSize = config_.minimumFontSize;
     layoutResult = LayoutResult();
     layoutArena_.reset();
-    styleArena_.reset();
-    StyleResolver(*doc_, env, styleArena_, sheets).resolveDocument();
+    if (stylesValid) {
+        // The styles stay; the boxes are about to be made again.
+        for (Node* n = doc_->firstChild(); n; n = n->traverseNextShadowIncluding())
+            if (Element* e = toElement(n))
+                e->box = nullptr;
+    } else {
+        std::vector<std::shared_ptr<css::StyleSheet>> sheets;
+        collectSheets(sheets);
+        StyleEnvironment env;
+        env.media = media();
+        env.minimumFontSize = config_.minimumFontSize;
+        styleArena_.reset();
+        StyleResolver(*doc_, env, styleArena_, sheets).resolveDocument();
+    }
     layoutResult = layoutDocument(*doc_, layoutArena_, platform_, viewportWidth(), viewportHeight());
     laidOutVersion_ = doc_->version;
     laidOutEpoch_ = epoch_;
+    laidOutLayoutEpoch_ = layoutEpoch_;
     clampScroll();
     needsPaint_ = true;
     laidOut_ = true;

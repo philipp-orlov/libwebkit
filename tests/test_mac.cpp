@@ -175,5 +175,21 @@ int main()
         CHECK_EQ(pixel(svgShot, 190, 8), "255,255,255");   // the right half does not
         CHECK_EQ(pixel(svgShot, 180, 28), "0,0,255");      // a gradient mask is left out: the background shows
     }
+    // An image that arrives after a layout: the next layout has its size (the styles stay).
+    WebView imgView(cfg);
+    Done imgDone;
+    imgView.navigationDelegate = &imgDone;
+    imgView.setFrame(200, 100);
+    imgView.loadHTMLString("<body style='margin:0'><img id=i src=\"data:image/svg+xml,<svg xmlns=%27http://www.w3.org/2000/svg%27 "
+                           "width=%2730%27 height=%2720%27></svg>\"><script>window.before = document.getElementById('i').offsetWidth</script>",
+                           "about:blank");
+    runUntil(mac.runLoop(), [&] { return imgDone.finished; });
+    std::string sizes;
+    imgView.evaluateJavaScript("const i = document.getElementById('i'); before + ' ' + i.offsetWidth + 'x' + i.offsetHeight",
+                               [&](const std::string& result, const Error* error) {
+                                   sizes = error ? "error: " + error->description : result;
+                               });
+    runUntil(mac.runLoop(), [&] { return !sizes.empty(); });
+    CHECK_EQ(sizes, "\"0 30x20\"");
     return check::finish("mac");
 }
