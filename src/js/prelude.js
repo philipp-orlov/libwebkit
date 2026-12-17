@@ -2188,7 +2188,29 @@ hidden(Element.prototype, 'checkVisibility', function checkVisibility(options) {
             enumerable: true,
         });
     }
+    // Nothing is buffered, played or seekable: empty time ranges.
+    class TimeRanges {
+        constructor(k) { if (k !== key) throw new TypeError('Illegal constructor'); }
+        get length() { return 0; }
+        start(i) { throw new DOMException('The index ' + i + ' is not in the ranges.', 'IndexSizeError'); }
+        end(i) { throw new DOMException('The index ' + i + ' is not in the ranges.', 'IndexSizeError'); }
+        get [Symbol.toStringTag]() { return 'TimeRanges'; }
+    }
+    define('TimeRanges', TimeRanges);
+    for (const prop of ['buffered', 'played', 'seekable'])
+        Object.defineProperty(HTMLMediaElement.prototype, prop, { get() { return new TimeRanges(key); }, configurable: true, enumerable: true });
 }
+
+// ------------------------------------------------------------------------------------------- web authentication ---
+// No authenticator: PublicKeyCredential says so, and scripts that test for it take their other way.
+class PublicKeyCredential {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    static isUserVerifyingPlatformAuthenticatorAvailable() { return Promise.resolve(false); }
+    static isConditionalMediationAvailable() { return Promise.resolve(false); }
+    static getClientCapabilities() { return Promise.resolve({}); }
+    get [Symbol.toStringTag]() { return 'PublicKeyCredential'; }
+}
+define('PublicKeyCredential', PublicKeyCredential);
 
 // ------------------------------------------------------------------------------------------- cookieStore ---
 // The Cookie Store API on document.cookie: the names and values of the cookies that the page can read.

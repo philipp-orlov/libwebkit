@@ -322,6 +322,13 @@ int main()
                        " 'WebkitTransitionTimingFunction', 'webkitTransitionDuration', 'backfaceVisibility', 'WebkitBackfaceVisibility',"
                        " 'perspective', 'transformOrigin', 'animationName'].map((n) => n in st).join())"),
                  "true,true,true,true,true,true,true,true,true");
+        // A media element has empty time ranges; PublicKeyCredential says that no authenticator is there.
+        CHECK_EQ(h.run("const vd = document.createElement('video'); let pk = []; PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()"
+                       ".then((v) => pk.push(v)); PublicKeyCredential.getClientCapabilities().then((v) => pk.push(JSON.stringify(v)));"
+                       " let ie; try { vd.played.start(0); } catch (e) { ie = e.name; }"
+                       " Promise.resolve().then(() => console.log([vd.played.length, vd.buffered.length, vd.seekable.length,"
+                       " Object.prototype.toString.call(vd.buffered), ie, ...pk].join()))"),
+                 "0,0,0,[object TimeRanges],IndexSizeError,false,{}");
         // The names of a style by index.
         CHECK_EQ(h.run("const sx = document.createElement('p'); sx.style.cssText = 'color: red; width: 1px';"
                        " console.log([sx.style[0], sx.style[1], sx.style[2]].join())"),
