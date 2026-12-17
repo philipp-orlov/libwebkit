@@ -628,6 +628,22 @@ void extents(LayoutBox* b, float& right, float& bottom)
         extents(c, cr, cb);
         if (c->style && c->style->position == Position::Fixed && !c->anonymous)
             continue;
+        if (c->style && c->style->transform && !c->anonymous) {
+            // The box as it is painted: transformed about its center.
+            const Transform& t = *c->style->transform;
+            const float rad = t.rotate * float(M_PI) / 180, cs = std::cos(rad), sn = std::sin(rad);
+            const float cx = c->w / 2, cy = c->h / 2;
+            const float tx = t.translateX.resolve(c->w, 0), ty = t.translateY.resolve(c->h, 0);
+            float mr = -1e30f, mb = -1e30f;
+            for (const float px : {0.f, cr})
+                for (const float py : {0.f, cb}) {
+                    const float dx = (px - cx) * t.scaleX, dy = (py - cy) * t.scaleY;
+                    mr = std::max(mr, cx + tx + cs * dx - sn * dy);
+                    mb = std::max(mb, cy + ty + sn * dx + cs * dy);
+                }
+            cr = mr;
+            cb = mb;
+        }
         r = std::max(r, c->x + cr);
         bt = std::max(bt, c->y + cb);
     }

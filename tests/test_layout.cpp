@@ -119,6 +119,12 @@ int main()
         Page p("<style>body{margin:0}</style><div id=f style='display:flex;width:200px'>aaa bbb ccc ddd eee fff ggg "
                "hhh iii jjj kkk lll mmm nnn ooo ppp</div>", 400);
         CHECK(p.result.documentWidth == 400);
+        // A transformed box widens the page as it is painted: centered, it does not; moved right, it does.
+        Page tc("<style>body{margin:0}</style><div style='position:relative'><i style='position:absolute;left:50%;"
+                "width:970px;height:10px;transform:translateX(-50%)'></i></div>", 1200);
+        CHECK(tc.result.documentWidth == 1200);
+        Page tm("<style>body{margin:0}</style><div style='width:800px;height:10px;transform:translateX(100px)'></div>", 800);
+        CHECK(tm.result.documentWidth == 900);
         CHECK_EQ(p.rect("#f"), "0,0 200x48");
         // <center> and align=center center a block or table whose margins are not auto (with its margins), and not
         // one in a box that sets text-align again.

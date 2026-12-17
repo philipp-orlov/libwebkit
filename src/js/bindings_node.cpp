@@ -1216,7 +1216,7 @@ void Bindings::Impl::installNodes()
                 return e->afterStyle;
             return e->style;
         };
-        auto read = [computedStyleOf](StyleRef& r, const std::string& name) -> std::string {
+        auto read = [this, computedStyleOf](StyleRef& r, const std::string& name) -> std::string {
             Element* e = static_cast<Element*>(r.element.get());
             if (r.computed) {
                 const ComputedStyle* s = computedStyleOf(r);
@@ -1232,7 +1232,14 @@ void Bindings::Impl::installNodes()
                     }
                     return std::string();
                 }
-                return computedValue(*s, name);
+                if (name == "transform" && s->transform && r.pseudo.empty()) {
+                    // Percentages of the box.
+                    host.updateLayout();
+                    s = computedStyleOf(r);
+                    if (s && s->transform && e->box)
+                        return transformText(*s->transform, e->box->w, e->box->h);
+                }
+                return s ? computedValue(*s, name) : std::string();
             }
             const css::DeclarationBlock* block = e->inlineStyle();
             return block ? css::blockPropertyValue(*block, name) : std::string();

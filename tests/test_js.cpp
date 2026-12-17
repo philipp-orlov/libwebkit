@@ -298,6 +298,10 @@ int main()
     {
         // Layout through the bindings.
         Host h("<style>body{margin:0} #b{width:100px;height:50px;margin-left:10px}</style><div id=b></div>");
+        CHECK_EQ(h.run("const cs = (s) => { const d = document.createElement('div'); d.style.cssText = 'width:200px;height:10px;' + s;"
+                       " document.body.append(d); return getComputedStyle(d).transform; };"
+                       "console.log(cs('transform:translateX(-50%)'), cs(''), cs('transform:rotate(90deg) scale(2)'))"),
+                 "matrix(1, 0, 0, 1, -100, 0) none matrix(0, 2, -2, 0, 0, 0)");
         CHECK_EQ(h.run("const r = document.getElementById('b').getBoundingClientRect(); console.log(r.x, r.y, r.width, r.height)"),
                  "10 0 100 50");
         CHECK_EQ(h.run("console.log(getComputedStyle(document.getElementById('b')).width, document.getElementById('b').offsetWidth)"),

@@ -3255,6 +3255,20 @@ const char* alignText(Align a)
 
 }  // namespace
 
+std::string transformText(const Transform& t, float width, float height)
+{
+    const double rad = double(t.rotate) * M_PI / 180, cs = std::cos(rad), sn = std::sin(rad);
+    const double m[6] = {cs * t.scaleX, sn * t.scaleX, -sn * t.scaleY, cs * t.scaleY, t.translateX.resolve(width, 0),
+                         t.translateY.resolve(height, 0)};
+    std::string out = "matrix(";
+    for (int i = 0; i < 6; ++i) {
+        if (i)
+            out += ", ";
+        out += formatNumber(std::round(m[i] * 1e6) / 1e6);  // (no 6.1e-17 for a cosine of 0)
+    }
+    return out + ")";
+}
+
 std::string computedValue(const ComputedStyle& s, std::string_view property)
 {
     using P = PropertyId;
@@ -3385,7 +3399,7 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
     }
     case P::PointerEvents: return s.pointerEventsNone ? "none" : "auto";
     case P::MaskImage: return s.masked ? "url()" : "none";
-    case P::Transform: return s.transform ? "matrix()" : "none";
+    case P::Transform: return s.transform ? transformText(*s.transform, 0, 0) : "none";
     case P::Direction: return s.rtl ? "rtl" : "ltr";
     case P::ListStyleType: {
         static const char* n[] = {"none", "disc", "circle", "square", "decimal", "decimal-leading-zero", "lower-alpha",

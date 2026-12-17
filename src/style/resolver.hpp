@@ -55,6 +55,9 @@ void inheritStyle(ComputedStyle& style, const ComputedStyle& parent);
 bool validateStyleValue(css::PropertyId id, const css::Token* tokens, std::size_t count);
 void registerStyleValidator();
 
+/// The transform as matrix(a, b, c, d, e, f), with percentages of a box of width x height.
+std::string transformText(const Transform& transform, float width, float height);
+
 /// getComputedStyle: the value of a property of a computed style, as text.
 std::string computedValue(const ComputedStyle& style, std::string_view property);
 
