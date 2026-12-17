@@ -803,9 +803,16 @@ bool matchSimple(const SimpleSelector& s, const Element& e, const MatchContext& 
             return e.localName() == s.name;
         return equalsIgnoringCase(e.localName().view(), s.name.view());
     case Match::Id:
-        return e.id() == s.name;
+        // (In quirks mode ids and classes match in any case.)
+        return e.id() == s.name || (e.document().quirksMode && equalsIgnoringCase(e.id().view(), s.name.view()));
     case Match::Class:
-        return e.hasClass(s.name);
+        if (e.hasClass(s.name))
+            return true;
+        if (e.document().quirksMode)
+            for (Atom c : e.classes())
+                if (equalsIgnoringCase(c.view(), s.name.view()))
+                    return true;
+        return false;
     case Match::PseudoClass:
         return matchPseudo(s, e, ctx);
     case Match::PseudoElement:

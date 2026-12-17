@@ -154,6 +154,16 @@ int main()
         CHECK(!s.doc->quirksMode);
         CHECK(s.value("#t", "text-align") != "start");
         CHECK_EQ(s.value("#t", "font-size"), "20px");
+        // In quirks mode ids and classes match in any case, also those of ancestors; in standards mode they do not.
+        const char* css = ".foo { width: 1px } #BAR { height: 2px } .OUT .in { margin-left: 3px }";
+        Page qc("<div class=Foo id=bar><p class=in id=p></p></div><div class=out><p class=in id=p2></p></div>", css);
+        CHECK_EQ(qc.value("#bar", "width"), "1px");
+        CHECK_EQ(qc.value("#bar", "height"), "2px");
+        CHECK_EQ(qc.value("#p2", "margin-left"), "3px");
+        Page sc("<!doctype html><div class=Foo id=bar></div><div class=out><p class=in id=p2></p></div>", css);
+        CHECK_EQ(sc.value("#bar", "width"), "auto");
+        CHECK_EQ(sc.value("#bar", "height"), "auto");
+        CHECK_EQ(sc.value("#p2", "margin-left"), "0px");
     }
     {
         Page p("<div id=a class=c><span>s</span><em style='color: green !important'>e</em></div>",

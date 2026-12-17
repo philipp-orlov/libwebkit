@@ -2392,6 +2392,18 @@ struct StyleResolver::Impl
 
     Impl(Document& d, const StyleEnvironment& e, mem::Arena& a) : doc(d), env(e), arena(a) {}
 
+    /// The key of an id or class in the buckets: in quirks mode, where they match in any case, the lower-case name.
+    const AtomData* quirksKey(const AtomData* name)
+    {
+        if (!doc.quirksMode || !name)
+            return name;
+        const std::string_view v(name->chars, name->length);
+        if (std::none_of(v.begin(), v.end(), [](char c) { return c >= 'A' && c <= 'Z'; }))
+            return name;
+        return doc.atoms().internLower(v).data();
+    }
+    Atom quirksKey(Atom name) { return Atom(quirksKey(name.data())); }
+
     void addSheet(const css::StyleSheet& sheet, bool userAgent, int depth)
     {
         addSheet(sheet, userAgent, depth, userAgent ? ua : author);
@@ -2443,8 +2455,8 @@ struct StyleResolver::Impl
                 ref.multi = keys.size() > 1;
                 for (const BucketKey& key : keys) {
                     switch (key.match) {
-                    case css::Match::Id: into.byId[key.name].push_back(ref); break;
-                    case css::Match::Class: into.byClass[key.name].push_back(ref); break;
+                    case css::Match::Id: into.byId[quirksKey(key.name)].push_back(ref); break;
+                    case css::Match::Class: into.byClass[quirksKey(key.name)].push_back(ref); break;
                     case css::Match::AttrExists: into.byAttribute[key.name].push_back(ref); break;
                     case css::Match::Tag: into.byTag[key.name].push_back(ref); break;
                     default: into.root.push_back(ref); break;
@@ -2539,9 +2551,9 @@ struct StyleResolver::Impl
                 if (it != map.end())
                     consider(it->second, context);
             };
-            lookup(set.byId, e.id());
+            lookup(set.byId, quirksKey(e.id()));
             for (Atom c : e.classes())
-                lookup(set.byClass, c);
+                lookup(set.byClass, quirksKey(c));
             lookup(set.byTag, e.localName());
             if (!set.byAttribute.empty())
                 for (const Attribute& a : e.attributes()) {
