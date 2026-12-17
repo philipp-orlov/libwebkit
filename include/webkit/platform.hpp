@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace webkit {
@@ -78,8 +79,10 @@ public:
     virtual ~FontBackend() = default;
     /// A font for the description; the backend keeps it (the engine does not delete it).
     virtual Font* font(const FontDescription& description) = 0;
-    /// A web font (@font-face) from its file. False when the data is not a font the system can read.
-    virtual bool registerFont(const std::string& family, int weight, bool italic, const std::string& data) = 0;
+    /// A web font (@font-face) from its file, for the characters in `ranges` (first and last; empty for all). False when
+    /// the data is not a font the system can read.
+    virtual bool registerFont(const std::string& family, int weight, bool italic, const std::string& data,
+                              const std::vector<std::pair<char32_t, char32_t>>& ranges) = 0;
 };
 
 // -------------------------------------------------------------------------------------------------- images ---

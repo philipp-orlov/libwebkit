@@ -1004,7 +1004,7 @@ void Page::loadFonts(const std::shared_ptr<css::StyleSheet>& sheet)
                 return;
             auto self = weak.lock();
             loadResource(face.sources[i], [this, face, i, self](ResourceResponse&& r) {
-                if (r.ok() && platform_.fonts().registerFont(face.family, face.weight, face.italic, r.body)) {
+                if (r.ok() && platform_.fonts().registerFont(face.family, face.weight, face.italic, r.body, face.ranges)) {
                     ++epoch_;
                     invalidate();
                     return;

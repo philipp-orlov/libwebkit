@@ -4,6 +4,7 @@
 #include "css/parser.hpp"
 
 #include <algorithm>
+#include <cctype>
 
 #include "base/string.hpp"
 #include "css/values.hpp"
@@ -559,6 +560,41 @@ private:
             s_.imports.push_back(std::move(rule));
     }
 
+    /// The ranges of "U+0-7F, U+0400-04FF, U+4??" at `p`; the text ends at the first other character.
+    static std::vector<std::pair<char32_t, char32_t>> unicodeRanges(const char* p)
+    {
+        std::vector<std::pair<char32_t, char32_t>> out;
+        auto hex = [&p](char32_t& first, char32_t& last) {
+            int n = 0;
+            first = last = 0;
+            for (; n < 6 && (std::isxdigit(static_cast<unsigned char>(*p)) || *p == '?'); ++n, ++p) {
+                const char32_t d = *p == '?' ? 0 : char32_t(std::isdigit(static_cast<unsigned char>(*p)) ? *p - '0' : (*p | 0x20) - 'a' + 10);
+                first = first * 16 + d;
+                last = last * 16 + (*p == '?' ? 15 : d);
+            }
+            return n > 0;
+        };
+        for (;;) {
+            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',')
+                ++p;
+            if ((*p | 0x20) != 'u' || p[1] != '+')
+                break;
+            p += 2;
+            char32_t first, last, a, b;
+            if (!hex(first, last))
+                break;
+            if (*p == '-') {
+                ++p;
+                if (!hex(a, b))
+                    break;
+                last = b;
+            }
+            if (first <= last)
+                out.emplace_back(first, last);
+        }
+        return out;
+    }
+
     void fontFace(std::size_t b, std::size_t e)
     {
         FontFaceRule face;
@@ -587,6 +623,8 @@ private:
                     }
                     face.family = text;
                 } else if (prop == "src") {
+                    // The last declaration counts. A source in a format the system does not read (EOT, SVG) is left out.
+                    face.sources.clear();
                     for (std::size_t x = v; x < j; ++x) {
                         if (t()[x].type == TokenType::Url)
                             face.sources.push_back(Url::parse(t()[x].text, &s_.baseUrl));
@@ -594,6 +632,12 @@ private:
                             std::size_t s = skipSpace(t(), x + 1, j);
                             if (s < j && t()[s].type == TokenType::String)
                                 face.sources.push_back(Url::parse(t()[s].text, &s_.baseUrl));
+                        } else if (t()[x].type == TokenType::Function && equalsIgnoringCase(t()[x].text, "format") &&
+                                   !face.sources.empty()) {
+                            std::size_t s = skipSpace(t(), x + 1, j);
+                            if (s < j && (t()[s].type == TokenType::String || t()[s].type == TokenType::Ident) &&
+                                (equalsIgnoringCase(t()[s].text, "embedded-opentype") || equalsIgnoringCase(t()[s].text, "svg")))
+                                face.sources.pop_back();
                         }
                     }
                 } else if (prop == "font-weight" && v < j) {
@@ -604,6 +648,9 @@ private:
                 } else if (prop == "font-style" && v < j) {
                     face.italic = t()[v].type == TokenType::Ident &&
                                   (equalsIgnoringCase(t()[v].text, "italic") || equalsIgnoringCase(t()[v].text, "oblique"));
+                } else if (prop == "unicode-range" && v < j && t()[v].type == TokenType::Ident) {
+                    // The tokens do not keep the hex digits: read the text from the first "U" on.
+                    face.ranges = unicodeRanges(t()[v].text.data());
                 }
             }
             k = j + 1;

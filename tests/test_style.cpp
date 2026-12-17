@@ -356,5 +356,22 @@ int main()
         CHECK(e && e->beforeStyle && std::string(e->beforeStyle->content) == "A");
         CHECK(e && !e->afterStyle);
     }
+    {
+        // The unicode-range of a font face: ranges, single characters and "?" digits.
+        // Of two src declarations the last; no source in the formats the system does not read.
+        Page p("<p>x</p>", "@font-face { font-family: F; src: url(f.eot); src: url('f.eot?#iefix') format('embedded-opentype'), "
+                           "url(f.woff2) format('woff2'), url('f.ttf') format(\"truetype\"), url(f.svg#F) format('svg');"
+                           " unicode-range: U+0000-00FF, u+131,U+4??; font-weight: 700 }");
+        const std::vector<css::FontFaceRule>& faces = p.sheets[0]->fontFaces;
+        CHECK(faces.size() == 1 && faces[0].weight == 700 && faces[0].ranges.size() == 3);
+        CHECK(faces.size() == 1 && faces[0].sources.size() == 2);
+        if (faces.size() == 1 && faces[0].sources.size() == 2)
+            CHECK_EQ(faces[0].sources[0].href() + " " + faces[0].sources[1].href(), "http://h/f.woff2 http://h/f.ttf");
+        if (faces.size() == 1 && faces[0].ranges.size() == 3) {
+            CHECK(faces[0].ranges[0] == std::make_pair(char32_t(0), char32_t(0xFF)));
+            CHECK(faces[0].ranges[1] == std::make_pair(char32_t(0x131), char32_t(0x131)));
+            CHECK(faces[0].ranges[2] == std::make_pair(char32_t(0x400), char32_t(0x4FF)));
+        }
+    }
     return check::finish("style");
 }

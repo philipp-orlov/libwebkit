@@ -202,14 +202,18 @@ public:
         return out;
     }
 
-    bool registerFont(const std::string& family, int weight, bool italic, const std::string& data) override
+    bool registerFont(const std::string& family, int weight, bool italic, const std::string& data,
+                      const std::vector<std::pair<char32_t, char32_t>>& ranges) override
     {
         CF<CFDataRef> bytes(CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(data.data()), CFIndex(data.size())));
         CTFontDescriptorRef descriptor = CTFontManagerCreateFontDescriptorFromData(bytes);
         if (!descriptor)
             return false;
+        bool latin = ranges.empty();
+        for (const auto& [first, last] : ranges)
+            latin = latin || (first <= U'a' && U'a' <= last);
         std::lock_guard<std::mutex> lock(mutex_);
-        web_[lower(family)].push_back(WebFace{weight, italic, descriptor});
+        web_[lower(family)].push_back(WebFace{weight, italic, latin, descriptor});
         // Lookups made before the font came go again (the fonts stay: display lists may still use them).
         cache_.clear();
         return true;
@@ -220,25 +224,41 @@ private:
     {
         int weight;
         bool italic;
+        bool latin;  ///< its unicode-range has the Latin letters (or there is no range)
         CTFontDescriptorRef descriptor;
     };
 
     CTFontRef create(const std::string& name, const FontDescription& d)
     {
         const std::string family = lower(name);
-        // Web fonts first: the face of the nearest weight and the same style.
+        // Web fonts first: the face of the nearest weight and the same style, for Latin text when the family comes in
+        // parts by unicode-range. The other parts of that weight and style give the characters it does not have.
         auto web = web_.find(family);
         if (web != web_.end() && !web->second.empty()) {
             const WebFace* best = nullptr;
             int bestScore = 1 << 30;
             for (const WebFace& f : web->second) {
-                const int score = std::abs(f.weight - d.weight) + (f.italic != d.italic ? 1000 : 0);
+                const int score = std::abs(f.weight - d.weight) + (f.italic != d.italic ? 1000 : 0) + (f.latin ? 0 : 2000);
                 if (score < bestScore) {
                     bestScore = score;
                     best = &f;
                 }
             }
-            CTFontRef font = CTFontCreateWithFontDescriptor(best->descriptor, d.size, nullptr);
+            CF<CFMutableArrayRef> parts(CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks));
+            for (const WebFace& f : web->second)
+                if (&f != best && f.weight == best->weight && f.italic == best->italic)
+                    CFArrayAppendValue(parts, f.descriptor);
+            CTFontRef font = nullptr;
+            if (CFArrayGetCount(parts) > 0) {
+                const void* keys[] = {kCTFontCascadeListAttribute};
+                const void* values[] = {parts};
+                CF<CFDictionaryRef> attributes(CFDictionaryCreate(nullptr, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
+                                                                  &kCFTypeDictionaryValueCallBacks));
+                CF<CTFontDescriptorRef> withParts(CTFontDescriptorCreateCopyWithAttributes(best->descriptor, attributes));
+                font = CTFontCreateWithFontDescriptor(withParts, d.size, nullptr);
+            } else {
+                font = CTFontCreateWithFontDescriptor(best->descriptor, d.size, nullptr);
+            }
             if (font && d.italic && !best->italic) {
                 if (CTFontRef slanted = CTFontCreateCopyWithSymbolicTraits(font, d.size, nullptr, kCTFontItalicTrait, kCTFontItalicTrait)) {
                     CFRelease(font);

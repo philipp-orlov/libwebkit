@@ -4,6 +4,8 @@
 // The macOS platform: Core Text metrics, an ImageIO image, and snapshots drawn by Core Graphics.
 
 #include <chrono>
+#include <fstream>
+#include <iterator>
 
 #include "webkit/webkit.hpp"
 
@@ -55,6 +57,22 @@ int main()
     CHECK(mac.fonts().font(regular) == r);
     CHECK(r->offsetForX("abc", 0.1f) == 0);
     CHECK(r->offsetForX("abc", 1000) == 3);
+
+    // A family in parts by unicode-range: Latin text takes the Latin part, wherever it is in the list.
+    auto file = [](const char* path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    const std::string courier = file("/System/Library/Fonts/Supplemental/Courier New.ttf");
+    const std::string arial = file("/System/Library/Fonts/Supplemental/Arial.ttf");
+    CHECK(mac.fonts().registerFont("Parts", 400, false, courier, {{0x400, 0x4FF}}));
+    CHECK(mac.fonts().registerFont("Parts", 400, false, arial, {{0, 0xFF}}));
+    CHECK(mac.fonts().registerFont("Arial only", 400, false, arial, {}));
+    platform::FontDescription parts = regular;
+    parts.family = "Parts";
+    platform::FontDescription arialOnly = regular;
+    arialOnly.family = "Arial only";
+    CHECK(mac.fonts().font(parts)->measure("Wiiiii") == mac.fonts().font(arialOnly)->measure("Wiiiii"));
 
     // An image: a 1 x 1 PNG.
     static const unsigned char kPng[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,

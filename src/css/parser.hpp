@@ -10,6 +10,7 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/atom.hpp"
@@ -191,6 +192,7 @@ struct FontFaceRule
     std::vector<Url> sources;
     int weight = 400;
     bool italic = false;
+    std::vector<std::pair<char32_t, char32_t>> ranges;  ///< unicode-range, first and last; empty for all characters
 };
 
 struct StyleSheet
