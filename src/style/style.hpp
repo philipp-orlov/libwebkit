@@ -151,11 +151,20 @@ struct GridTrack
     bool hasMin = false;
 };
 
+/// A [name] of a grid line. `line`: the index of the line, 0 before the first track.
+struct GridLineName
+{
+    std::uint16_t line;
+    const char* name;
+};
+
 struct GridTrackList
 {
     std::uint16_t count = 0;
     std::uint16_t autoRepeatAt = 0xFFFF;  ///< repeat(auto-fill / auto-fit, ...): the first repeated track
     std::uint16_t autoRepeatCount = 0;
+    std::uint16_t nameCount = 0;
+    const GridLineName* names = nullptr;  ///< by line (the names in an auto repeat are not kept)
     GridTrack tracks[1];  ///< `count` of them (allocated longer)
 };
 
@@ -302,8 +311,10 @@ struct ComputedStyle
     const GridTrackList* gridAutoRows = nullptr;
     const char* gridAreas = nullptr;  ///< the strings of grid-template-areas, rows separated by '\n'
     GridLine gridColumnStart, gridColumnEnd, gridRowStart, gridRowEnd;
-    const char* gridColumnStartName = nullptr;
+    const char* gridColumnStartName = nullptr;  ///< a line or area name, with gridColumnStart.line as its nth
+    const char* gridColumnEndName = nullptr;
     const char* gridRowStartName = nullptr;
+    const char* gridRowEndName = nullptr;
     bool gridAutoFlowColumn = false;
     const char* content = nullptr;  ///< ::before and ::after: the text; null: none
     const char* contentImage = nullptr;

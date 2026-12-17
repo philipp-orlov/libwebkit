@@ -665,6 +665,15 @@ bool trackList(Ctx& c, const Token* t, std::size_t n, const GridTrackList*& out)
     }
     GridTrack tracks[64];
     std::uint16_t count = 0, repeatAt = 0xFFFF, repeatCount = 0;
+    GridLineName names[64];
+    std::uint16_t nameCount = 0;
+    // Each name of the [...] group at `k` to `add`; `k` goes past the group.
+    auto lineNames = [&](std::size_t& k, std::size_t end, auto add) {
+        for (++k; k < end && t[k].type != TokenType::RightBracket; ++k)
+            if (t[k].type == TokenType::Ident)
+                add(arenaString(c.arena, t[k].text));
+        ++k;
+    };
     std::size_t k = 0;
     while (k < n) {
         if (isWs(t[k])) {
@@ -672,9 +681,10 @@ bool trackList(Ctx& c, const Token* t, std::size_t n, const GridTrackList*& out)
             continue;
         }
         if (t[k].type == TokenType::LeftBracket) {
-            while (k < n && t[k].type != TokenType::RightBracket)
-                ++k;
-            ++k;
+            lineNames(k, n, [&](const char* name) {
+                if (nameCount < 64)
+                    names[nameCount++] = GridLineName{count, name};
+            });
             continue;
         }
         std::size_t e = css::valueEnd(t, k, n);
@@ -693,9 +703,11 @@ bool trackList(Ctx& c, const Token* t, std::size_t n, const GridTrackList*& out)
                 autoRepeat = true;
             else if (!(ck < comma && integer(t + ck, 1, times) && times > 0))
                 return false;
-            // The repeated tracks.
+            // The repeated tracks, and their line names (by the index of the track they come before).
             GridTrack inner[16];
             std::uint16_t innerCount = 0;
+            std::pair<int, const char*> innerNames[32];
+            int innerNameCount = 0;
             std::size_t j = comma + 1;
             while (j < e - 1) {
                 if (isWs(t[j])) {
@@ -703,9 +715,10 @@ bool trackList(Ctx& c, const Token* t, std::size_t n, const GridTrackList*& out)
                     continue;
                 }
                 if (t[j].type == TokenType::LeftBracket) {
-                    while (j < e && t[j].type != TokenType::RightBracket)
-                        ++j;
-                    ++j;
+                    lineNames(j, e, [&](const char* name) {
+                        if (innerNameCount < 32)
+                            innerNames[innerNameCount++] = {innerCount, name};
+                    });
                     continue;
                 }
                 std::size_t je = css::valueEnd(t, j, e - 1);
@@ -722,9 +735,13 @@ bool trackList(Ctx& c, const Token* t, std::size_t n, const GridTrackList*& out)
                 repeatCount = innerCount;
                 times = 1;
             }
-            for (int r = 0; r < times; ++r)
+            for (int r = 0; r < times; ++r) {
+                if (!autoRepeat)
+                    for (int i = 0; i < innerNameCount && nameCount < 64; ++i)
+                        names[nameCount++] = GridLineName{std::uint16_t(count + innerNames[i].first), innerNames[i].second};
                 for (std::uint16_t i = 0; i < innerCount && count < 64; ++i)
                     tracks[count++] = inner[i];
+            }
             k = e;
             continue;
         }
@@ -741,6 +758,14 @@ bool trackList(Ctx& c, const Token* t, std::size_t n, const GridTrackList*& out)
     list->autoRepeatCount = repeatCount;
     for (std::uint16_t i = 0; i < count; ++i)
         list->tracks[i] = tracks[i];
+    list->nameCount = 0;
+    list->names = nullptr;
+    if (nameCount) {
+        auto* kept = static_cast<GridLineName*>(c.arena.allocate(sizeof(GridLineName) * nameCount, alignof(GridLineName)));
+        std::copy(names, names + nameCount, kept);
+        list->names = kept;
+        list->nameCount = nameCount;
+    }
     out = list;
     return true;
 }
@@ -1470,11 +1495,11 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     case P::GridColumnStart:
         return gridLine(c, t, n, s.gridColumnStart, &s.gridColumnStartName);
     case P::GridColumnEnd:
-        return gridLine(c, t, n, s.gridColumnEnd, nullptr);
+        return gridLine(c, t, n, s.gridColumnEnd, &s.gridColumnEndName);
     case P::GridRowStart:
         return gridLine(c, t, n, s.gridRowStart, &s.gridRowStartName);
     case P::GridRowEnd:
-        return gridLine(c, t, n, s.gridRowEnd, nullptr);
+        return gridLine(c, t, n, s.gridRowEnd, &s.gridRowEndName);
     case P::Content:
         return content(c, t, n);
     case P::Cursor: {
@@ -1747,9 +1772,9 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s)
     case P::GridAutoColumns: d.gridAutoColumns = s.gridAutoColumns; break;
     case P::GridAutoRows: d.gridAutoRows = s.gridAutoRows; break;
     case P::GridColumnStart: d.gridColumnStart = s.gridColumnStart, d.gridColumnStartName = s.gridColumnStartName; break;
-    case P::GridColumnEnd: d.gridColumnEnd = s.gridColumnEnd; break;
+    case P::GridColumnEnd: d.gridColumnEnd = s.gridColumnEnd, d.gridColumnEndName = s.gridColumnEndName; break;
     case P::GridRowStart: d.gridRowStart = s.gridRowStart, d.gridRowStartName = s.gridRowStartName; break;
-    case P::GridRowEnd: d.gridRowEnd = s.gridRowEnd; break;
+    case P::GridRowEnd: d.gridRowEnd = s.gridRowEnd, d.gridRowEndName = s.gridRowEndName; break;
     case P::Content: d.content = s.content, d.contentImage = s.contentImage; break;
     case P::Cursor: d.cursor = s.cursor; break;
     case P::PointerEvents: d.pointerEventsNone = s.pointerEventsNone; break;

@@ -174,6 +174,21 @@ int main()
         CHECK_EQ(r.rect("#b"), "40,0 260x16");
     }
     {
+        // Named lines: "name-start" and "name-end", the nth line of a name, names in repeat(), and areas.
+        Page p("<style>body{margin:0} .g{display:grid;width:400px;grid-template-columns:"
+               "[full-start] 50px [content-start] 1fr [content-end] 50px [full-end]} i{display:block;height:10px}</style>"
+               "<div class=g><i id=a style='grid-column:content'></i><i id=b style='grid-column:full'></i>"
+               "<i id=c style='grid-column:content-end / full-end'></i><i id=d style='grid-column:full-start'></i></div>"
+               "<div class=g style='grid-template-columns:repeat(3,[x] 100px) [x]'><i id=e style='grid-column:x 2 / x 4'></i></div>"
+               "<div class=g style='grid-template-areas:\"l m r\"'><i id=f style='grid-column:m-start / r-end'></i></div>");
+        CHECK_EQ(p.rect("#a"), "50,0 300x10");
+        CHECK_EQ(p.rect("#b"), "0,10 400x10");
+        CHECK_EQ(p.rect("#c"), "350,20 50x10");
+        CHECK_EQ(p.rect("#d"), "0,30 50x10");
+        CHECK_EQ(p.rect("#e"), "100,40 200x10");
+        CHECK_EQ(p.rect("#f"), "50,50 350x10");
+    }
+    {
         // An absolute box in a flex item, which flex lays out more than once.
         Page p("<style>body{margin:0}</style><div style='position:relative'><div style='display:flex'>"
                "<div>x<b id=a style='position:absolute;left:5px;top:6px;width:7px;height:8px'></b>"

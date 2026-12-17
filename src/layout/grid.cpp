@@ -128,19 +128,57 @@ struct Grid
     int cols = 0, rows = 0;
 };
 
-// Resolve a start/end pair on one axis. Lines are 1-based in CSS; the result is 0-based with a span.
-bool resolveLines(const GridLine& start, const GridLine& end, const char* startName, int explicitCount,
-                  const std::vector<Area>& areas, bool isRow, int& outStart, int& outSpan)
+/// The named lines of one axis: the [names] of the template, and the "-start" and "-end" lines of the areas.
+struct LineNames
 {
-    if (startName) {
-        for (const Area& a : areas) {
-            if (a.name == startName) {
-                outStart = isRow ? a.rowStart : a.colStart;
-                outSpan = (isRow ? a.rowEnd : a.colEnd) - outStart;
-                return true;
+    const GridTrackList* list;
+    int extra;  ///< the tracks that an auto repeat added: names after it move by this
+    const std::vector<Area>& areas;
+    bool isRow;
+
+    /// The 0-based index of the nth line called `name` (from the end when nth < 0), or -1.
+    int find(std::string_view name, int nth) const
+    {
+        if (list) {
+            const int count = list->nameCount;
+            for (int k = 0; k < count; ++k) {
+                const GridLineName& n = list->names[nth > 0 ? k : count - 1 - k];
+                if (name == n.name && --(nth > 0 ? nth : (nth = -nth)) == 0)
+                    return n.line + (list->autoRepeatAt != 0xFFFF && n.line >= list->autoRepeatAt + list->autoRepeatCount ? extra : 0);
             }
         }
+        if (nth != 1)
+            return -1;
+        for (const Area& a : areas) {
+            if (name.size() == a.name.size() + 6 && name.compare(0, a.name.size(), a.name) == 0 && name.substr(a.name.size()) == "-start")
+                return isRow ? a.rowStart : a.colStart;
+            if (name.size() == a.name.size() + 4 && name.compare(0, a.name.size(), a.name) == 0 && name.substr(a.name.size()) == "-end")
+                return isRow ? a.rowEnd : a.colEnd;
+        }
+        return -1;
     }
+
+    /// `line` with its name resolved: "name" is the "name-start" (or "-end") line if there is one, else the first line
+    /// called "name"; "name n" is the nth line called "name". A name that no line has is auto.
+    GridLine resolve(GridLine line, const char* name, bool start) const
+    {
+        if (!name || line.span > 0)
+            return line;
+        int at = -1;
+        if (line.line == 0) {
+            at = find(std::string(name) + (start ? "-start" : "-end"), 1);
+            if (at < 0)
+                at = find(name, 1);
+        } else {
+            at = find(name, line.line);
+        }
+        return at < 0 ? GridLine() : GridLine{std::int16_t(at + 1), 0};
+    }
+};
+
+// Resolve a start/end pair on one axis. Lines are 1-based in CSS; the result is 0-based with a span.
+bool resolveLines(const GridLine& start, const GridLine& end, int explicitCount, int& outStart, int& outSpan)
+{
     auto lineIndex = [&](int line) { return line > 0 ? line - 1 : explicitCount + 1 + line; };
     int span = 1;
     if (start.line != 0) {
@@ -220,15 +258,21 @@ void place(LayoutContext& ctx, LayoutBox* b, float width, Grid& g, bool queuePos
         return true;
     };
     std::vector<Placement> placements(boxes.size());
-    std::vector<bool> placed(boxes.size(), false);
+    std::vector<bool> placed(boxes.size(), false), rowFixed(boxes.size(), false), colFixed(boxes.size(), false);
+    const LineNames rowNames{s.gridRows, int(g.rowTracks.size()) - (s.gridRows ? s.gridRows->count : 0), areas, true};
+    const LineNames colNames{s.gridColumns, int(g.colTracks.size()) - (s.gridColumns ? s.gridColumns->count : 0), areas, false};
     for (std::size_t i = 0; i < boxes.size(); ++i) {
         LayoutBox* c = boxes[i];
         const ComputedStyle& cs = *c->style;
         int r = 0, rs = 1, col = 0, colSpan = 1;
-        const bool rowSet = !c->anonymous && resolveLines(cs.gridRowStart, cs.gridRowEnd, cs.gridRowStartName, explicitRows,
-                                                          areas, true, r, rs);
-        const bool colSet = !c->anonymous && resolveLines(cs.gridColumnStart, cs.gridColumnEnd, cs.gridColumnStartName,
-                                                          explicitCols, areas, false, col, colSpan);
+        const bool rowSet = !c->anonymous && resolveLines(rowNames.resolve(cs.gridRowStart, cs.gridRowStartName, true),
+                                                          rowNames.resolve(cs.gridRowEnd, cs.gridRowEndName, false),
+                                                          explicitRows, r, rs);
+        const bool colSet = !c->anonymous && resolveLines(colNames.resolve(cs.gridColumnStart, cs.gridColumnStartName, true),
+                                                          colNames.resolve(cs.gridColumnEnd, cs.gridColumnEndName, false),
+                                                          explicitCols, col, colSpan);
+        rowFixed[i] = rowSet;
+        colFixed[i] = colSet;
         if (c->anonymous) {
             rs = colSpan = 1;
         }
@@ -247,7 +291,7 @@ void place(LayoutContext& ctx, LayoutBox* b, float width, Grid& g, bool queuePos
                 continue;
             Placement& p = placements[i];
             const ComputedStyle& cs = *p.box->style;
-            const bool rowSet = !p.box->anonymous && (cs.gridRowStart.line != 0 || cs.gridRowEnd.line != 0 || cs.gridRowStartName);
+            const bool rowSet = rowFixed[i];
             if (pass == 0 && !rowSet)
                 continue;
             if (rowSet) {
@@ -278,7 +322,7 @@ void place(LayoutContext& ctx, LayoutBox* b, float width, Grid& g, bool queuePos
                 cursorCol = c;
             } else {
                 int r = cursorRow, c = cursorCol;
-                const bool fixedCol = !p.box->anonymous && (cs.gridColumnStart.line != 0 || cs.gridColumnStartName);
+                const bool fixedCol = colFixed[i];
                 if (fixedCol) {
                     c = p.col;
                     if (c < cursorCol)
