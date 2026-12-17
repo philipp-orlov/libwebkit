@@ -295,6 +295,25 @@ int main()
                       "const cs = getComputedStyle(document.querySelector('.s'));"
                       "[box('x1'), box('x2'), box('y'), cs.containerType, cs.containerName].join(' ')"),
                  std::string("\"20x7 10x5 30x0 size card\""));
+        // A change of inline styles computes the element and the ones below it again: inherited values, custom
+        // properties, display none and back, and rem after a change of the root.
+        CHECK_EQ(eval(view,
+                      "document.body.innerHTML = '<style>.c{width:var(--w,1px);height:1rem;display:block}</style>"
+                      "<div id=p><i class=c id=c><i class=c id=g></i></i></div><div id=h style=\"display:none\"><i class=c id=k></i></div>';"
+                      "const w = id => document.getElementById(id).getBoundingClientRect().width;"
+                      "const out = [w('c'), w('k')]; const p = document.getElementById('p');"
+                      "p.style.color = 'red'; p.style.setProperty('--w', '9px'); document.getElementById('h').style.display = '';"
+                      "out.push(getComputedStyle(document.getElementById('g')).color, w('c'), w('g'), w('k'));"
+                      "p.style.display = 'none'; out.push(w('c')); p.style.display = '';"
+                      "document.documentElement.style.fontSize = '20px'; out.push(document.getElementById('g').getBoundingClientRect().height);"
+                      "document.documentElement.style.fontSize = ''; out.join(' ')"),
+                 std::string("\"1 0 rgb(255, 0, 0) 9 9 1 0 20\""));
+        // A selector that tests the style attribute: a change of it can change other elements.
+        CHECK_EQ(eval(view,
+                      "document.body.innerHTML = '<style>[style*=lime] + b{display:block;width:3px}</style><u id=q></u><b id=r></b>';"
+                      "const r = document.getElementById('r'), before = r.getBoundingClientRect().width;"
+                      "document.getElementById('q').style.color = 'lime'; before + ' ' + r.getBoundingClientRect().width"),
+                 std::string("\"0 3\""));
         // element.click(): a checkbox changes before the listeners run (and back when one cancels), a summary opens
         // its details, a label clicks its control.
         CHECK_EQ(eval(view,

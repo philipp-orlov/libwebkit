@@ -258,6 +258,15 @@ private:
     std::unordered_map<const Element*, ContainerSize> containerSizes_;
     std::vector<Ref<Element>> containerRefs_;
     bool usesContainerQueries_ = false;
+    /// The resolver of the last full style pass, with its sheets. When only inline styles change after it, it
+    /// computes those elements and the ones below them again; the rest keep their styles.
+    std::vector<std::shared_ptr<css::StyleSheet>> resolverSheets_;
+    std::unique_ptr<StyleResolver> resolver_;
+    std::size_t fullStyleBytes_ = 0;  ///< the style arena after the last full pass
+    /// The elements whose style attribute changed since the last style pass, and the count of those changes.
+    std::vector<Ref<Element>> styleChanged_;
+    std::uint64_t styleChanges_ = 0;
+    bool restyleChanged();
     bool measureContainers();
     css::MediaEnvironment media_;
     DisplayList displayList_;

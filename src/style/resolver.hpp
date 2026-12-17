@@ -55,10 +55,19 @@ public:
 
     /// True when a sheet has @container rules: their result can change with the sizes of the last layout.
     bool usesContainerQueries() const;
+    /// True when a selector tests the style attribute: a change of it can then change other elements.
+    bool usesStyleAttribute() const;
+    /// Compute `element` and the elements below it again, after a change of its inline style. The other styles stay;
+    /// the old ones stay in the arena too. False when the element is the root or has a shadow tree above it: then
+    /// compute the document again.
+    bool resolveSubtree(Element& element);
 
     struct Impl;
 
 private:
+    /// Compute the elements below `top` in the flat tree; `above` holds the ancestors of `top`.
+    void resolveBelow(Element& top, const css::AncestorFilter& above);
+
     std::unique_ptr<Impl> impl_;
 };
 

@@ -449,6 +449,10 @@ void Page::tearDown()
         doc_->window = nullptr;
         doc_->page = nullptr;
     }
+    resolver_.reset();
+    resolverSheets_.clear();
+    styleChanged_.clear();
+    styleChanges_ = 0;
     doc_.reset();
     layoutResult = LayoutResult();
     layoutArena_.reset();
@@ -1180,6 +1184,12 @@ void Page::nodeRemoved(Node& node, Node& oldParent)
 
 void Page::attributeChanged(Element& element, Atom name, const std::string* oldValue)
 {
+    if (name == names::style_attr) {
+        // (Many changes before a layout: the document is computed again.)
+        if (styleChanged_.size() < 256)
+            styleChanged_.emplace_back(&element);
+        ++styleChanges_;
+    }
     const std::uint64_t gen = generation_;
     if (bindings_)
         bindings_->attributeChanged(element, name, oldValue);
@@ -1531,11 +1541,14 @@ LayoutBox* Page::updateLayout()
     const bool stylesValid = doc_->version == laidOutVersion_ && epoch_ == laidOutEpoch_;
     if (stylesValid && layoutEpoch_ == laidOutLayoutEpoch_)
         return layoutResult.root;
+    const bool restyled = !stylesValid && restyleChanged();
+    styleChanged_.clear();
+    styleChanges_ = 0;
     // A layout that changes the size of a query container computes the styles again (at most twice more).
     for (int pass = 0;; ++pass) {
         layoutResult = LayoutResult();
         layoutArena_.reset();
-        if (stylesValid && pass == 0) {
+        if ((stylesValid || restyled) && pass == 0) {
             // The styles stay; the boxes are about to be made again.
             for (Node* n = doc_->firstChild(); n; n = n->traverseNextShadowIncluding())
                 if (Element* e = toElement(n))
@@ -1547,10 +1560,13 @@ LayoutBox* Page::updateLayout()
             env.media = media();
             env.minimumFontSize = config_.minimumFontSize;
             env.containers = &containerSizes_;
+            resolver_.reset();
             styleArena_.reset();
-            StyleResolver resolver(*doc_, env, styleArena_, sheets);
-            resolver.resolveDocument();
-            usesContainerQueries_ = resolver.usesContainerQueries();
+            resolverSheets_ = std::move(sheets);
+            resolver_ = std::make_unique<StyleResolver>(*doc_, env, styleArena_, resolverSheets_);
+            resolver_->resolveDocument();
+            usesContainerQueries_ = resolver_->usesContainerQueries();
+            fullStyleBytes_ = styleArena_.usedBytes();
         }
         layoutResult = layoutDocument(*doc_, layoutArena_, platform_, viewportWidth(), viewportHeight());
         if (!usesContainerQueries_ || !measureContainers() || pass == 2)
@@ -1563,6 +1579,20 @@ LayoutBox* Page::updateLayout()
     needsPaint_ = true;
     laidOut_ = true;
     return layoutResult.root;
+}
+
+bool Page::restyleChanged()
+{
+    // Only style attributes changed since the last pass, the sheets do not test them, and the old styles in the arena
+    // are not more than the live ones.
+    if (!resolver_ || epoch_ != laidOutEpoch_ || doc_->version - laidOutVersion_ != styleChanges_ ||
+        styleChanged_.size() != styleChanges_ || resolver_->usesStyleAttribute() ||
+        styleArena_.usedBytes() > 2 * fullStyleBytes_ + 65536)
+        return false;
+    for (const Ref<Element>& e : styleChanged_)
+        if (e->isConnected() && &e->document() == doc_.get() && !resolver_->resolveSubtree(*e))
+            return false;  // (the full pass computes all of them again)
+    return true;
 }
 
 bool Page::measureContainers()

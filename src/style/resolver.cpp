@@ -91,6 +91,21 @@ int keyword(const Token* t, std::size_t n, std::initializer_list<const char*> wo
 
 bool isIdent(const Token& t, const char* word) { return t.type == TokenType::Ident && equalsIgnoringCase(t.text, word); }
 
+/// Does the selector (or one in its arguments) test the style attribute?
+bool testsStyleAttribute(const css::Selector& sel)
+{
+    for (const css::Compound& c : sel.compounds)
+        for (const css::SimpleSelector& s : c.simples) {
+            if (s.match >= css::Match::AttrExists && s.match <= css::Match::AttrSubstring && equalsIgnoringCase(s.name.view(), "style"))
+                return true;
+            if (s.list)
+                for (const css::Selector& inner : *s.list)
+                    if (testsStyleAttribute(inner))
+                        return true;
+        }
+    return false;
+}
+
 bool isCssWide(const Token* t, std::size_t n)
 {
     return keyword(t, n, {"inherit", "initial", "unset", "revert", "revert-layer"}) >= 0;
@@ -2490,6 +2505,7 @@ struct StyleResolver::Impl
     std::unordered_map<const AtomData*, Registered> registered;
     bool anyNonInherited = false;
     std::vector<Atom> resets_;
+    bool styleAttribute = false;  ///< a selector tests the style attribute
     // The last results of computeVars: an element with the same custom declarations (in cascade order) and the same
     // inherited table gets the same table. Most elements match the same rules and share their parent's table.
     struct VarsEntry
@@ -2621,6 +2637,7 @@ struct StyleResolver::Impl
         sheets.back().conditions[0] = 1;
         for (const css::StyleRule& rule : sheet.rules) {
             for (const css::Selector& sel : rule.selectors) {
+                styleAttribute = styleAttribute || testsStyleAttribute(sel);
                 RuleRef ref{&sel, &rule, order++, index, userAgent};
                 ref.layer = layerIds[rule.layer];
                 if (sel.pseudoElement == css::Pseudo::Slotted) {
@@ -3423,6 +3440,8 @@ bool StyleResolver::usesContainerQueries() const
     return impl_->usesContainers;
 }
 
+bool StyleResolver::usesStyleAttribute() const { return impl_->styleAttribute; }
+
 const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyle* parent)
 {
     Impl& m = *impl_;
@@ -3476,6 +3495,42 @@ void StyleResolver::resolveDocument()
     if (!root)
         return;
     resolve(*root, nullptr);
+    resolveBelow(*root, css::AncestorFilter());
+}
+
+bool StyleResolver::resolveSubtree(Element& element)
+{
+    // The element's ancestors in the flat tree are its parents (no shadow tree above it, none hosted by them).
+    std::vector<Element*> ancestors;
+    Node* top = &element;
+    for (Element* p = element.parentElement(); p; p = p->parentElement()) {
+        if (p->shadowRoot())
+            return false;
+        ancestors.push_back(p);
+        top = p;
+    }
+    if (ancestors.empty() || top->parent() != &impl_->doc)
+        return false;
+    // Under display: none (or not computed yet), the element has no style; it keeps none.
+    for (Element* a : ancestors)
+        if (!a->style || a->style->display == Display::None)
+            return true;
+    // The old styles below go: an element under display: none has none.
+    for (Node* n = element.firstChild(); n; n = n->traverseNextShadowIncluding(&element))
+        if (Element* e = toElement(n))
+            e->style = e->beforeStyle = e->afterStyle = nullptr;
+    css::AncestorFilter above;
+    for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it)
+        above.addElement(**it);
+    impl_->filter = &above;
+    resolve(element, ancestors.front()->style);
+    impl_->filter = nullptr;
+    resolveBelow(element, above);
+    return true;
+}
+
+void StyleResolver::resolveBelow(Element& top, const css::AncestorFilter& above)
+{
     // The flat tree (shadow trees and slots in place), without recursion: a page can nest elements deeper than the
     // stack allows.
     // Each element on the stack carries the filter of its children's ancestors (selector matching skips rules
@@ -3486,9 +3541,9 @@ void StyleResolver::resolveDocument()
         css::AncestorFilter below;
     };
     std::vector<Entry> stack;
-    if (root->style->display != Display::None) {
-        stack.push_back(Entry{root, css::AncestorFilter()});
-        stack.back().below.addElement(*root);
+    if (top.style->display != Display::None) {
+        stack.push_back(Entry{&top, above});
+        stack.back().below.addElement(top);
     }
     while (!stack.empty()) {
         const Entry parent = stack.back();
