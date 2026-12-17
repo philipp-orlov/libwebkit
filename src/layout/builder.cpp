@@ -533,7 +533,7 @@ private:
     void children(Element& e, LayoutBox* parent)
     {
         if (parent->kind == BoxKind::Replaced || (parent->control != Control::None && parent->control != Control::Button) ||
-            (parent->control == Control::Button && !e.hasTag(names::button)))
+            (parent->control == Control::Button && !(parent->element && parent->element->hasTag(names::button))))
             return;
         pseudo(e, e.beforeStyle, parent);
         if (e.isHtml() && e.hasTag(names::details) && !e.hasAttribute(names::open)) {

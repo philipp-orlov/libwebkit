@@ -146,6 +146,11 @@ int main()
         Page b("<style>body{margin:0} button{display:flex;padding:0;border:0;margin:0;font-size:16px}</style>"
                "<button><span>ab</span><i id=i style='display:block;width:20px;height:10px'></i></button>");
         CHECK_EQ(b.rect("#i").substr(0, b.rect("#i").find(',')), "16");
+        // The children of a display:contents element in a <button> are its content; an <input> button has none.
+        Page bc("<style>body{margin:0} button,input{display:flex;padding:0;border:0;margin:0;font-size:16px} span{display:contents}</style>"
+               "<button id=b><span>ab<i id=i style='display:block;width:20px;height:10px'></i></span></button><input type=button id=n value=x>");
+        CHECK_EQ(bc.rect("#i").substr(0, bc.rect("#i").find(',')), "16");
+        CHECK_EQ(bc.rect("#b").substr(bc.rect("#b").find(' ')), " 800x16");
     }
     {
         // Grid: fixed, fr, spans, areas.
