@@ -6,6 +6,8 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "webkit/display_list.hpp"
 #include "webkit/platform.hpp"
@@ -27,6 +29,9 @@ std::shared_ptr<platform::Image> decodeImage(const std::string& data, const Url&
 
 /// The root <svg> element of an image from decodeImage, or null for other images.
 const Element* imageRoot(const platform::Image& image);
+
+/// SVG path data (as the d attribute has it) added to the verbs and points of a canvas path (for Path2D).
+void pathData(std::string_view d, std::vector<std::uint8_t>& verbs, std::vector<float>& points);
 
 }  // namespace svg
 }  // namespace webkit

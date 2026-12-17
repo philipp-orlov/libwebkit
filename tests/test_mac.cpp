@@ -204,5 +204,49 @@ int main()
                                });
     runUntil(mac.runLoop(), [&] { return !sizes.empty(); });
     CHECK_EQ(sizes, "\"50x10\"");
+    // A canvas: its drawing is painted at its CSS size (here 2 x its bitmap, at device scale 2: 4 pixels for 1).
+    WebView canvasView(cfg);
+    Done canvasDone;
+    canvasView.navigationDelegate = &canvasDone;
+    canvasView.setFrame(200, 100);
+    canvasView.loadHTMLString(
+        "<body style='margin:0;background:#fff'><canvas id=c width=100 height=50 style='width:200px;height:100px'></canvas><script>"
+        "const x = document.getElementById('c').getContext('2d');"
+        "x.fillStyle = 'rgb(255,0,0)'; x.fillRect(0, 0, 20, 20); x.clearRect(5, 5, 4, 4);"
+        "x.fillStyle = 'rgb(0,0,255)'; x.beginPath(); x.arc(40, 10, 8, 0, Math.PI * 2); x.fill();"
+        "const g = x.createLinearGradient(50, 0, 70, 0); g.addColorStop(0, 'rgb(0,255,0)'); g.addColorStop(1, 'rgb(0,255,0)');"
+        "x.fillStyle = g; x.fillRect(50, 0, 20, 20);"
+        "const o = document.createElement('canvas'); o.width = o.height = 10; const y = o.getContext('2d');"
+        "y.fillStyle = 'rgb(255,0,255)'; y.fillRect(0, 0, 10, 10); x.drawImage(o, 0, 30, 20, 20);"
+        "const d = x.createImageData(10, 10); for (let i = 0; i < d.data.length; i += 4) { d.data[i + 1] = 128; d.data[i + 3] = 255; }"
+        "x.putImageData(d, 30, 30);"
+        "x.strokeStyle = 'rgb(0,0,0)'; x.lineWidth = 4; x.strokeRect(60, 30, 20, 15);"
+        "window.read = String(x.getImageData(10, 10, 1, 1).data) + ' ' + String(x.getImageData(35, 35, 1, 1).data) + ' '"
+        " + document.getElementById('c').toDataURL().slice(0, 30);"
+        "</script>",
+        "about:blank");
+    runUntil(mac.runLoop(), [&] { return canvasDone.finished; });
+    std::string read;
+    canvasView.evaluateJavaScript("read", [&](const std::string& result, const Error* error) {
+        read = error ? "error: " + error->description : result;
+    });
+    runUntil(mac.runLoop(), [&] { return !read.empty(); });
+    CHECK_EQ(read, "\"255,0,0,255 0,128,0,255 data:image/png;base64,iVBORw0K\"");
+    platform::Bitmap canvasShot;
+    canvasView.takeSnapshot(whole, [&](const platform::Bitmap* bitmap, const Error*) {
+        if (bitmap)
+            canvasShot = *bitmap;
+    });
+    CHECK(canvasShot.width == 400 && canvasShot.height == 200);
+    if (canvasShot.width == 400 && canvasShot.height == 200) {
+        CHECK_EQ(pixel(canvasShot, 40, 60), "255,0,0");      // fillRect
+        CHECK_EQ(pixel(canvasShot, 28, 28), "255,255,255");  // clearRect: the page shows through
+        CHECK_EQ(pixel(canvasShot, 160, 40), "0,0,255");     // the arc
+        CHECK_EQ(pixel(canvasShot, 240, 40), "0,255,0");     // the gradient
+        CHECK_EQ(pixel(canvasShot, 40, 160), "255,0,255");   // another canvas, drawn with drawImage
+        CHECK_EQ(pixel(canvasShot, 140, 140), "0,128,0");    // putImageData
+        CHECK_EQ(pixel(canvasShot, 240, 152), "0,0,0");      // the stroke of strokeRect
+        CHECK_EQ(pixel(canvasShot, 280, 152), "255,255,255");
+    }
     return check::finish("mac");
 }

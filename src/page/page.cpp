@@ -1679,6 +1679,8 @@ const DisplayList& Page::paint()
     if (!needsPaint_)
         return displayList_;
     needsPaint_ = false;
+    if (bindings_)
+        bindings_->updateCanvases();
     displayList_.clear();
     if (!layoutResult.root)
         return displayList_;

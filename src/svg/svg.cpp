@@ -1080,4 +1080,16 @@ const Element* imageRoot(const platform::Image& image)
     return svg ? svg->root : nullptr;
 }
 
+void pathData(std::string_view d, std::vector<std::uint8_t>& verbs, std::vector<float>& points)
+{
+    DisplayList list;
+    PathBuilder builder(list, Matrix());
+    parsePathData(d, builder);
+    static const std::uint8_t kVerbs[] = {platform::CanvasPath::Move, platform::CanvasPath::Line, platform::CanvasPath::Cubic,
+                                          platform::CanvasPath::Close};
+    for (std::uint8_t v : list.pathVerbs)
+        verbs.push_back(kVerbs[v]);
+    points.insert(points.end(), list.pathPoints.begin(), list.pathPoints.end());
+}
+
 }  // namespace webkit::svg

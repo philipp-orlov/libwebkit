@@ -678,6 +678,7 @@ Bindings::Bindings(ScriptHost& host, const std::vector<std::string>& messageHand
     d.ctx.setInterruptHandler([&d]() { return d.deadline > 0 && monotonicMilliseconds() > d.deadline; });
     d.installEvents();
     d.installNodes();
+    d.installCanvas();
     d.installTimers();
     d.installWindow(messageHandlers);
 }
@@ -697,6 +698,7 @@ Bindings::~Bindings()
     for (MutationObserverState* o : d.observers)
         o->impl = nullptr;
     d.observers.clear();
+    d.releaseCanvases();
     // The window's listeners belong to the context that goes now.
     if (d.windowTarget->hasListeners())
         d.windowTarget->listeners().clear();

@@ -99,6 +99,7 @@ public:
     void focusElement(Element* element) override;
     Element* focusedElement() override { return focused_.get(); }
     void scheduleAnimationFrame() override { scheduleFrame(); }
+    void canvasChanged() override { invalidate(); }
     void navigate(const Url& url, bool replace) override;
     void reload() override;
     void historyGo(int delta) override;

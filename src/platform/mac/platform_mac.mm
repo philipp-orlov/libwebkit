@@ -401,6 +401,409 @@ private:
     std::map<std::uint64_t, CFRunLoopTimerRef> timers_;
 };
 
+// --------------------------------------------------------------------------------------------- canvas ---
+
+CGColorRef canvasColor(CanvasColor c)
+{
+    const CGFloat components[] = {c.r / 255.0, c.g / 255.0, c.b / 255.0, c.a / 255.0};
+    static CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    return CGColorCreate(space, components);
+}
+
+CGAffineTransform affine(const Matrix2D& m)
+{
+    return CGAffineTransformMake(m.a, m.b, m.c, m.d, m.e, m.f);
+}
+
+CGMutablePathRef makeCanvasPath(const CanvasPath& p)
+{
+    CGMutablePathRef path = CGPathCreateMutable();
+    const float* pt = p.points.data();
+    const std::size_t n = p.points.size();
+    std::size_t k = 0;
+    for (std::uint8_t verb : p.verbs) {
+        const std::size_t need = verb == CanvasPath::Close ? 0 : verb == CanvasPath::Quad ? 4 : verb == CanvasPath::Cubic ? 6 : 2;
+        if (k + need > n)
+            break;
+        switch (verb) {
+        case CanvasPath::Move: CGPathMoveToPoint(path, nullptr, pt[k], pt[k + 1]); break;
+        case CanvasPath::Line: CGPathAddLineToPoint(path, nullptr, pt[k], pt[k + 1]); break;
+        case CanvasPath::Quad: CGPathAddQuadCurveToPoint(path, nullptr, pt[k], pt[k + 1], pt[k + 2], pt[k + 3]); break;
+        case CanvasPath::Cubic:
+            CGPathAddCurveToPoint(path, nullptr, pt[k], pt[k + 1], pt[k + 2], pt[k + 3], pt[k + 4], pt[k + 5]);
+            break;
+        case CanvasPath::Close: CGPathCloseSubpath(path); break;
+        }
+        k += need;
+    }
+    return path;
+}
+
+CGBlendMode blendMode(std::uint8_t composite)
+{
+    static const CGBlendMode modes[] = {
+        kCGBlendModeNormal, kCGBlendModeSourceIn, kCGBlendModeSourceOut, kCGBlendModeSourceAtop,
+        kCGBlendModeDestinationOver, kCGBlendModeDestinationIn, kCGBlendModeDestinationOut, kCGBlendModeDestinationAtop,
+        kCGBlendModePlusLighter, kCGBlendModeCopy, kCGBlendModeXOR, kCGBlendModeMultiply, kCGBlendModeScreen,
+        kCGBlendModeOverlay, kCGBlendModeDarken, kCGBlendModeLighten, kCGBlendModeColorDodge, kCGBlendModeColorBurn,
+        kCGBlendModeHardLight, kCGBlendModeSoftLight, kCGBlendModeDifference, kCGBlendModeExclusion, kCGBlendModeHue,
+        kCGBlendModeSaturation, kCGBlendModeColor, kCGBlendModeLuminosity};
+    static_assert(sizeof(modes) / sizeof(modes[0]) == sizeof(kCanvasComposites) / sizeof(kCanvasComposites[0]), "");
+    return composite < sizeof(modes) / sizeof(modes[0]) ? modes[composite] : kCGBlendModeNormal;
+}
+
+/// A canvas on a Core Graphics bitmap: premultiplied RGBA, rows from the top. Its user space is canvas pixels with y
+/// down; each drawing adds its transform and takes it off again, so only the clip stays between drawings.
+class MacCanvas final : public Canvas
+{
+public:
+    MacCanvas(int w, int h)
+    {
+        width = w;
+        height = h;
+        context_ = CGBitmapContextCreate(nullptr, std::size_t(w), std::size_t(h), 8, std::size_t(w) * 4, space(),
+                                         kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        if (context_) {
+            CGContextTranslateCTM(context_, 0, h);
+            CGContextScaleCTM(context_, 1, -1);
+        }
+    }
+    ~MacCanvas() override
+    {
+        if (context_)
+            CGContextRelease(context_);
+    }
+    bool ok() const { return context_ != nullptr; }
+
+    void fill(const CanvasPath& path, bool evenOdd, const CanvasPaint& paint, const CanvasState& state) override
+    {
+        CF<CGMutablePathRef> p(makeCanvasPath(path));
+        draw(state, [&] { fillPath(p, evenOdd, paint); });
+    }
+
+    void stroke(const CanvasPath& path, const CanvasStroke& stroke, const CanvasPaint& paint, const CanvasState& state) override
+    {
+        CF<CGMutablePathRef> p(makeCanvasPath(path));
+        draw(state, [&] { strokePath(p, stroke, paint); });
+    }
+
+    void clear(float x, float y, float w, float h, const Matrix2D& transform) override
+    {
+        if (!context_)
+            return;
+        CGContextSaveGState(context_);
+        CGContextConcatCTM(context_, affine(transform));
+        CGContextSetBlendMode(context_, kCGBlendModeClear);
+        CGContextFillRect(context_, CGRectMake(x, y, w, h));
+        CGContextRestoreGState(context_);
+        dirty_ = true;
+    }
+
+    void clip(const CanvasPath& path, bool evenOdd, const Matrix2D& transform) override
+    {
+        if (!context_)
+            return;
+        const CGAffineTransform t = affine(transform);
+        if (t.a * t.d - t.b * t.c == 0) {
+            CGContextClipToRect(context_, CGRectZero);
+            return;
+        }
+        CGContextConcatCTM(context_, t);
+        CF<CGMutablePathRef> p(makeCanvasPath(path));
+        CGContextAddPath(context_, p);
+        if (evenOdd)
+            CGContextEOClip(context_);
+        else
+            CGContextClip(context_);
+        CGContextConcatCTM(context_, CGAffineTransformInvert(t));
+    }
+
+    void save() override
+    {
+        if (context_)
+            CGContextSaveGState(context_);
+    }
+    void restore() override
+    {
+        if (context_)
+            CGContextRestoreGState(context_);
+    }
+
+    void text(std::string_view utf8, Font& font, float x, float y, const CanvasStroke* stroke, const CanvasPaint& paint,
+              const CanvasState& state) override
+    {
+        auto* mac = dynamic_cast<MacFont*>(&font);
+        if (!mac)
+            return;
+        if (!stroke && paint.kind == CanvasPaint::Kind::Color) {
+            // Core Text draws it: color glyphs (emoji) as well.
+            CF<CGColorRef> color(canvasColor(paint.color));
+            CF<CTLineRef> line(mac->line(utf8, color, 0));
+            if (!line)
+                return;
+            draw(state, [&] {
+                CGContextSetTextMatrix(context_, CGAffineTransformMakeScale(1, -1));
+                CGContextSetTextPosition(context_, x, y);
+                CTLineDraw(line, context_);
+            });
+            return;
+        }
+        // The outlines of the glyphs, as a path to stroke or to fill with a gradient or a pattern.
+        CF<CTLineRef> line(mac->line(utf8, nullptr, 0));
+        if (!line)
+            return;
+        CF<CGMutablePathRef> outlines(CGPathCreateMutable());
+        CFArrayRef runs = CTLineGetGlyphRuns(line);
+        for (CFIndex r = 0; r < CFArrayGetCount(runs); ++r) {
+            auto run = static_cast<CTRunRef>(CFArrayGetValueAtIndex(runs, r));
+            auto runFont = static_cast<CTFontRef>(CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName));
+            const CFIndex count = CTRunGetGlyphCount(run);
+            if (!runFont || count <= 0)
+                continue;
+            std::vector<CGGlyph> glyphs(static_cast<std::size_t>(count));
+            std::vector<CGPoint> positions(static_cast<std::size_t>(count));
+            CTRunGetGlyphs(run, CFRangeMake(0, 0), glyphs.data());
+            CTRunGetPositions(run, CFRangeMake(0, 0), positions.data());
+            for (std::size_t i = 0; i < glyphs.size(); ++i) {
+                // Glyph outlines have y up.
+                const CGAffineTransform m = CGAffineTransformMake(1, 0, 0, -1, x + positions[i].x, y - positions[i].y);
+                CF<CGPathRef> glyph(CTFontCreatePathForGlyph(runFont, glyphs[i], &m));
+                if (glyph)
+                    CGPathAddPath(outlines, nullptr, glyph);
+            }
+        }
+        draw(state, [&] {
+            if (stroke)
+                strokePath(outlines, *stroke, paint);
+            else
+                fillPath(outlines, false, paint);
+        });
+    }
+
+    void image(const Image& image, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh,
+               const CanvasState& state) override
+    {
+        auto* mac = dynamic_cast<const MacImage*>(&image);
+        if (!mac || sw <= 0 || sh <= 0 || dw == 0 || dh == 0)
+            return;
+        CGImageRef source = mac->image();
+        CF<CGImageRef> part;
+        if (sx != 0 || sy != 0 || sw != float(image.width) || sh != float(image.height)) {
+            part.ref = CGImageCreateWithImageInRect(source, CGRectMake(sx, sy, sw, sh));
+            if (!part)
+                return;
+            source = part;
+        }
+        draw(state, [&] {
+            CGContextTranslateCTM(context_, dx, dy + dh);
+            CGContextScaleCTM(context_, 1, -1);
+            CGContextDrawImage(context_, CGRectMake(0, 0, dw, dh), source);
+        });
+    }
+
+    void read(int x, int y, int w, int h, std::uint8_t* rgba) override
+    {
+        std::fill(rgba, rgba + std::size_t(w) * std::size_t(h) * 4, std::uint8_t(0));
+        if (!context_)
+            return;
+        CGContextFlush(context_);
+        const auto* data = static_cast<const std::uint8_t*>(CGBitmapContextGetData(context_));
+        const std::size_t stride = CGBitmapContextGetBytesPerRow(context_);
+        for (int row = 0; row < h; ++row) {
+            const int py = y + row;
+            if (py < 0 || py >= height)
+                continue;
+            for (int col = 0; col < w; ++col) {
+                const int px = x + col;
+                if (px < 0 || px >= width)
+                    continue;
+                const std::uint8_t* p = data + std::size_t(py) * stride + std::size_t(px) * 4;
+                std::uint8_t* q = rgba + (std::size_t(row) * std::size_t(w) + std::size_t(col)) * 4;
+                const unsigned a = p[3];
+                q[3] = std::uint8_t(a);
+                for (int k = 0; k < 3; ++k)
+                    q[k] = a == 255 ? p[k] : a == 0 ? 0 : std::uint8_t(std::min(255u, (p[k] * 255u + a / 2) / a));
+            }
+        }
+    }
+
+    void write(int x, int y, int w, int h, const std::uint8_t* rgba) override
+    {
+        if (!context_)
+            return;
+        CGContextFlush(context_);
+        auto* data = static_cast<std::uint8_t*>(CGBitmapContextGetData(context_));
+        const std::size_t stride = CGBitmapContextGetBytesPerRow(context_);
+        for (int row = 0; row < h; ++row) {
+            const int py = y + row;
+            if (py < 0 || py >= height)
+                continue;
+            for (int col = 0; col < w; ++col) {
+                const int px = x + col;
+                if (px < 0 || px >= width)
+                    continue;
+                const std::uint8_t* q = rgba + (std::size_t(row) * std::size_t(w) + std::size_t(col)) * 4;
+                std::uint8_t* p = data + std::size_t(py) * stride + std::size_t(px) * 4;
+                const unsigned a = q[3];
+                p[3] = std::uint8_t(a);
+                for (int k = 0; k < 3; ++k)
+                    p[k] = std::uint8_t((q[k] * a + 127) / 255);
+            }
+        }
+        dirty_ = true;
+    }
+
+    std::shared_ptr<Image> snapshot() override
+    {
+        if (snapshot_ && !dirty_)
+            return snapshot_;
+        if (!context_)
+            return nullptr;
+        // A copy of the pixels: the canvas may change them in place (write) while the image is still drawn.
+        CGContextFlush(context_);
+        const std::size_t stride = CGBitmapContextGetBytesPerRow(context_);
+        CF<CFDataRef> bytes(CFDataCreate(nullptr, static_cast<const UInt8*>(CGBitmapContextGetData(context_)),
+                                         CFIndex(stride * std::size_t(height))));
+        CF<CGDataProviderRef> provider(CGDataProviderCreateWithCFData(bytes));
+        CGImageRef image = CGImageCreate(std::size_t(width), std::size_t(height), 8, 32, stride, space(),
+                                         kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big, provider, nullptr, true,
+                                         kCGRenderingIntentDefault);
+        if (!image)
+            return nullptr;
+        snapshot_ = std::make_shared<MacImage>(image);
+        dirty_ = false;
+        return snapshot_;
+    }
+
+private:
+    static CGColorSpaceRef space()
+    {
+        static CGColorSpaceRef s = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        return s;
+    }
+
+    template <class F>
+    void draw(const CanvasState& s, F&& body)
+    {
+        if (!context_)
+            return;
+        CGContextSaveGState(context_);
+        CGContextSetAlpha(context_, std::clamp(s.alpha, 0.f, 1.f));
+        CGContextSetBlendMode(context_, blendMode(s.composite));
+        shadowed_ = s.shadowColor.a && (s.shadowBlur > 0 || s.shadowX != 0 || s.shadowY != 0);
+        if (shadowed_) {
+            // The offset is in the bitmap's space, whose y goes up.
+            CF<CGColorRef> color(canvasColor(s.shadowColor));
+            CGContextSetShadowWithColor(context_, CGSizeMake(s.shadowX, -s.shadowY), s.shadowBlur, color);
+        }
+        CGContextSetInterpolationQuality(context_, s.smoothing ? kCGInterpolationHigh : kCGInterpolationNone);
+        CGContextConcatCTM(context_, affine(s.transform));
+        body();
+        CGContextRestoreGState(context_);
+        dirty_ = true;
+    }
+
+    void fillPath(CGPathRef path, bool evenOdd, const CanvasPaint& paint)
+    {
+        CGContextAddPath(context_, path);
+        if (paint.kind == CanvasPaint::Kind::Color) {
+            CF<CGColorRef> color(canvasColor(paint.color));
+            CGContextSetFillColorWithColor(context_, color);
+            if (evenOdd)
+                CGContextEOFillPath(context_);
+            else
+                CGContextFillPath(context_);
+            return;
+        }
+        // A gradient or a pattern fills the clip of the shape; a layer gives the shape its shadow.
+        if (shadowed_)
+            CGContextBeginTransparencyLayer(context_, nullptr);
+        if (evenOdd)
+            CGContextEOClip(context_);
+        else
+            CGContextClip(context_);
+        paintClip(paint);
+        if (shadowed_)
+            CGContextEndTransparencyLayer(context_);
+    }
+
+    void strokePath(CGPathRef path, const CanvasStroke& stroke, const CanvasPaint& paint)
+    {
+        CGContextSetLineWidth(context_, stroke.width);
+        CGContextSetLineCap(context_, CGLineCap(stroke.cap));
+        CGContextSetLineJoin(context_, CGLineJoin(stroke.join));
+        CGContextSetMiterLimit(context_, stroke.miterLimit);
+        if (!stroke.dash.empty()) {
+            std::vector<CGFloat> lengths(stroke.dash.begin(), stroke.dash.end());
+            CGContextSetLineDash(context_, stroke.dashOffset, lengths.data(), lengths.size());
+        }
+        CGContextAddPath(context_, path);
+        if (paint.kind == CanvasPaint::Kind::Color) {
+            CF<CGColorRef> color(canvasColor(paint.color));
+            CGContextSetStrokeColorWithColor(context_, color);
+            CGContextStrokePath(context_);
+            return;
+        }
+        if (shadowed_)
+            CGContextBeginTransparencyLayer(context_, nullptr);
+        CGContextReplacePathWithStrokedPath(context_);
+        CGContextClip(context_);
+        paintClip(paint);
+        if (shadowed_)
+            CGContextEndTransparencyLayer(context_);
+    }
+
+    /// The clip filled with a gradient or a pattern.
+    void paintClip(const CanvasPaint& paint)
+    {
+        if (paint.kind == CanvasPaint::Kind::Pattern) {
+            auto* mac = dynamic_cast<const MacImage*>(paint.image.get());
+            if (!mac || paint.image->width <= 0 || paint.image->height <= 0)
+                return;
+            const CGFloat w = paint.image->width, h = paint.image->height;
+            const CGRect area = CGContextGetClipBoundingBox(context_);
+            const CGFloat x0 = paint.repeatX ? std::floor(area.origin.x / w) * w : 0;
+            const CGFloat y0 = paint.repeatY ? std::floor(area.origin.y / h) * h : 0;
+            const CGFloat x1 = paint.repeatX ? area.origin.x + area.size.width : w;
+            const CGFloat y1 = paint.repeatY ? area.origin.y + area.size.height : h;
+            int count = 0;
+            for (CGFloat ty = y0; ty < y1 && count < 20000; ty += h)
+                for (CGFloat tx = x0; tx < x1 && count < 20000; tx += w, ++count) {
+                    CGContextSaveGState(context_);
+                    CGContextTranslateCTM(context_, tx, ty + h);
+                    CGContextScaleCTM(context_, 1, -1);
+                    CGContextDrawImage(context_, CGRectMake(0, 0, w, h), mac->image());
+                    CGContextRestoreGState(context_);
+                }
+            return;
+        }
+        const std::size_t n = std::min(paint.offsets.size(), paint.colors.size());
+        if (n == 0)
+            return;
+        std::vector<CGFloat> components, locations;
+        for (std::size_t i = 0; i < n; ++i) {
+            const CanvasColor c = paint.colors[i];
+            components.insert(components.end(), {c.r / 255.0, c.g / 255.0, c.b / 255.0, c.a / 255.0});
+            locations.push_back(paint.offsets[i]);
+        }
+        CF<CGGradientRef> gradient(CGGradientCreateWithColorComponents(space(), components.data(), locations.data(), n));
+        const CGGradientDrawingOptions extend = kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation;
+        if (paint.kind == CanvasPaint::Kind::Linear) {
+            if (paint.x0 == paint.x1 && paint.y0 == paint.y1)
+                return;  // no line to follow: nothing is painted
+            CGContextDrawLinearGradient(context_, gradient, CGPointMake(paint.x0, paint.y0), CGPointMake(paint.x1, paint.y1), extend);
+        } else {
+            CGContextDrawRadialGradient(context_, gradient, CGPointMake(paint.x0, paint.y0), paint.r0,
+                                        CGPointMake(paint.x1, paint.y1), paint.r1, extend);
+        }
+    }
+
+    CGContextRef context_ = nullptr;
+    std::shared_ptr<Image> snapshot_;
+    bool dirty_ = true;
+    bool shadowed_ = false;
+};
+
 // ------------------------------------------------------------------------------------------- platform ---
 
 class MacPlatform final : public Platform
@@ -464,6 +867,17 @@ public:
         if (generic == "system-ui")
             return "system-ui";
         return "Helvetica";
+    }
+
+    std::unique_ptr<Canvas> createCanvas(int width, int height) override
+    {
+        // Up to 16 million pixels (64 MB): a larger canvas gets no pixels.
+        if (width <= 0 || height <= 0 || std::int64_t(width) * height > (std::int64_t(1) << 24))
+            return nullptr;
+        auto canvas = std::make_unique<MacCanvas>(width, height);
+        if (!canvas->ok())
+            return nullptr;
+        return canvas;
     }
 
 private:

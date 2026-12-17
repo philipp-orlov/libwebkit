@@ -103,6 +103,7 @@ set(WEBKIT_SOURCES
     src/net/loader.cpp
     src/net/cookies.cpp
     src/js/bindings.cpp
+    src/js/bindings_canvas.cpp
     src/js/bindings_node.cpp
     src/js/bindings_window.cpp
     src/js/intl_natives.cpp

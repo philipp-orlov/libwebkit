@@ -72,6 +72,8 @@ public:
 
     /// A frame is wanted (requestAnimationFrame): call `Bindings::animationFrame` before the next paint.
     virtual void scheduleAnimationFrame() = 0;
+    /// A canvas drew: call `Bindings::updateCanvases` before the next paint.
+    virtual void canvasChanged() {}
 
     virtual void navigate(const Url& url, bool replace) = 0;
     virtual void reload() = 0;
@@ -135,6 +137,8 @@ public:
 
     /// Run the requestAnimationFrame callbacks.
     void animationFrame(double timestamp);
+    /// Give each canvas that drew its new picture (the image of its element), for the paint.
+    void updateCanvases();
     void runMicrotasks();
 
     // The tree changed: wrappers follow their nodes; mutation observers hear of it.

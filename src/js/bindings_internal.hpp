@@ -14,6 +14,8 @@
 
 namespace webkit {
 
+struct Canvas2D;
+
 using script::CallInfo;
 using script::Value;
 
@@ -77,6 +79,7 @@ struct Bindings::Impl
     Value eventTargetProto, nodeProto, characterDataProto, textProto, commentProto, documentProto, docTypeProto,
         fragmentProto, shadowRootProto, elementProto, htmlElementProto, svgElementProto, styleProto, tokenListProto, rectProto,
         nodeListProto, collectionProto, eventProto, scriptTargetProto;
+    Value contextProto, gradientProto, patternProto, path2dProto, textMetricsProto;  ///< of the canvas (bindings_canvas.cpp)
     std::unordered_map<const void*, Value> elementProtos;  ///< by the local name's atom data
     std::vector<Value> eventProtos;                        ///< by EventInterface
 
@@ -229,6 +232,14 @@ struct Bindings::Impl
     void installNodes();
     void installWindow(const std::vector<std::string>& messageHandlers);
     void installTimers();
+    void installCanvas();
+
+    // Canvases that drew since the last paint: their pictures are taken before it (Bindings::updateCanvases).
+    std::vector<Canvas2D*> dirtyCanvases;
+    void canvasChanged(Canvas2D& canvas);
+    /// Every 2D context, to let go of the script values they hold before the context goes.
+    std::vector<Canvas2D*> canvases;
+    void releaseCanvases();
 
     // Timers.
     void timerFired(int id);

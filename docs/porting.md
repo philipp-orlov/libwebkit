@@ -28,7 +28,8 @@ The headless platform (`src/platform/headless.cpp`) has fixed font metrics: a ch
 3. `decodeImage`: decode PNG, JPEG, GIF and WebP (and SVG if the system can). Return null if the data is not an image.
 4. `render`: draw a `DisplayList` (`include/webkit/display_list.hpp`) into an RGBA `Bitmap`. `WebView::takeSnapshot` uses it.
 5. `genericFamily`: the font family of `serif`, `sans-serif`, `monospace`, `cursive`, `fantasy` and `system-ui`.
-6. `defaultPlatform()`: return the platform of the port.
+6. `createCanvas` (optional): give the pixels of a `<canvas>` and draw paths, text and images on them (`Canvas` in `platform.hpp`). The default gives null: the 2D context keeps its state but draws nothing. `MacCanvas` in `platform_mac.mm` is an example on Core Graphics.
+7. `defaultPlatform()`: return the platform of the port.
 
 ## The view
 
@@ -57,4 +58,5 @@ The macOS renderer (`drawDisplayList` in `platform_mac.mm`) is a complete exampl
 2. Write the run loop. Run the tests: `webkit_test_net`, `webkit_test_js` and `webkit_test_webview` use the run loop.
 3. Write the font backend. Compare the layout of a page with the same page in a browser of that system.
 4. Write the image decoder and the renderer. Add a test like `tests/test_mac.cpp`, which checks the pixels of a snapshot.
-5. Write the native view and an example browser for the system.
+5. Write the canvas. The canvas part of `tests/test_mac.cpp` shows the pixels to check.
+6. Write the native view and an example browser for the system.

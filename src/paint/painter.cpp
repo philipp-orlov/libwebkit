@@ -838,10 +838,19 @@ private:
             }
             return;
         }
-        if (!b->image)
+        // A canvas has no image in its box: its picture changes after layout.
+        const bool canvas = b->element && b->element->hasTag(names::canvas);
+        if (!b->image && !canvas)
+            return;
+        // The shared pointer keeps the image while the list is drawn.
+        std::shared_ptr<platform::Image> image;
+        if (b->element)
+            if (const ElementRare* r = b->element->rareIfExists(); r && r->image)
+                image = r->image->image;
+        if (!image)
             return;
         // object-fit within the content box.
-        float iw = float(b->image->width), ih = float(b->image->height);
+        float iw = float(image->width), ih = float(image->height);
         float dw = cw, dh = ch, dx = cx, dy = cy;
         if (iw > 0 && ih > 0 && s.objectFit != ObjectFit::Fill) {
             float scale = 1;
@@ -854,13 +863,6 @@ private:
             dx = cx + (cw - dw) / 2;
             dy = cy + (ch - dh) / 2;
         }
-        // The shared pointer keeps the image while the list is drawn.
-        std::shared_ptr<platform::Image> image;
-        if (b->element)
-            if (const ElementRare* r = b->element->rareIfExists(); r && r->image)
-                image = r->image->image;
-        if (!image)
-            return;
         const bool clipNeeded = dw > cw || dh > ch;
         if (clipNeeded) {
             DisplayItem clip;

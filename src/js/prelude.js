@@ -409,6 +409,45 @@ class FormData {
     [Symbol.iterator]() { return this.entries(); }
 }
 define('Blob', Blob);
+
+// ---------------------------------------------------------------------------------------------- ImageData ---
+// The pixels of getImageData and putImageData: RGBA, 4 bytes for each pixel, rows from the top.
+class ImageData {
+    #width; #height; #data;
+    constructor(first, second, third) {
+        if (first instanceof Uint8ClampedArray) {
+            const width = second >>> 0, pixels = first.length / 4;
+            if (!width) throw new DOMException('The source width is 0.', 'IndexSizeError');
+            if (first.length % 4 || pixels % width)
+                throw new DOMException('The input data length is not a multiple of (4 * width).', 'IndexSizeError');
+            const height = third === undefined ? pixels / width : third >>> 0;
+            if (height * width !== pixels)
+                throw new DOMException('The input data length is not equal to (4 * width * height).', 'IndexSizeError');
+            this.#width = width; this.#height = height; this.#data = first;
+            return;
+        }
+        if (arguments.length < 2) throw new TypeError("Failed to construct 'ImageData': 2 arguments required.");
+        const width = first >>> 0, height = second >>> 0;
+        if (!width || !height) throw new DOMException(`The source ${width ? 'height' : 'width'} is 0.`, 'IndexSizeError');
+        this.#width = width; this.#height = height; this.#data = new Uint8ClampedArray(width * height * 4);
+    }
+    get width() { return this.#width; }
+    get height() { return this.#height; }
+    get data() { return this.#data; }
+    get colorSpace() { return 'srgb'; }
+    get [Symbol.toStringTag]() { return 'ImageData'; }
+}
+define('ImageData', ImageData);
+
+// The picture of a canvas as a PNG Blob, to the callback after the current task.
+hidden(HTMLCanvasElement.prototype, 'toBlob', function toBlob(callback, type, quality) {
+    if (typeof callback !== 'function')
+        throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': The callback provided as parameter 1 is not a function.");
+    const url = this.toDataURL(type, quality), comma = url.indexOf(',');
+    const blob = comma + 1 >= url.length ? null
+        : new Blob([Uint8Array.from(atob(url.slice(comma + 1)), (ch) => ch.charCodeAt(0))], { type: 'image/png' });
+    setTimeout(() => callback(blob), 0);
+});
 define('File', File);
 define('FileReader', FileReader);
 define('FormData', FormData);

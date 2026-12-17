@@ -391,6 +391,15 @@ private:
         } else if (e.hasTag(names::audio)) {
             w = 300;
             h = 54;
+        } else if (e.hasTag(names::canvas)) {
+            // The size of its bitmap.
+            long cw = 300, ch = 150;
+            if (!parseHtmlInteger(e.attribute(names::width), cw) || cw < 0)
+                cw = 300;
+            if (!parseHtmlInteger(e.attribute(names::height), ch) || ch < 0)
+                ch = 150;
+            w = float(cw);
+            h = float(ch);
         }
         b->intrinsicWidth = w;
         b->intrinsicHeight = h;

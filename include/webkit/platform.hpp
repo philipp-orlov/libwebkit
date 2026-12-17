@@ -104,6 +104,97 @@ struct Bitmap
     std::vector<std::uint8_t> pixels;
 };
 
+// -------------------------------------------------------------------------------------------------- canvas ---
+
+/// A 2D transform: x' = a x + c y + e, y' = b x + d y + f.
+struct Matrix2D
+{
+    float a = 1, b = 0, c = 0, d = 1, e = 0, f = 0;
+};
+
+struct CanvasColor
+{
+    std::uint8_t r = 0, g = 0, b = 0, a = 255;
+};
+
+/// A path: verbs, and their points in order (Move and Line take 2 numbers, Quad 4, Cubic 6, Close none).
+struct CanvasPath
+{
+    enum Verb : std::uint8_t { Move, Line, Quad, Cubic, Close };
+    std::vector<std::uint8_t> verbs;
+    std::vector<float> points;
+};
+
+/// What a fill or a stroke paints with.
+struct CanvasPaint
+{
+    enum class Kind : std::uint8_t { Color, Linear, Radial, Pattern };
+    Kind kind = Kind::Color;
+    CanvasColor color;
+    float x0 = 0, y0 = 0, r0 = 0, x1 = 0, y1 = 0, r1 = 0;  ///< Linear: from x0, y0 to x1, y1. Radial: circle 0 to circle 1.
+    std::vector<float> offsets;                          ///< the gradient's stops, in order
+    std::vector<CanvasColor> colors;
+    std::shared_ptr<Image> image;                        ///< Pattern
+    bool repeatX = true, repeatY = true;
+};
+
+/// The composite operations, in the order of CanvasState::composite.
+inline constexpr const char* kCanvasComposites[] = {
+    "source-over", "source-in", "source-out", "source-atop", "destination-over", "destination-in", "destination-out",
+    "destination-atop", "lighter", "copy", "xor", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge",
+    "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"};
+
+/// What each drawing takes from the 2D context besides its paint.
+struct CanvasState
+{
+    Matrix2D transform;
+    float alpha = 1;
+    std::uint8_t composite = 0;  ///< an index into kCanvasComposites
+    CanvasColor shadowColor{0, 0, 0, 0};
+    float shadowBlur = 0, shadowX = 0, shadowY = 0;  ///< the offset is in canvas pixels, not transformed
+    bool smoothing = true;                           ///< image smoothing
+};
+
+struct CanvasStroke
+{
+    float width = 1;
+    std::uint8_t cap = 0;   ///< butt, round, square
+    std::uint8_t join = 0;  ///< miter, round, bevel
+    float miterLimit = 10;
+    std::vector<float> dash;
+    float dashOffset = 0;
+};
+
+/// The pixels of a <canvas> (RGBA, width x height) and the drawing on them. The paths and positions are in the units
+/// of the state's transform.
+class Canvas
+{
+public:
+    virtual ~Canvas() = default;
+    int width = 0;
+    int height = 0;
+    virtual void fill(const CanvasPath& path, bool evenOdd, const CanvasPaint& paint, const CanvasState& state) = 0;
+    virtual void stroke(const CanvasPath& path, const CanvasStroke& stroke, const CanvasPaint& paint, const CanvasState& state) = 0;
+    /// Transparent black in the rectangle, inside the clip.
+    virtual void clear(float x, float y, float w, float h, const Matrix2D& transform) = 0;
+    /// Narrows the clip to the path until the restore of the current save.
+    virtual void clip(const CanvasPath& path, bool evenOdd, const Matrix2D& transform) = 0;
+    virtual void save() = 0;
+    virtual void restore() = 0;
+    /// Text whose baseline starts at x, y: filled, or stroked when `stroke` is given.
+    virtual void text(std::string_view utf8, Font& font, float x, float y, const CanvasStroke* stroke, const CanvasPaint& paint,
+                      const CanvasState& state) = 0;
+    /// The part sx, sy, sw, sh of the image (in its pixels) into the rectangle dx, dy, dw, dh.
+    virtual void image(const Image& image, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh,
+                       const CanvasState& state) = 0;
+    /// RGBA without premultiplied alpha, rows from the top. What is outside the canvas reads as transparent black.
+    virtual void read(int x, int y, int w, int h, std::uint8_t* rgba) = 0;
+    /// Puts pixels in place, without the clip, the transform or the composite operation.
+    virtual void write(int x, int y, int w, int h, const std::uint8_t* rgba) = 0;
+    /// The pixels as they are now, as an image: to paint the canvas, or to draw it into a canvas.
+    virtual std::shared_ptr<Image> snapshot() = 0;
+};
+
 // ------------------------------------------------------------------------------------------------ platform ---
 
 class Platform
@@ -118,6 +209,13 @@ public:
     virtual bool render(const DisplayList& list, int width, int height, float scale, Bitmap& out) = 0;
     /// The default fonts of the generic families.
     virtual std::string genericFamily(std::string_view generic) = 0;
+    /// The pixels of a 2D canvas, transparent black. Null when the platform cannot draw or the size is too large.
+    virtual std::unique_ptr<Canvas> createCanvas(int width, int height)
+    {
+        (void)width;
+        (void)height;
+        return nullptr;
+    }
 };
 
 /// The platform of this build (macOS: CoreText, ImageIO, CoreGraphics; elsewhere the headless one for now).

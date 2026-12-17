@@ -210,6 +210,34 @@ int main()
                  "NotSupportedError|NotSupportedError|ba7816bf8f01cfea:32 a9993e364706816a:20 cb00753f45a35e8b:48 cf83e1357eefb8bd:64");
     }
     {
+        // The 2D context of a canvas: its state, its transform, paths and their points, gradients, image data. The
+        // headless platform draws nothing: the pixels stay transparent.
+        Host h("<p>x</p>");
+        CHECK_EQ(h.run("const c = document.createElement('canvas'); const x = c.getContext('2d');"
+                       " console.log(x === c.getContext('2d'), c.getContext('webgl'), x.canvas === c, String(x), c.width, c.height);"
+                       " x.fillStyle = 'red'; x.strokeStyle = 'rgba(0, 0, 255, 0.5)'; x.fillStyle = 'nonsense'; x.lineWidth = -1;"
+                       " x.lineCap = 'round'; x.lineCap = 'bad'; x.font = 'bold 20px Arial'; x.globalCompositeOperation = 'multiply';"
+                       " console.log(x.fillStyle, x.strokeStyle, x.lineWidth, x.lineCap, x.font, x.globalCompositeOperation);"
+                       " x.save(); x.fillStyle = '#00ff00'; x.translate(10, 20); x.scale(2, 3); const m = x.getTransform(); x.restore();"
+                       " console.log(m.a, m.d, m.e, m.f, x.fillStyle, x.getTransform().e);"
+                       " x.rect(10, 10, 20, 20); x.translate(100, 0); x.arc(50, 50, 10, 0, Math.PI * 2);"
+                       " console.log(x.isPointInPath(15, 15), x.isPointInPath(35, 15), x.isPointInPath(150, 50), x.isPointInPath(50, 50));"
+                       " const p = new Path2D('M0 0 H10 V10 H0 Z'); console.log(x.isPointInPath(p, 105, 5), x.isPointInPath(p, 5, 5));"
+                       " const g = x.createLinearGradient(0, 0, 10, 0); g.addColorStop(0, 'red'); x.fillStyle = g;"
+                       " console.log(x.fillStyle === g, String(g));"
+                       " try { g.addColorStop(2, 'red'); } catch (e) { console.log(e.name); }"
+                       " const d = x.getImageData(0, 0, 2, 3);"
+                       " console.log(d.width, d.height, d.data.length, d.data.every((v) => v === 0), String(d.data).slice(0, 8),"
+                       " d instanceof ImageData, x.measureText('abc').width > 0, String(x.measureText('')));"
+                       " c.width = 10; console.log(x.fillStyle, x.getTransform().e, c.width, c.getAttribute('width'));"
+                       " x.setLineDash([1, 2, 3]); console.log(x.getLineDash().join(), new ImageData(2, 1).data.length);"
+                       " for (let i = 0; i < 50; ++i) { const k = document.createElement('canvas').getContext('2d');"
+                       " k.fillStyle = k.createLinearGradient(0, 0, 1, 1); k.save(); } globalThis.gc?.()"),
+                 "true null true [object CanvasRenderingContext2D] 300 150|#ff0000 rgba(0, 0, 255, 0.5) 1 round bold 20px Arial multiply"
+                 "|2 3 10 20 #ff0000 0|true false true false|true false|true [object CanvasGradient]|IndexSizeError"
+                 "|2 3 24 true 0,0,0,0, true true [object TextMetrics]|#000000 0 10 10|1,2,3,1,2,3 8");
+    }
+    {
         // window.name holds a string.
         Host h("<p>x</p>");
         CHECK_EQ(h.run("window.name = 45; const a = typeof name + ' ' + name.match(/4/)[0]; name = null;"

@@ -2585,16 +2585,7 @@ void Bindings::Impl::installNodes()
             });
         }
         {
-            Value& canvas = iface("HTMLCanvasElement", {"canvas"});
-            reflectLong(canvas, "width", "width", 300);
-            reflectLong(canvas, "height", "height", 150);
-            method(canvas, "getContext", [](CallInfo&) { return Value::null(); }, 1);
-            method(canvas, "toDataURL", [this](CallInfo&) { return str("data:,"); }, 0);
-            method(canvas, "toBlob", [](CallInfo& c) {
-                if (c.arg(0).isFunction())
-                    c.arg(0).call({Value::null()});
-                return Value::undefined();
-            }, 1);
+            iface("HTMLCanvasElement", {"canvas"});  // its members: bindings_canvas.cpp and the prelude
         }
         {
             Value& tpl = iface("HTMLTemplateElement", {"template"});
