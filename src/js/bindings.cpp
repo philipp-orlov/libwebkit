@@ -261,8 +261,15 @@ void Bindings::Impl::reportError(std::string_view message) { host.consoleMessage
 
 void Bindings::Impl::microtaskCheckpoint()
 {
+    // A microtask that dispatches an event comes back here: the outer checkpoint runs the rest, after it.
+    if (inCheckpoint)
+        return;
+    inCheckpoint = true;
+    enter();
     for (int round = 0; round < 1000 && ctx.hasPendingJobs(); ++round)
         guarded([&] { ctx.runJobs(); });
+    leave();
+    inCheckpoint = false;
 }
 
 // ------------------------------------------------------------------------------------------------------- events ---

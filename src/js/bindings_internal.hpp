@@ -106,6 +106,7 @@ struct Bindings::Impl
 
     Element* currentScript = nullptr;
     int scriptDepth = 0;
+    bool inCheckpoint = false;  ///< microtasks are running
     double deadline = 0;  ///< when the running task must stop (monotonic milliseconds); 0 outside scripts
     bool reporting = false;
     void enter()

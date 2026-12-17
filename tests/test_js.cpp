@@ -206,6 +206,10 @@ int main()
         h.run("let n = 0; const id = setInterval(() => { if (++n === 3) { clearInterval(id); console.log('n', n) } }, 1)");
         h.spin(40);
         CHECK_EQ(h.joined(), "n 3");
+        // A microtask that dispatches an event finishes before the microtasks that the listener queues.
+        CHECK_EQ(h.run("document.body.addEventListener('z', () => { console.log('L'); queueMicrotask(() => console.log('inner')) });"
+                       "queueMicrotask(() => { document.body.dispatchEvent(new Event('z')); console.log('after') })"),
+                 "L|after|inner");
     }
     {
         // MutationObserver: child list, attributes with the old value, text.
