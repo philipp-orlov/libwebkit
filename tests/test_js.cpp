@@ -396,6 +396,27 @@ int main()
         CHECK_EQ(h.run("try { new URL('nope') } catch (e) { console.log(e instanceof TypeError) }"), "true");
         CHECK_EQ(h.run("console.log(btoa('hello'), atob('aGVsbG8='), atob(btoa('\\xff\\x00')).charCodeAt(0))"), "aGVsbG8= hello 255");
         CHECK_EQ(h.run("const b = new TextEncoder().encode('é€'); console.log(b.length, new TextDecoder().decode(b))"), "5 é€");
+        // A decoder that streams keeps a sequence that is not complete for the next call.
+        CHECK_EQ(h.run("const d = new TextDecoder(); console.log(d.decode(new Uint8Array([0x61, 0xE2, 0x82]), { stream: true }) + '|' +"
+                       " d.decode(new Uint8Array([0xAC])))"),
+                 "a|€");
+        // Streams: a reader, a pulled stream through a TextDecoderStream, stream bodies, a TransformStream, a sink.
+        CHECK_EQ(h.run("const out = []; const rs = new ReadableStream({ start(c) { c.enqueue('a'); c.enqueue('b'); c.close(); } });"
+                       " const r = rs.getReader(); r.read().then(x => out.push(x.value)).then(() => r.read()).then(x => out.push(x.value))"
+                       ".then(() => r.read()).then(x => { out.push(x.done, rs.locked); r.releaseLock(); out.push(rs.locked); console.log(out.join()) })"),
+                 "a,b,true,true,false");
+        CHECK_EQ(h.run("const bytes = new TextEncoder().encode('é€!'); let i = 0;"
+                       " const src = new ReadableStream({ pull(c) { if (i < bytes.length) c.enqueue(bytes.slice(i, ++i)); else c.close(); } });"
+                       " (async () => { let s = ''; for await (const t of src.pipeThrough(new TextDecoderStream())) s += t; console.log(s, i) })()"),
+                 "é€! 6");
+        CHECK_EQ(h.run("(async () => { const j = await new Response(new ReadableStream({ start(c) {"
+                       " c.enqueue(new TextEncoder().encode('{\"a\":')); c.enqueue('1}'); c.close(); } })).json();"
+                       " const r = await new Response('xyz').body.getReader().read(); const w = [];"
+                       " const ws = new WritableStream({ write(c) { w.push(c); } });"
+                       " await new Response('hi').body.pipeThrough(new TextDecoderStream())"
+                       ".pipeThrough(new TransformStream({ transform(c, k) { k.enqueue(c.toUpperCase()); } })).pipeTo(ws);"
+                       " console.log(j.a, r.value.length, w.join(), new Response(null).body) })()"),
+                 "1 3 HI null");
         CHECK_EQ(h.run("const o = { a: [1, { b: 2 }] }; const c = structuredClone(o); console.log(c !== o, c.a[1].b)"), "true 2");
         // A page that replaces URLSearchParams (a polyfill) does not change url.searchParams.
         CHECK_EQ(h.run("const P = URLSearchParams; window.URLSearchParams = class {};"
