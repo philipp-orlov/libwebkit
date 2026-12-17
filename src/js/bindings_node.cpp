@@ -1298,7 +1298,7 @@ void Bindings::Impl::installNodes()
             return str(i >= 0 && std::size_t(i) < list.size() ? list[std::size_t(i)] : std::string());
         }, 1);
         accessor(p, "parentRule", [](CallInfo&) { return Value::null(); });
-        // A property of each name: camelCase, dashed and the -webkit- forms.
+        // A property of each name: camelCase, dashed and the -webkit- forms (webkitTransform and WebkitTransform).
         auto define = [&](const std::string& dashed) {
             const std::string camel = dashedToCamel(dashed);
             Value getter = ctx.function(camel, [this, ref, read, dashed](CallInfo& c) -> Value { return str(read(ref(c), dashed)); });
@@ -1309,6 +1309,8 @@ void Bindings::Impl::installNodes()
             p.defineAccessor(camel, getter, setter, script::PropertyFlags::Configurable);
             if (camel != dashed)
                 p.defineAccessor(dashed, getter, setter, script::PropertyFlags::Configurable);
+            if (dashed.rfind("-webkit-", 0) == 0)
+                p.defineAccessor("W" + camel.substr(1), getter, setter, script::PropertyFlags::Configurable);
         };
         for (int i = 0; i < int(css::PropertyId::LonghandCount); ++i)
             define(std::string(css::propertyName(css::PropertyId(i))));
@@ -1320,7 +1322,16 @@ void Bindings::Impl::installNodes()
                                   "-webkit-line-clamp", "-webkit-box-orient", "-webkit-overflow-scrolling",
                                   "-webkit-font-smoothing", "transition", "animation", "will-change", "touch-action",
                                   "user-select", "appearance", "filter", "backdrop-filter", "clip-path", "mask",
-                                  "scroll-behavior", "overscroll-behavior", "resize", "caret-color", "accent-color"}) {
+                                  "scroll-behavior", "overscroll-behavior", "resize", "caret-color", "accent-color",
+                                  "transition-property", "transition-duration", "transition-timing-function",
+                                  "transition-delay", "animation-name", "animation-duration", "animation-timing-function",
+                                  "animation-delay", "animation-iteration-count", "animation-direction",
+                                  "animation-fill-mode", "animation-play-state", "backface-visibility", "perspective",
+                                  "perspective-origin", "transform-style", "transform-origin",
+                                  "-webkit-transition-property", "-webkit-transition-duration",
+                                  "-webkit-transition-timing-function", "-webkit-transition-delay",
+                                  "-webkit-backface-visibility", "-webkit-perspective", "-webkit-transform-style",
+                                  "-webkit-transform-origin"}) {
             if (!p.hasOwn(dashedToCamel(alias)))
                 define(alias);
         }

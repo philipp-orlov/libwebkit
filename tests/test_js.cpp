@@ -317,6 +317,11 @@ int main()
         h.run("const ah = document.createElement('div'), ar = ah.attachShadow({ mode: 'open' }), as1 = new CSSStyleSheet(), as2 = new CSSStyleSheet();"
               " ar.adoptedStyleSheets = [as1, as2]; ar.adoptedStyleSheets = [as1, as2]; ar.adoptedStyleSheets.push(as2);");
         CHECK(h.sheetChanges == 2);
+        // The names of transitions, animations and 3D transforms are in a style, camelCase, dashed and -webkit- (scripts test them).
+        CHECK_EQ(h.run("const st = document.createElement('a').style; console.log(['transitionTimingFunction', 'transition-timing-function',"
+                       " 'WebkitTransitionTimingFunction', 'webkitTransitionDuration', 'backfaceVisibility', 'WebkitBackfaceVisibility',"
+                       " 'perspective', 'transformOrigin', 'animationName'].map((n) => n in st).join())"),
+                 "true,true,true,true,true,true,true,true,true");
         // The lists of the DOM are no arrays to scripts; they keep their indexes and iteration.
         CHECK_EQ(h.run("const ls = document.createElement('div'); ls.innerHTML = '<p></p><p></p>';"
                        " const lists = [ls.querySelectorAll('p'), ls.children, ls.childNodes, ls.getElementsByTagName('p'), document.styleSheets, new CSSRuleList(),"
