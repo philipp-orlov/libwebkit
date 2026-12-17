@@ -721,8 +721,22 @@ Bindings::Bindings(ScriptHost& host, const std::vector<std::string>& messageHand
         d.host.consoleMessage(isError ? ConsoleLevel::Error : ConsoleLevel::Log, t);
     });
     d.ctx.setUnhandledRejectionHandler([&d](const Value& reason) {
-        d.host.consoleMessage(ConsoleLevel::Error, "Unhandled promise rejection: " +
-                                                       (reason.isObject() && reason.isError() ? reason.toString() : reason.inspect()));
+        // The unhandledrejection event first: a page that cancels it has handled the rejection.
+        if (d.windowTarget) {
+            Ref<Event> ev(new Event(atomOf(d.host.document(), "unhandledrejection"), EventInterface::PromiseRejectionEvent));
+            ev->cancelable = true;
+            Value w = d.wrap(ev.get());  // (keeps the payload's holder while the event runs)
+            d.setPayload(*ev, reason);
+            dispatchEvent(*d.windowTarget, *ev, &d.self);
+            if (ev->defaultPrevented)
+                return;
+        }
+        std::string text = reason.isObject() && reason.isError() ? reason.toString() : reason.inspect();
+        if (reason.isObject() && reason.isError() && reason.get("stack").isString()) {
+            const std::string stack = reason.get("stack").toString();
+            text = stack.find(text) == std::string::npos ? text + "\n" + stack : stack;
+        }
+        d.host.consoleMessage(ConsoleLevel::Error, "Unhandled promise rejection: " + text);
     });
     d.ctx.setJobErrorHandler([&d](const Value& error) {
         d.host.consoleMessage(ConsoleLevel::Error, "Uncaught " + (error.isObject() && error.isError() ? error.toString() : error.inspect()));

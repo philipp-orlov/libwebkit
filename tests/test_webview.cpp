@@ -333,6 +333,11 @@ int main()
         runUntil([&] { return eval(view, "pv !== null") == "true"; }, 2000);
         CHECK_EQ(eval(view, "pv"), std::string("\"auto,manual,false,false,true,true,fixed,false,true,true,false,true,true,false,true,"
                                                "NotSupportedError|before:open,before:closed,toggle:closed\""));
+        // A rejection that nothing handles fires unhandledrejection at window.
+        eval(view, "window.ur = null; addEventListener('unhandledrejection', e => { ur = [e.reason.message, e instanceof PromiseRejectionEvent,"
+                   " e.cancelable].join(); e.preventDefault(); }); Promise.reject(new Error('boom')); 0");
+        runUntil([&] { return eval(view, "ur !== null") == "true"; }, 2000);
+        CHECK_EQ(eval(view, "ur"), std::string("\"boom,true,true\""));
         // cookieStore reads and writes the cookies of document.cookie.
         eval(view, "window.cs2 = null; (async () => { await cookieStore.set('k', 'v1'); await cookieStore.set({ name: 'm', value: '2' });"
                    " const a = (await cookieStore.get('k')).value, b = (await cookieStore.getAll()).length >= 2;"
