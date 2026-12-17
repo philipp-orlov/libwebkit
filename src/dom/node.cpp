@@ -329,8 +329,9 @@ std::string Node::nodeName() const
 
 void CharacterData::setData(std::string_view text)
 {
+    const std::string oldValue(data_.view());
     data_.assign(text);
-    document().characterDataChanged(*this);
+    document().characterDataChanged(*this, oldValue);
 }
 
 void CharacterData::appendData(std::string_view text) { data_.append(text); }

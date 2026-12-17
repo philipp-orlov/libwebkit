@@ -219,8 +219,10 @@ void HtmlParser::insertAtAppropriatePlace(Node* node, Node* overrideTarget)
     if (node->isText()) {
         Node* prev = before ? before->previousSibling() : parent->lastChild();
         if (prev && prev->isText()) {
-            static_cast<Text*>(prev)->appendData(static_cast<Text*>(node)->data());
-            doc_.characterDataChanged(*static_cast<Text*>(prev));
+            auto* text = static_cast<Text*>(prev);
+            const std::string oldValue(text->data());
+            text->appendData(static_cast<Text*>(node)->data());
+            doc_.characterDataChanged(*text, oldValue);
             Ref<Node> drop(node);
             return;
         }

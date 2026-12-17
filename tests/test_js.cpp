@@ -1,0 +1,284 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The script bindings on the headless platform: a test host runs scripts against a parsed page and the results come
+// back through console.log.
+
+#include <map>
+
+#include "css/parser.hpp"
+#include "dom/document.hpp"
+#include "dom/selector_query.hpp"
+#include "html/parser.hpp"
+#include "js/bindings.hpp"
+#include "layout/layout.hpp"
+#include "net/cookies.hpp"
+#include "net/loader.hpp"
+#include "style/resolver.hpp"
+
+#include "check.hpp"
+
+using namespace webkit;
+
+namespace {
+
+class Host final : public ScriptHost, public DocumentClient
+{
+public:
+    Ref<Document> doc{new Document()};
+    CookieJar jar;
+    Loader net{platform::headlessPlatform().runLoop(), jar};
+    std::unique_ptr<Bindings> bindings;
+    std::vector<std::string> log;
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> stores;
+    std::vector<std::string> messages;
+    std::string state;
+    Url pushed;
+    mem::Arena styleArena, layoutArena;
+    css::MediaEnvironment mediaEnv;
+    Element* focused = nullptr;
+
+    explicit Host(const std::string& html)
+    {
+        // As the page does it: the bindings hear of each node the parser inserts.
+        doc->url = Url::parse("http://example.test/page/index.html");
+        bindings = std::make_unique<Bindings>(*this, std::vector<std::string>{"native"});
+        doc->client = this;
+        HtmlParser parser(*doc, false);
+        parser.append(html);
+        parser.finish();
+        while (!parser.done())
+            parser.run();
+    }
+    ~Host() override
+    {
+        doc->client = nullptr;
+        bindings.reset();
+    }
+
+    /// Run a script; return the console lines it wrote, joined by '|'.
+    std::string run(std::string_view source)
+    {
+        log.clear();
+        bindings->runScript(source, "test.js");
+        return joined();
+    }
+    std::string joined()
+    {
+        std::string out;
+        for (const auto& l : log)
+            out += (out.empty() ? "" : "|") + l;
+        log.clear();
+        return out;
+    }
+    /// Run the run loop for `ms` milliseconds (timers, loads).
+    void spin(double ms)
+    {
+        auto& loop = platform::headlessPlatform().runLoop();
+        loop.addTimer(ms, [&loop] { loop.stop(); });
+        loop.run();
+    }
+
+    // DocumentClient
+    void nodeInserted(Node& node) override { bindings->nodeInserted(node); }
+    void nodeRemoved(Node& node, Node& oldParent) override { bindings->nodeRemoved(node, oldParent); }
+    void attributeChanged(Element& e, Atom name, const std::string* old) override { bindings->attributeChanged(e, name, old); }
+    void characterDataChanged(CharacterData& node, const std::string& old) override { bindings->characterDataChanged(node, old); }
+    void stateChanged(Element&) override {}
+
+    // ScriptHost
+    Document& document() override { return *doc; }
+    platform::Platform& platform() override { return platform::headlessPlatform(); }
+    Loader& loader() override { return net; }
+    CookieJar& cookies() override { return jar; }
+    LayoutBox* updateLayout() override
+    {
+        std::vector<std::shared_ptr<css::StyleSheet>> sheets;
+        std::vector<Element*> styles;
+        querySelectorAll(*doc, "style", styles);
+        for (Element* e : styles)
+            sheets.push_back(css::parseStyleSheet(e->textContent(), doc->url, doc->atoms()));
+        StyleEnvironment env;
+        env.media = mediaEnv;
+        styleArena.reset();
+        StyleResolver(*doc, env, styleArena, sheets).resolveDocument();
+        layoutArena.reset();
+        return layoutDocument(*doc, layoutArena, platform(), mediaEnv.width, mediaEnv.height).root;
+    }
+    void updateStyle() override { updateLayout(); }
+    const css::MediaEnvironment& media() override { return mediaEnv; }
+    float viewportWidth() override { return mediaEnv.width; }
+    float viewportHeight() override { return mediaEnv.height; }
+    float scrollX() override { return 0; }
+    float scrollY() override { return 0; }
+    void scrollTo(float, float) override {}
+    void elementScrolled(Element&) override {}
+    void focusElement(Element* e) override { focused = e; }
+    Element* focusedElement() override { return focused; }
+    void scheduleAnimationFrame() override {}
+    void navigate(const Url& url, bool) override { log.push_back("navigate " + url.href()); }
+    void reload() override {}
+    void historyGo(int) override {}
+    int historyLength() override { return 1; }
+    void historyPush(const Url& url, const std::string& s, bool) override
+    {
+        pushed = url;
+        state = s;
+    }
+    std::string historyState() override { return state; }
+    std::vector<std::pair<std::string, std::string>>& storage(const std::string& origin, bool session) override
+    {
+        return stores[origin + (session ? "#s" : "#l")];
+    }
+    void consoleMessage(ConsoleLevel level, std::string_view text) override
+    {
+        // The first line: an error's stack follows it.
+        log.push_back((level == ConsoleLevel::Error ? "E:" : "") + std::string(text.substr(0, text.find('\n'))));
+    }
+    void alert(const std::string& m) override { log.push_back("alert " + m); }
+    bool confirm(const std::string&) override { return true; }
+    bool prompt(const std::string&, const std::string& d, std::string& r) override
+    {
+        r = d;
+        return true;
+    }
+    void scriptMessage(const std::string& name, const std::string& body) override { messages.push_back(name + ":" + body); }
+    bool openWindow(const Url&, const std::string&) override { return false; }
+    void closeWindow() override {}
+    std::string userAgent() override { return "Mozilla/5.0 (Test) AppleWebKit/605.1.15"; }
+    void titleChanged() override {}
+    void submitForm(Element&, Element*) override {}
+};
+
+}  // namespace
+
+int main()
+{
+    {
+        Host h("<!doctype html><title>T</title><body><div id=a class='x y'>one<span>two</span></div><ul><li>1<li>2</ul>");
+        CHECK_EQ(h.run("console.log(document.title, document.getElementById('a').textContent)"), "T onetwo");
+        CHECK_EQ(h.run("console.log(document.querySelectorAll('li').length, document.body.children.length)"), "2 2");
+        CHECK_EQ(h.run("const a = document.getElementById('a'); a.classList.add('z'); console.log(a.className, a.classList.contains('y'))"),
+                 "x y z true");
+        CHECK_EQ(h.run("const p = document.createElement('p'); p.textContent = 'new'; document.body.append(p);"
+                       "console.log(document.body.lastElementChild.outerHTML)"),
+                 "<p>new</p>");
+        CHECK_EQ(h.run("document.body.innerHTML = '<b id=b>bold</b>'; console.log(document.getElementById('b').tagName, document.querySelector('li'))"),
+                 "B null");
+        CHECK_EQ(h.run("console.log([...document.body.querySelector('b').classList].length, document.documentElement instanceof HTMLElement, document.body instanceof Node)"),
+                 "0 true true");
+        // Wrappers keep their identity.
+        CHECK_EQ(h.run("console.log(document.body === document.querySelector('body'), document.getElementById('b').parentNode === document.body)"),
+                 "true true");
+        // Expandos live on the wrapper while the node is in the tree.
+        CHECK_EQ(h.run("document.getElementById('b').foo = 42; globalThis.gc?.(); console.log(document.getElementById('b').foo)"), "42");
+    }
+    {
+        // Events: capture, bubble, stopPropagation, once, the handler attribute, CustomEvent.
+        Host h("<div id=o onclick=\"console.log('attr', event.type)\"><button id=i>go</button></div>");
+        CHECK_EQ(h.run("const o = document.getElementById('o'), i = document.getElementById('i');"
+                       "o.addEventListener('click', e => console.log('capture', e.eventPhase), true);"
+                       "o.addEventListener('click', e => console.log('bubble', e.target.id));"
+                       "i.addEventListener('click', e => console.log('target'), { once: true });"
+                       "i.click(); i.click();"),
+                 "capture 1|target|attr click|bubble i|capture 1|attr click|bubble i");
+        CHECK_EQ(h.run("document.addEventListener('hello', e => console.log(e.detail.x, e instanceof CustomEvent));"
+                       "document.dispatchEvent(new CustomEvent('hello', { detail: { x: 7 } }))"),
+                 "7 true");
+        CHECK_EQ(h.run("const e = new Event('x', { cancelable: true }); document.addEventListener('x', ev => ev.preventDefault());"
+                       "console.log(document.dispatchEvent(e), e.defaultPrevented)"),
+                 "false true");
+        CHECK_EQ(h.run("class T extends EventTarget {}; const t = new T(); t.addEventListener('p', () => console.log('own')); t.dispatchEvent(new Event('p'))"),
+                 "own");
+        // An error in a listener goes to the console; the dispatch goes on.
+        CHECK_EQ(h.run("document.addEventListener('y', () => { throw new Error('boom') }); document.addEventListener('y', () => console.log('after'));"
+                       "document.dispatchEvent(new Event('y'))"),
+                 "E:Uncaught Error: boom|after");
+    }
+    {
+        // Timers, microtasks and promises.
+        Host h("<body>");
+        CHECK_EQ(h.run("setTimeout(() => console.log('t2'), 20); setTimeout(() => console.log('t1'), 5);"
+                       "Promise.resolve().then(() => console.log('micro')); queueMicrotask(() => console.log('q')); console.log('sync')"),
+                 "sync|micro|q");
+        h.spin(50);
+        CHECK_EQ(h.joined(), "t1|t2");
+        h.run("let n = 0; const id = setInterval(() => { if (++n === 3) { clearInterval(id); console.log('n', n) } }, 1)");
+        h.spin(40);
+        CHECK_EQ(h.joined(), "n 3");
+    }
+    {
+        // MutationObserver: child list, attributes with the old value, text.
+        Host h("<div id=r><p id=c>text</p></div>");
+        CHECK_EQ(h.run("const r = document.getElementById('r');"
+              "window.mo = new MutationObserver(list => console.log(list.map(m => m.type + ':' + (m.attributeName || '') + ':' + m.oldValue + ':' + m.addedNodes.length + m.removedNodes.length).join(',')));"
+              "mo.observe(r, { childList: true, attributes: true, attributeOldValue: true, subtree: true, characterData: true, characterDataOldValue: true });"
+              "r.setAttribute('title', 'a'); r.setAttribute('title', 'b'); r.append(document.createElement('i'));"
+              "document.getElementById('c').firstChild.data = 'changed'; r.firstChild.remove();"),
+                 "attributes:title:null:00,attributes:title:a:00,childList::null:10,characterData::text:00,childList::null:01");
+        CHECK_EQ(h.run("mo.disconnect(); r.setAttribute('x', '1'); Promise.resolve().then(() => console.log('none'))"), "none");
+    }
+    {
+        // Window: location, history, storage, URL, base64, encoders, structuredClone, message handlers, Intl.
+        Host h("<body>");
+        CHECK_EQ(h.run("console.log(location.href, location.pathname, location.origin)"),
+                 "http://example.test/page/index.html /page/index.html http://example.test");
+        CHECK_EQ(h.run("location.hash = 'x'"), "navigate http://example.test/page/index.html#x");
+        CHECK_EQ(h.run("history.pushState({ a: 1 }, '', 'next?q=1'); console.log(history.state.a)"), "1");
+        CHECK_EQ(h.pushed.href(), "http://example.test/page/next?q=1");
+        CHECK_EQ(h.run("localStorage.setItem('k', 'v'); localStorage.other = 5; console.log(localStorage.getItem('k'), localStorage.other, localStorage.length, Object.keys(localStorage).join())"),
+                 "v 5 2 k,other");
+        CHECK_EQ(h.run("sessionStorage.k = 1; console.log(sessionStorage.k, localStorage.k)"), "1 v");
+        CHECK_EQ(h.run("const u = new URL('../a/b?x=1&y=2#h', location.href); u.searchParams.append('z', 'a b');"
+                       "console.log(u.href, u.searchParams.get('y'), [...u.searchParams.keys()].join())"),
+                 "http://example.test/a/b?x=1&y=2&z=a+b#h 2 x,y,z");
+        CHECK_EQ(h.run("try { new URL('nope') } catch (e) { console.log(e instanceof TypeError) }"), "true");
+        CHECK_EQ(h.run("console.log(btoa('hello'), atob('aGVsbG8='), atob(btoa('\\xff\\x00')).charCodeAt(0))"), "aGVsbG8= hello 255");
+        CHECK_EQ(h.run("const b = new TextEncoder().encode('é€'); console.log(b.length, new TextDecoder().decode(b))"), "5 é€");
+        CHECK_EQ(h.run("const o = { a: [1, { b: 2 }] }; const c = structuredClone(o); console.log(c !== o, c.a[1].b)"), "true 2");
+        h.run("webkit.messageHandlers.native.postMessage({ hi: [1, 2] })");
+        CHECK(h.messages.size() == 1 && h.messages[0] == "native:{\"hi\":[1,2]}");
+        CHECK_EQ(h.run("console.log(typeof crypto.randomUUID(), crypto.randomUUID().length, crypto.getRandomValues(new Uint8Array(4)).length)"),
+                 "string 36 4");
+        CHECK_EQ(h.run("console.log(matchMedia('(min-width: 500px)').matches, matchMedia('(max-width: 500px)').matches)"), "true false");
+        CHECK_EQ(h.run("console.log(new Intl.NumberFormat('en-US').format(1234567.891), (1234.5).toLocaleString('de-DE'))"),
+                 "1,234,567.891 1.234,5");
+        CHECK_EQ(h.run("console.log(['b', 'a', 'C'].sort(new Intl.Collator('en').compare).join())"), "a,b,C");
+        CHECK_EQ(h.run("const d = new Date(Date.UTC(2026, 0, 2)); console.log(d.toLocaleDateString('en-US', { timeZone: 'UTC' }))"), "1/2/2026");
+        CHECK_EQ(h.run("try { localStorage.setItem('big', 'x'.repeat(11 << 20)) } catch (e) { console.log(e.name, e instanceof DOMException) }"),
+                 "QuotaExceededError true");
+    }
+    {
+        // Layout through the bindings.
+        Host h("<style>body{margin:0} #b{width:100px;height:50px;margin-left:10px}</style><div id=b></div>");
+        CHECK_EQ(h.run("const r = document.getElementById('b').getBoundingClientRect(); console.log(r.x, r.y, r.width, r.height)"),
+                 "10 0 100 50");
+        CHECK_EQ(h.run("console.log(getComputedStyle(document.getElementById('b')).width, document.getElementById('b').offsetWidth)"),
+                 "100px 100");
+    }
+    {
+        // Custom elements.
+        Host h("<x-hello name=w></x-hello>");
+        CHECK_EQ(h.run("customElements.define('x-hello', class extends HTMLElement {"
+                       "  static observedAttributes = ['name'];"
+                       "  connectedCallback() { console.log('connected', this.getAttribute('name')) }"
+                       "  attributeChangedCallback(n, o, v) { console.log('attr', n, o, v) }"
+                       "});"
+                       "document.querySelector('x-hello').setAttribute('name', 'z');"
+                       "const e = document.createElement('x-hello'); document.body.append(e); console.log(e instanceof HTMLElement)"),
+                 "attr name null w|connected w|attr name w z|connected null|true");
+    }
+    {
+        // fetch and XMLHttpRequest on data: URLs (the network path is test_net's).
+        Host h("<body>");
+        h.run("fetch('data:text/plain,hi%20there').then(r => r.text()).then(t => console.log('fetch', t));"
+              "const x = new XMLHttpRequest(); x.open('GET', 'data:application/json,{\"a\":3}'); x.responseType = 'json';"
+              "x.onload = () => console.log('xhr', x.status, x.response.a); x.send();");
+        h.spin(100);
+        const std::string out = h.joined();
+        CHECK(out == "fetch hi there|xhr 200 3" || out == "xhr 200 3|fetch hi there");
+        if (out != "fetch hi there|xhr 200 3" && out != "xhr 200 3|fetch hi there")
+            std::fprintf(stderr, "  fetch/xhr: %s\n", out.c_str());
+    }
+    return check::finish("js");
+}

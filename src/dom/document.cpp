@@ -8,8 +8,7 @@ namespace webkit {
 Document::Document() : Node(this, NodeType::Document), atoms_(&staticAtoms())
 {
     // A document is in its own tree: it is always connected.
-    Node* self = this;
-    (void)self;
+    connected_ = true;
     url = Url::parse("about:blank");
 }
 
@@ -169,11 +168,11 @@ void Document::attributeChanged(Element& element, Atom name, const std::string* 
         client->attributeChanged(element, name, oldValue);
 }
 
-void Document::characterDataChanged(CharacterData& node)
+void Document::characterDataChanged(CharacterData& node, const std::string& oldValue)
 {
     ++version;
     if (client)
-        client->characterDataChanged(node);
+        client->characterDataChanged(node, oldValue);
 }
 
 void Document::stateChanged(Element& element)

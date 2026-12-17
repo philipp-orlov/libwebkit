@@ -62,7 +62,7 @@ else()
     set(WEBKIT_WARNINGS -Wall -Wextra -Wno-unused-parameter)
 endif()
 
-# The user-agent style sheet and the script prelude go into the library as C++ strings.
+# The user-agent style sheet, the script prelude and Intl go into the library as C++ strings.
 function(webkit_embed input output symbol)
     add_custom_command(OUTPUT ${output}
         COMMAND ${CMAKE_COMMAND} -DINPUT=${input} -DOUTPUT=${output} -DSYMBOL=${symbol} -P ${PROJECT_SOURCE_DIR}/cmake/embed.cmake
@@ -70,6 +70,7 @@ function(webkit_embed input output symbol)
 endfunction()
 webkit_embed(${PROJECT_SOURCE_DIR}/src/css/html.css ${PROJECT_BINARY_DIR}/generated/ua_css.cpp kUserAgentStyleSheet)
 webkit_embed(${PROJECT_SOURCE_DIR}/src/js/prelude.js ${PROJECT_BINARY_DIR}/generated/prelude_js.cpp kScriptPrelude)
+webkit_embed(${PROJECT_SOURCE_DIR}/src/js/intl.js ${PROJECT_BINARY_DIR}/generated/intl_js.cpp kIntlScript)
 
 set(WEBKIT_SOURCES
     src/base/atom.cpp
@@ -102,12 +103,14 @@ set(WEBKIT_SOURCES
     src/js/bindings.cpp
     src/js/bindings_node.cpp
     src/js/bindings_window.cpp
+    src/js/intl_natives.cpp
     src/page/page.cpp
     src/page/input.cpp
     src/webview.cpp
     src/platform/headless.cpp
     ${PROJECT_BINARY_DIR}/generated/ua_css.cpp
     ${PROJECT_BINARY_DIR}/generated/prelude_js.cpp
+    ${PROJECT_BINARY_DIR}/generated/intl_js.cpp
 )
 if(APPLE)
     enable_language(OBJCXX)

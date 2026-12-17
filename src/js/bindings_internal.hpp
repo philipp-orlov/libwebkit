@@ -1,0 +1,229 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// What the binding files share: the state of a context's bindings, and helpers to define methods and accessors.
+#pragma once
+
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "dom/document.hpp"
+#include "dom/event.hpp"
+#include "js/bindings.hpp"
+
+namespace webkit {
+
+using script::CallInfo;
+using script::Value;
+
+// Type keys of the native objects: their addresses tell the kinds apart.
+extern const char kNodeKey;
+extern const char kEventKey;
+extern const char kTargetKey;  ///< ScriptTarget: EventTarget made by script, XMLHttpRequest, AbortSignal, ...
+
+/// An event target that is no node: `new EventTarget()`, the window, objects of the prelude built on it.
+class ScriptTarget final : public EventTarget
+{
+public:
+    void ref() override { ++refs_; }
+    void deref() override
+    {
+        if (--refs_ == 0)
+            delete this;
+    }
+
+private:
+    std::uint32_t refs_ = 0;
+};
+
+/// A registered custom element.
+struct CustomElementDefinition
+{
+    std::string name;
+    Value constructor;
+    Value prototype;
+    std::vector<Atom> observedAttributes;
+    bool hasConnected = false, hasDisconnected = false, hasAttributeChanged = false;
+};
+
+/// A MutationObserver: what it watches, and the records it has not delivered.
+struct MutationObserverState
+{
+    struct Registration
+    {
+        Ref<Node> target;
+        bool childList = false, attributes = false, characterData = false, subtree = false;
+        bool attributeOldValue = false, characterDataOldValue = false;
+        std::vector<Atom> attributeFilter;
+        std::uint32_t place = 0;  ///< the hold of the observer on the target's wrapper
+    };
+    Bindings::Impl* impl = nullptr;
+    const void* wrapper = nullptr;
+    std::vector<Registration> registrations;
+    std::vector<Value> records;
+};
+
+struct Bindings::Impl
+{
+    Impl(Bindings& self, ScriptHost& host);
+
+    Bindings& self;
+    ScriptHost& host;
+    script::Context ctx;
+    Value global;
+
+    // Prototypes by interface.
+    Value eventTargetProto, nodeProto, characterDataProto, textProto, commentProto, documentProto, docTypeProto,
+        fragmentProto, elementProto, htmlElementProto, svgElementProto, styleProto, tokenListProto, rectProto,
+        nodeListProto, collectionProto, eventProto, scriptTargetProto;
+    std::unordered_map<const void*, Value> elementProtos;  ///< by the local name's atom data
+    std::vector<Value> eventProtos;                        ///< by EventInterface
+
+    ScriptTarget* windowTarget = nullptr;
+    Value windowHolder;  ///< a host object: holds the window's listeners
+
+    // Timers and frames.
+    struct Timer
+    {
+        Value callback;
+        std::vector<Value> args;
+        double interval = -1;  ///< milliseconds; -1 for a timeout
+        std::uint64_t platformId = 0;
+        int nesting = 0;
+    };
+    std::unordered_map<int, Timer> timers;
+    int nextTimer = 0;
+    int timerNesting = 0;
+    std::vector<std::pair<int, Value>> frameCallbacks;
+    int nextFrame = 0;
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+
+    // Custom elements.
+    std::vector<CustomElementDefinition> definitions;
+    std::unordered_map<std::string, std::vector<Value>> whenDefined;  ///< promises
+    Element* upgrading = nullptr;
+
+    Element* currentScript = nullptr;
+    int scriptDepth = 0;
+    double deadline = 0;  ///< when the running task must stop (monotonic milliseconds); 0 outside scripts
+    bool reporting = false;
+    void enter()
+    {
+        if (scriptDepth++ == 0)
+            deadline = monotonicMilliseconds() + 30000;
+    }
+    void leave()
+    {
+        if (--scriptDepth == 0)
+            deadline = 0;
+    }
+
+    // Modules, by URL.
+    struct Module
+    {
+        Url url;
+        std::string source;
+        script::ModuleInfo info;
+        Value function;
+        Value ns;  ///< the namespace object
+        std::vector<struct Module*> requests;
+        bool json = false;
+        bool fetched = false;
+        bool failed = false;
+        bool evaluated = false;
+    };
+    std::unordered_map<std::string, std::unique_ptr<Module>> modules;
+    Module* module(const Url& url);
+    void loadGraph(Module* root, std::function<void(bool ok)> done);
+    bool compileModule(Module& m);
+    bool evaluateModule(Module& m);
+    Value importModule(const std::string& specifier, const Url& base);
+
+    // Wrappers.
+    Value wrap(Node* node);
+    Value wrap(EventTarget* target);
+    Value wrap(Event* event);
+    Value wrapOrNull(Node* node) { return node ? wrap(node) : Value::null(); }
+    Value protoForElement(const Element& element);
+    void holdInTree(Node* node);
+    void rehome(Node& subtree);
+    static EventTarget* targetOf(const Value& v);
+    Node* nodeOf(const Value& v) const;
+    Element* elementOf(const Value& v) const;
+    static Event* eventOf(const Value& v);
+    Value holderOf(EventTarget& target);
+
+    // Values.
+    Value str(std::string_view s) { return ctx.text(s); }
+    Value atomValue(Atom a) { return ctx.str(a.view()); }
+    std::string string(const Value& v) { return v.isString() ? v.toString() : v.isNullish() ? std::string() : v.toString(); }
+    /// For DOMString arguments: null becomes "null", as the web does.
+    std::string domString(const Value& v) { return v.toString(); }
+    Value array(const std::vector<Element*>& elements, bool live = false);
+    Value nodeList(const std::vector<Node*>& nodes);
+    Value rect(float x, float y, float w, float h);
+
+    // Definitions.
+    void method(Value& object, std::string_view name, script::NativeFunction fn, int arity = 0);
+    void accessor(Value& object, std::string_view name, script::NativeFunction get, script::NativeFunction set = nullptr);
+    Value makeClass(std::string_view name, Value& proto, const Value& parentProto, script::NativeFunction ctor = nullptr);
+    [[noreturn]] void throwDom(std::string_view name, std::string_view message);
+    [[noreturn]] void throwType(std::string_view message);
+
+    // Errors and jobs.
+    void report(const script::Exception& e);
+    void reportError(std::string_view message);
+    template <class F>
+    bool guarded(F&& f)
+    {
+        try {
+            f();
+            return true;
+        } catch (const script::Exception& e) {
+            report(e);
+        } catch (const script::Error& e) {
+            reportError(e.what());
+        }
+        return false;
+    }
+    void microtaskCheckpoint();
+
+    // Events.
+    bool fire(EventTarget& target, std::string_view type, bool bubbles = false, bool cancelable = false);
+    void setPayload(Event& event, const Value& payload);
+    Value payloadOf(Event& event);
+    Value compileHandler(Element* element, EventTarget& target, Atom attribute, std::string_view body);
+    void addListener(EventTarget& target, Atom type, const Value& callback, bool capture, bool once, bool passive,
+                     bool attribute = false);
+    Value attributeHandler(EventTarget& target, Atom type);
+    void setAttributeHandler(EventTarget& target, Atom type, const Value& handler);
+
+    // Custom elements.
+    CustomElementDefinition* definitionFor(const Element& element);
+    void upgrade(Element& element);
+    void connected(Node& subtree, bool isConnected);
+
+    // Mutation observers.
+    std::vector<MutationObserverState*> observers;
+    Value deliverObservers;  ///< the microtask that delivers the records
+    bool deliveryQueued = false;
+    void childListChanged(Node& parent, Node* added, Node* removed);
+    void attributeMutated(Element& element, Atom name, const std::string* oldValue);
+    void characterDataChanged(CharacterData& node, const std::string& oldValue);
+    void queueRecord(MutationObserverState& o, const Value& record);
+
+    // Installation, by file.
+    void installEvents();
+    void installNodes();
+    void installWindow(const std::vector<std::string>& messageHandlers);
+    void installTimers();
+
+    // Timers.
+    void timerFired(int id);
+};
+
+/// The event handler attributes ("onclick", ...): the event type of an "on*" name, or an empty atom.
+Atom handlerEventType(Document& doc, std::string_view attributeName);
+
+}  // namespace webkit

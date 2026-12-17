@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The script bindings: the DOM, events, the window and the web platform's objects as JavaScript sees them, on a
+// libscript context. Everything is native; a small prelude (prelude.js) adds what is plainer in JavaScript.
+//
+// Wrappers. A node's wrapper holds a reference to the node. The wrapper of a tree's root holds the wrappers of the
+// other nodes in the tree, so script properties and listeners on a node stay while the tree can be reached. The
+// holds move when subtrees move (`nodeInserted`, `nodeRemoved`). Finalizers never call back into the engine.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+
+#include <script/script.hpp>
+
+#include "base/url.hpp"
+#include "dom/event.hpp"
+
+namespace webkit {
+
+class Document;
+class Element;
+class Loader;
+class CookieJar;
+struct LayoutBox;
+struct ResourceRequest;
+struct ResourceResponse;
+namespace css {
+struct MediaEnvironment;
+}
+namespace platform {
+class Platform;
+}
+
+enum class ConsoleLevel : std::uint8_t
+{
+    Log,
+    Info,
+    Warning,
+    Error,
+    Debug,
+};
+
+/// What the bindings need from the page that shows the document.
+class ScriptHost
+{
+public:
+    virtual ~ScriptHost() = default;
+
+    virtual Document& document() = 0;
+    virtual platform::Platform& platform() = 0;
+    virtual Loader& loader() = 0;
+    virtual CookieJar& cookies() = 0;
+
+    /// Bring style and layout up to date; the root box after it (null without a body to show).
+    virtual LayoutBox* updateLayout() = 0;
+    virtual void updateStyle() = 0;
+    virtual const css::MediaEnvironment& media() = 0;
+    virtual float viewportWidth() = 0;
+    virtual float viewportHeight() = 0;
+    virtual float scrollX() = 0;
+    virtual float scrollY() = 0;
+    virtual void scrollTo(float x, float y) = 0;
+    /// An element scrolled (scrollTop changed): paint again.
+    virtual void elementScrolled(Element& element) = 0;
+    virtual void focusElement(Element* element) = 0;  ///< null: blur
+    virtual Element* focusedElement() = 0;
+
+    /// A frame is wanted (requestAnimationFrame): call `Bindings::animationFrame` before the next paint.
+    virtual void scheduleAnimationFrame() = 0;
+
+    virtual void navigate(const Url& url, bool replace) = 0;
+    virtual void reload() = 0;
+    virtual void historyGo(int delta) = 0;
+    virtual int historyLength() = 0;
+    /// pushState and replaceState: the URL changes without a load. `state` is JSON.
+    virtual void historyPush(const Url& url, const std::string& state, bool replace) = 0;
+    virtual std::string historyState() = 0;
+
+    /// The storage of an origin: `session` for sessionStorage. The map lives as long as the data store.
+    virtual std::vector<std::pair<std::string, std::string>>& storage(const std::string& origin, bool session) = 0;
+
+    virtual void consoleMessage(ConsoleLevel level, std::string_view text) = 0;
+    virtual void alert(const std::string& message) = 0;
+    virtual bool confirm(const std::string& message) = 0;
+    virtual bool prompt(const std::string& message, const std::string& defaultText, std::string& result) = 0;
+    /// window.webkit.messageHandlers.<name>.postMessage(body); `body` is JSON.
+    virtual void scriptMessage(const std::string& name, const std::string& body) = 0;
+    /// window.open: a new window for `url`, or false.
+    virtual bool openWindow(const Url& url, const std::string& target) = 0;
+    virtual void closeWindow() = 0;
+    virtual std::string userAgent() = 0;
+    virtual void titleChanged() = 0;
+    /// form.submit() and requestSubmit(): `submitter` is the button, if any.
+    virtual void submitForm(Element& form, Element* submitter) = 0;
+};
+
+class Bindings final : public ListenerInvoker
+{
+public:
+    Bindings(ScriptHost& host, const std::vector<std::string>& messageHandlers);
+    ~Bindings() override;
+    Bindings(const Bindings&) = delete;
+    Bindings& operator=(const Bindings&) = delete;
+
+    script::Context& context();
+
+    /// Run a classic script. Errors go to the console (and to window.onerror). Microtasks run after it.
+    void runScript(std::string_view source, std::string_view url, Element* currentScript = nullptr);
+    /// Run a module script: its imports load through the loader first. `done` runs after the module ran (or failed).
+    void runModule(std::string source, const Url& url, std::function<void()> done);
+    /// For WebView::evaluateJavaScript: the result as JSON, or an error message.
+    bool evaluate(std::string_view source, std::string& json, std::string& error);
+
+    /// Dispatch an event through the listeners. False when a listener canceled it.
+    bool dispatch(EventTarget& target, Event& event);
+    /// The window as an event target (load, resize, popstate, ...).
+    EventTarget& window();
+
+    /// Run the requestAnimationFrame callbacks.
+    void animationFrame(double timestamp);
+    void runMicrotasks();
+
+    // The tree changed: wrappers follow their nodes; mutation observers hear of it.
+    void nodeInserted(Node& node);
+    void nodeRemoved(Node& node, Node& oldParent);
+    void characterDataChanged(CharacterData& node, const std::string& oldValue);
+    /// After each layout: intersection and resize observers.
+    void layoutDone();
+    /// An attribute changed: the "on*" attribute handlers are compiled again on use; custom elements hear of it.
+    void attributeChanged(Element& element, Atom name, const std::string* oldValue);
+
+    // ListenerInvoker
+    void invoke(EventTarget& currentTarget, Event& event, Listener& listener) override;
+    void releaseListener(EventTarget& target, Listener& listener) override;
+
+    struct Impl;
+
+private:
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace webkit

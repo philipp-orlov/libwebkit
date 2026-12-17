@@ -21,7 +21,7 @@ public:
     virtual void nodeInserted(Node& node) = 0;
     virtual void nodeRemoved(Node& node, Node& oldParent) = 0;
     virtual void attributeChanged(Element& element, Atom name, const std::string* oldValue) = 0;
-    virtual void characterDataChanged(CharacterData& node) = 0;
+    virtual void characterDataChanged(CharacterData& node, const std::string& oldValue) = 0;
     virtual void stateChanged(Element& element) = 0;
 };
 
@@ -71,7 +71,7 @@ public:
     void nodeInserted(Node& node);
     void nodeRemoved(Node& node, Node& oldParent);
     void attributeChanged(Element& element, Atom name, const std::string* oldValue);
-    void characterDataChanged(CharacterData& node);
+    void characterDataChanged(CharacterData& node, const std::string& oldValue);
     void stateChanged(Element& element);
 
     void guardRef() noexcept { ++guards_; }

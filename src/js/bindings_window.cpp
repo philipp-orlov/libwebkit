@@ -1,0 +1,1211 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The window: its properties, location, history, storage, navigator, screen, URL and URLSearchParams, TextEncoder
+// and TextDecoder, base64, crypto, the load primitive under fetch and XMLHttpRequest, mutation observers, and the
+// message handlers of the embedding app.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <random>
+
+#include "base/string.hpp"
+#include "css/parser.hpp"
+#include "js/bindings_internal.hpp"
+#include "net/loader.hpp"
+#include "webkit/platform.hpp"
+
+namespace webkit {
+
+extern const char kScriptPrelude[];
+extern const std::size_t kScriptPreludeSize;
+extern const char kIntlScript[];
+extern const std::size_t kIntlScriptSize;
+void installIntlNatives(script::Context& ctx, script::Value& native);
+
+namespace {
+
+const char kUrlKey = 0;
+const char kParamsKey = 0;
+const char kStorageKey = 0;
+const char kObserverKey = 0;
+
+using Pairs = std::vector<std::pair<std::string, std::string>>;
+
+struct UrlRef
+{
+    std::shared_ptr<Url> url;
+};
+
+/// URLSearchParams: its own list, or the query of a URL it belongs to.
+struct ParamsRef
+{
+    std::shared_ptr<Url> url;
+    Pairs own;
+
+    Pairs list() const
+    {
+        if (!url)
+            return own;
+        return parse(url->query);
+    }
+    void store(const Pairs& p)
+    {
+        if (!url) {
+            own = p;
+            return;
+        }
+        url->query = serialize(p);
+        url->hasQuery = !url->query.empty();
+    }
+    static Pairs parse(std::string_view q)
+    {
+        Pairs out;
+        if (!q.empty() && q[0] == '?')
+            q.remove_prefix(1);
+        std::size_t at = 0;
+        while (at <= q.size() && !q.empty()) {
+            std::size_t amp = q.find('&', at);
+            if (amp == std::string_view::npos)
+                amp = q.size();
+            std::string_view part = q.substr(at, amp - at);
+            if (!part.empty()) {
+                const std::size_t eq = part.find('=');
+                out.emplace_back(formUrlDecode(part.substr(0, eq)),
+                                 eq == std::string_view::npos ? std::string() : formUrlDecode(part.substr(eq + 1)));
+            }
+            at = amp + 1;
+            if (amp >= q.size())
+                break;
+        }
+        return out;
+    }
+    static std::string serialize(const Pairs& p)
+    {
+        std::string out;
+        for (const auto& kv : p) {
+            if (!out.empty())
+                out += '&';
+            out += formUrlEncode(kv.first);
+            out += '=';
+            out += formUrlEncode(kv.second);
+        }
+        return out;
+    }
+};
+
+struct StorageRef
+{
+    ScriptHost* host;
+    std::string origin;
+    bool session;
+    Pairs& items() { return host->storage(origin, session); }
+};
+
+void finalizeUrl(void* p) { delete static_cast<UrlRef*>(p); }
+void finalizeParams(void* p) { delete static_cast<ParamsRef*>(p); }
+void finalizeStorage(void* p) { delete static_cast<StorageRef*>(p); }
+
+void finalizeObserver(void* p)
+{
+    auto* o = static_cast<MutationObserverState*>(p);
+    if (o->impl) {
+        auto& list = o->impl->observers;
+        list.erase(std::remove(list.begin(), list.end(), o), list.end());
+    }
+    delete o;
+}
+
+const char kBase64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+void randomBytes(std::uint8_t* out, std::size_t n)
+{
+#if defined(__APPLE__)
+    arc4random_buf(out, n);
+#else
+    static std::random_device device;
+    for (std::size_t i = 0; i < n; ++i)
+        out[i] = std::uint8_t(device());
+#endif
+}
+
+}  // namespace
+
+// ------------------------------------------------------------------------------------------- mutation observers ---
+
+void Bindings::Impl::queueRecord(MutationObserverState& o, const Value& record)
+{
+    o.records.push_back(record);
+    if (deliveryQueued)
+        return;
+    deliveryQueued = true;
+    ctx.enqueueMicrotask(deliverObservers);
+}
+
+void Bindings::Impl::childListChanged(Node& parent, Node* added, Node* removed)
+{
+    if (observers.empty())
+        return;
+    Value record;
+    for (MutationObserverState* o : observers) {
+        for (const auto& r : o->registrations) {
+            if (!r.childList || (r.target.get() != &parent && !(r.subtree && r.target->contains(&parent))))
+                continue;
+            if (record.isNull()) {
+                record = ctx.object();
+                record.set("type", str("childList"));
+                record.set("target", wrap(&parent));
+                Value a = ctx.array(), b = ctx.array();
+                if (added)
+                    a.push(wrap(added));
+                if (removed)
+                    b.push(wrap(removed));
+                a.setPrototype(nodeListProto);
+                b.setPrototype(nodeListProto);
+                record.set("addedNodes", a);
+                record.set("removedNodes", b);
+                Node* prev = added ? added->previousSibling() : nullptr;
+                Node* next = added ? added->nextSibling() : nullptr;
+                record.set("previousSibling", wrapOrNull(prev));
+                record.set("nextSibling", wrapOrNull(next));
+                record.set("attributeName", Value::null());
+                record.set("attributeNamespace", Value::null());
+                record.set("oldValue", Value::null());
+            }
+            queueRecord(*o, record);
+            break;
+        }
+    }
+}
+
+void Bindings::Impl::attributeMutated(Element& element, Atom name, const std::string* oldValue)
+{
+    if (observers.empty())
+        return;
+    for (MutationObserverState* o : observers) {
+        for (const auto& r : o->registrations) {
+            if (!r.attributes || (r.target.get() != &element && !(r.subtree && r.target->contains(&element))))
+                continue;
+            if (!r.attributeFilter.empty() &&
+                std::find(r.attributeFilter.begin(), r.attributeFilter.end(), name) == r.attributeFilter.end())
+                continue;
+            Value record = ctx.object();
+            record.set("type", str("attributes"));
+            record.set("target", wrap(&element));
+            Value empty = ctx.array();
+            empty.setPrototype(nodeListProto);
+            record.set("addedNodes", empty);
+            record.set("removedNodes", empty);
+            record.set("previousSibling", Value::null());
+            record.set("nextSibling", Value::null());
+            record.set("attributeName", atomValue(name));
+            record.set("attributeNamespace", Value::null());
+            record.set("oldValue", r.attributeOldValue && oldValue ? str(*oldValue) : Value::null());
+            queueRecord(*o, record);
+            break;
+        }
+    }
+}
+
+void Bindings::Impl::characterDataChanged(CharacterData& node, const std::string& oldValue)
+{
+    if (observers.empty())
+        return;
+    for (MutationObserverState* o : observers) {
+        for (const auto& r : o->registrations) {
+            if (!r.characterData || (r.target.get() != &node && !(r.subtree && r.target->contains(&node))))
+                continue;
+            Value record = ctx.object();
+            record.set("type", str("characterData"));
+            record.set("target", wrap(&node));
+            Value empty = ctx.array();
+            empty.setPrototype(nodeListProto);
+            record.set("addedNodes", empty);
+            record.set("removedNodes", empty);
+            record.set("previousSibling", Value::null());
+            record.set("nextSibling", Value::null());
+            record.set("attributeName", Value::null());
+            record.set("attributeNamespace", Value::null());
+            record.set("oldValue", r.characterDataOldValue ? str(oldValue) : Value::null());
+            queueRecord(*o, record);
+            break;
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------- window ---
+
+void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandlers)
+{
+    Value& g = global;
+    for (const char* name : {"window", "self", "globalThis", "top", "parent", "frames"})
+        g.defineProperty(name, g, script::PropertyFlags::Configurable | script::PropertyFlags::Enumerable);
+    g.defineProperty("opener", Value::null(), script::PropertyFlags::Hidden);
+    g.defineProperty("frameElement", Value::null(), script::PropertyFlags::Hidden);
+    g.defineProperty("length", Value(0), script::PropertyFlags::Hidden);
+    g.defineProperty("closed", Value(false), script::PropertyFlags::Hidden);
+    g.defineProperty("name", str(""), script::PropertyFlags::Default);
+    g.defineProperty("status", str(""), script::PropertyFlags::Default);
+    accessor(g, "isSecureContext", [this](CallInfo&) {
+        const Url& u = host.document().url;
+        return Value(u.scheme == "https" || u.scheme == "file" || u.host == "localhost" || u.host == "127.0.0.1");
+    });
+    accessor(g, "origin", [this](CallInfo&) { return str(host.document().url.origin()); });
+    accessor(g, "innerWidth", [this](CallInfo&) { return Value(double(host.viewportWidth())); });
+    accessor(g, "innerHeight", [this](CallInfo&) { return Value(double(host.viewportHeight())); });
+    accessor(g, "outerWidth", [this](CallInfo&) { return Value(double(host.viewportWidth())); });
+    accessor(g, "outerHeight", [this](CallInfo&) { return Value(double(host.viewportHeight() + 80)); });
+    for (const char* k : {"scrollX", "pageXOffset"})
+        accessor(g, k, [this](CallInfo&) { return Value(double(host.scrollX())); });
+    for (const char* k : {"scrollY", "pageYOffset"})
+        accessor(g, k, [this](CallInfo&) { return Value(double(host.scrollY())); });
+    for (const char* k : {"screenX", "screenY", "screenLeft", "screenTop"})
+        accessor(g, k, [](CallInfo&) { return Value(0); });
+    accessor(g, "devicePixelRatio", [this](CallInfo&) { return Value(double(host.media().devicePixelRatio)); });
+    auto scroll = [this](CallInfo& c, bool by) {
+        double x = host.scrollX(), y = host.scrollY();
+        if (c.arg(0).isObject()) {
+            const Value o = c.arg(0);
+            if (o.has("left"))
+                x = o.get("left").toDouble() + (by ? x : 0);
+            if (o.has("top"))
+                y = o.get("top").toDouble() + (by ? y : 0);
+        } else {
+            x = c.arg(0).toDouble() + (by ? x : 0);
+            y = c.arg(1).toDouble() + (by ? y : 0);
+        }
+        host.scrollTo(float(std::isnan(x) ? 0 : x), float(std::isnan(y) ? 0 : y));
+        return Value::undefined();
+    };
+    method(g, "scrollTo", [scroll](CallInfo& c) { return scroll(c, false); }, 2);
+    method(g, "scroll", [scroll](CallInfo& c) { return scroll(c, false); }, 2);
+    method(g, "scrollBy", [scroll](CallInfo& c) { return scroll(c, true); }, 2);
+    method(g, "alert", [this](CallInfo& c) {
+        host.alert(c.size() ? c.arg(0).toString() : std::string());
+        return Value::undefined();
+    }, 0);
+    method(g, "confirm", [this](CallInfo& c) { return Value(host.confirm(c.size() ? c.arg(0).toString() : std::string())); }, 0);
+    method(g, "prompt", [this](CallInfo& c) {
+        std::string result;
+        if (!host.prompt(c.size() ? c.arg(0).toString() : std::string(), c.size() > 1 ? c.arg(1).toString() : std::string(), result))
+            return Value::null();
+        return str(result);
+    }, 0);
+    method(g, "print", [](CallInfo&) { return Value::undefined(); });
+    method(g, "stop", [](CallInfo&) { return Value::undefined(); });
+    method(g, "focus", [](CallInfo&) { return Value::undefined(); });
+    method(g, "blur", [](CallInfo&) { return Value::undefined(); });
+    method(g, "close", [this](CallInfo&) {
+        host.closeWindow();
+        return Value::undefined();
+    });
+    method(g, "open", [this](CallInfo& c) {
+        const std::string target = c.size() > 1 && !c.arg(1).isUndefined() ? c.arg(1).toString() : std::string("_blank");
+        Url u = c.size() && !c.arg(0).isUndefined() && !c.arg(0).toString().empty()
+                    ? host.document().completeUrl(c.arg(0).toString())
+                    : Url::parse("about:blank");
+        if (!u.valid)
+            throwDom("SyntaxError", "'" + c.arg(0).toString() + "' is not a valid URL.");
+        if (target == "_self" || target == "_top" || target == "_parent") {
+            host.navigate(u, false);
+            return global;
+        }
+        return host.openWindow(u, target) ? global : Value::null();
+    }, 0);
+    method(g, "postMessage", [this](CallInfo& c) {
+        // To this window: a message event, later.
+        Value data = c.arg(0);
+        Value clone;
+        if (!ctx.cloneData(data, clone))
+            clone = data;
+        auto aliveFlag = alive;
+        const std::string origin = host.document().url.origin();
+        Value fn = ctx.function("deliver", [this, clone, origin](CallInfo&) -> Value {
+            Ref<Event> ev(new Event(host.document().atoms().intern("message"), EventInterface::MessageEvent));
+            ev->filename = DomString(origin);
+            Value w = wrap(ev.get());
+            setPayload(*ev, clone);
+            dispatchEvent(*windowTarget, *ev, &self);
+            return Value::undefined();
+        });
+        Timer t;
+        t.callback = fn;
+        const int id = ++nextTimer;
+        t.platformId = host.platform().runLoop().addTimer(0, [this, aliveFlag, id] {
+            if (*aliveFlag)
+                timerFired(id);
+        });
+        timers.emplace(id, std::move(t));
+        return Value::undefined();
+    }, 1);
+    method(g, "matchMedia", [this](CallInfo& c) {
+        Value make = global.get("__makeMediaQueryList");
+        if (!make.isFunction())
+            return Value::null();
+        return make.call({str(c.arg(0).toString())});
+    }, 1);
+    method(g, "__matchesMedia", [this](CallInfo& c) {
+        css::MediaQueryList list = css::parseMediaQueryList(c.arg(0).toString());
+        return Value(css::evaluate(list, host.media()));
+    }, 1);
+    method(g, "structuredClone", [this](CallInfo& c) {
+        Value copy;
+        if (c.arg(0).isObject() && !ctx.cloneData(c.arg(0), copy))
+            throwDom("DataCloneError", "The value cannot be cloned.");
+        return c.arg(0).isObject() ? copy : c.arg(0);
+    }, 1);
+    method(g, "reportError", [this](CallInfo& c) {
+        host.consoleMessage(ConsoleLevel::Error, "Uncaught " + c.arg(0).toString());
+        return Value::undefined();
+    }, 1);
+
+    // base64
+    method(g, "btoa", [this](CallInfo& c) {
+        const Value s = ctx.str(c.arg(0).toString());
+        std::u16string_view u = s.units();
+        std::string bytes;
+        bytes.reserve(u.size());
+        for (char16_t ch : u) {
+            if (ch > 0xFF)
+                throwDom("InvalidCharacterError", "The string contains characters outside of the Latin1 range.");
+            bytes += char(ch);
+        }
+        std::string out;
+        for (std::size_t i = 0; i < bytes.size(); i += 3) {
+            const std::uint32_t n = std::uint32_t(std::uint8_t(bytes[i])) << 16 |
+                                    (i + 1 < bytes.size() ? std::uint32_t(std::uint8_t(bytes[i + 1])) << 8 : 0) |
+                                    (i + 2 < bytes.size() ? std::uint32_t(std::uint8_t(bytes[i + 2])) : 0);
+            out += kBase64[(n >> 18) & 63];
+            out += kBase64[(n >> 12) & 63];
+            out += i + 1 < bytes.size() ? kBase64[(n >> 6) & 63] : '=';
+            out += i + 2 < bytes.size() ? kBase64[n & 63] : '=';
+        }
+        return str(out);
+    }, 1);
+    method(g, "atob", [this](CallInfo& c) {
+        std::string in;
+        for (char ch : c.arg(0).toString())
+            if (!isAsciiSpace(ch))
+                in += ch;
+        if (in.size() % 4 == 0 && !in.empty() && in.back() == '=') {
+            in.pop_back();
+            if (!in.empty() && in.back() == '=')
+                in.pop_back();
+        }
+        if (in.size() % 4 == 1)
+            throwDom("InvalidCharacterError", "The string is not correctly encoded.");
+        std::string out;
+        std::uint32_t acc = 0;
+        int bits = 0;
+        for (char ch : in) {
+            const char* p = std::strchr(kBase64, ch);
+            if (!p || !ch)
+                throwDom("InvalidCharacterError", "The string is not correctly encoded.");
+            acc = (acc << 6) | std::uint32_t(p - kBase64);
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                out += char((acc >> bits) & 0xFF);
+            }
+        }
+        return ctx.strFill8(out.size(), [&out](std::uint8_t* bytes) { std::memcpy(bytes, out.data(), out.size()); });
+    }, 1);
+
+    // crypto
+    {
+        Value crypto = ctx.object();
+        method(crypto, "getRandomValues", [this](CallInfo& c) {
+            if (!c.arg(0).isTypedArray())
+                throwType("getRandomValues: the argument is not a typed array");
+            Value::Bytes b = c.arg(0).bytes();
+            if (b.size > 65536)
+                throwDom("QuotaExceededError", "getRandomValues: more than 65536 bytes.");
+            randomBytes(b.data, b.size);
+            return c.arg(0);
+        }, 1);
+        method(crypto, "randomUUID", [this](CallInfo&) {
+            std::uint8_t b[16];
+            randomBytes(b, 16);
+            b[6] = std::uint8_t((b[6] & 0x0F) | 0x40);
+            b[8] = std::uint8_t((b[8] & 0x3F) | 0x80);
+            static const char hex[] = "0123456789abcdef";
+            std::string out;
+            for (int i = 0; i < 16; ++i) {
+                if (i == 4 || i == 6 || i == 8 || i == 10)
+                    out += '-';
+                out += hex[b[i] >> 4];
+                out += hex[b[i] & 15];
+            }
+            return str(out);
+        });
+        g.defineProperty("crypto", crypto, script::PropertyFlags::Hidden);
+    }
+
+    // performance
+    {
+        Value perf = ctx.object();
+        const double origin = monotonicMilliseconds();
+        method(perf, "now", [origin](CallInfo&) { return Value(monotonicMilliseconds() - origin); });
+        perf.set("timeOrigin", Value(double(std::time(nullptr)) * 1000));
+        g.defineProperty("performance", perf, script::PropertyFlags::Hidden);
+    }
+
+    // navigator
+    {
+        Value nav = ctx.object();
+        accessor(nav, "userAgent", [this](CallInfo&) { return str(host.userAgent()); });
+        accessor(nav, "appVersion", [this](CallInfo&) {
+            const std::string ua = host.userAgent();
+            const std::size_t slash = ua.find('/');
+            return str(slash == std::string::npos ? ua : ua.substr(slash + 1));
+        });
+        nav.set("appName", str("Netscape"));
+        nav.set("appCodeName", str("Mozilla"));
+        nav.set("product", str("Gecko"));
+        nav.set("productSub", str("20030107"));
+        nav.set("vendor", str("Apple Computer, Inc."));
+        nav.set("vendorSub", str(""));
+        nav.set("platform", str("MacIntel"));
+        nav.set("language", str("en-US"));
+        Value languages = ctx.array();
+        languages.push(str("en-US"));
+        languages.push(str("en"));
+        nav.set("languages", languages);
+        nav.set("onLine", Value(true));
+        nav.set("cookieEnabled", Value(true));
+        nav.set("webdriver", Value(false));
+        nav.set("doNotTrack", Value::null());
+        nav.set("maxTouchPoints", Value(0));
+        nav.set("pdfViewerEnabled", Value(false));
+        nav.set("hardwareConcurrency", Value(4));
+        nav.set("deviceMemory", Value(8));
+        method(nav, "javaEnabled", [](CallInfo&) { return Value(false); });
+        method(nav, "vibrate", [](CallInfo&) { return Value(false); }, 1);
+        method(nav, "sendBeacon", [this](CallInfo& c) {
+            Url u = host.document().completeUrl(c.arg(0).toString());
+            if (!u.valid || !u.isHttp())
+                return Value(false);
+            ResourceRequest rq;
+            rq.url = u;
+            rq.method = "POST";
+            if (c.size() > 1 && !c.arg(1).isNullish())
+                rq.body = c.arg(1).isTypedArray() || c.arg(1).isArrayBuffer()
+                              ? std::string(reinterpret_cast<const char*>(c.arg(1).bytes().data), c.arg(1).bytes().size)
+                              : c.arg(1).toString();
+            rq.headers.emplace_back("Content-Type", "text/plain;charset=UTF-8");
+            host.loader().load(std::move(rq), [](ResourceResponse&&) {});
+            return Value(true);
+        }, 1);
+        Value plugins = ctx.array();
+        plugins.set("refresh", ctx.function("refresh", [](CallInfo&) -> Value { return Value::undefined(); }));
+        nav.set("plugins", plugins);
+        nav.set("mimeTypes", ctx.array());
+        g.defineProperty("navigator", nav, script::PropertyFlags::Hidden);
+        g.defineProperty("clientInformation", nav, script::PropertyFlags::Hidden);
+    }
+
+    // screen
+    {
+        Value screen = ctx.object();
+        accessor(screen, "width", [this](CallInfo&) { return Value(double(std::max(host.viewportWidth(), 1440.f))); });
+        accessor(screen, "height", [this](CallInfo&) { return Value(double(std::max(host.viewportHeight(), 900.f))); });
+        accessor(screen, "availWidth", [this](CallInfo&) { return Value(double(std::max(host.viewportWidth(), 1440.f))); });
+        accessor(screen, "availHeight", [this](CallInfo&) { return Value(double(std::max(host.viewportHeight(), 875.f))); });
+        screen.set("availLeft", Value(0));
+        screen.set("availTop", Value(25));
+        screen.set("colorDepth", Value(24));
+        screen.set("pixelDepth", Value(24));
+        Value orientation = ctx.object();
+        orientation.set("type", str("landscape-primary"));
+        orientation.set("angle", Value(0));
+        orientation.set("addEventListener", ctx.function("addEventListener", [](CallInfo&) -> Value { return Value::undefined(); }));
+        orientation.set("removeEventListener", ctx.function("removeEventListener", [](CallInfo&) -> Value { return Value::undefined(); }));
+        screen.set("orientation", orientation);
+        g.defineProperty("screen", screen, script::PropertyFlags::Hidden);
+    }
+
+    // location
+    {
+        Value location = ctx.object();
+        Value locationProto;
+        makeClass("Location", locationProto, Value());
+        location.setPrototype(locationProto);
+        auto url = [this]() -> const Url& { return host.document().url; };
+        auto go = [this](const Url& u, bool replace) {
+            if (!u.valid)
+                throwDom("SyntaxError", "The URL is not valid.");
+            host.navigate(u, replace);
+        };
+        auto part = [&](const char* prop, auto get, auto set) {
+            accessor(location, prop, [this, url, get](CallInfo&) { return str(get(url())); },
+                     [url, go, set](CallInfo& c) {
+                         Url u = url();
+                         set(u, c.arg(0).toString());
+                         go(Url::parse(u.href()), false);
+                         return Value::undefined();
+                     });
+        };
+        accessor(location, "href", [this, url](CallInfo&) { return str(url().href()); }, [this, go](CallInfo& c) {
+            go(host.document().completeUrl(c.arg(0).toString()), false);
+            return Value::undefined();
+        });
+        part("protocol", [](const Url& u) { return u.protocol(); }, [](Url& u, std::string v) {
+            if (!v.empty() && v.back() == ':')
+                v.pop_back();
+            u.scheme = asciiLower(v);
+        });
+        part("host", [](const Url& u) { return u.hostPort(); }, [](Url& u, std::string v) {
+            u = Url::parse(u.protocol() + "//" + v + u.pathAndQuery() + u.hash());
+        });
+        part("hostname", [](const Url& u) { return u.host; }, [](Url& u, std::string v) { u.host = asciiLower(v); });
+        part("port", [](const Url& u) { return u.port < 0 ? std::string() : std::to_string(u.port); },
+             [](Url& u, std::string v) {
+                 long p = -1;
+                 u.port = parseHtmlInteger(v, p) ? int(p) : -1;
+             });
+        part("pathname", [](const Url& u) { return u.path; }, [](Url& u, std::string v) {
+            u = Url::parse(v.empty() || v[0] != '/' ? "/" + v : v, &u);
+        });
+        part("search", [](const Url& u) { return u.search(); }, [](Url& u, std::string v) {
+            if (!v.empty() && v[0] == '?')
+                v.erase(0, 1);
+            u.query = v;
+            u.hasQuery = !v.empty();
+        });
+        part("hash", [](const Url& u) { return u.hash(); }, [](Url& u, std::string v) {
+            if (!v.empty() && v[0] == '#')
+                v.erase(0, 1);
+            u.fragment = v;
+            u.hasFragment = true;
+        });
+        accessor(location, "origin", [this, url](CallInfo&) { return str(url().origin()); });
+        method(location, "assign", [this, go](CallInfo& c) {
+            go(host.document().completeUrl(c.arg(0).toString()), false);
+            return Value::undefined();
+        }, 1);
+        method(location, "replace", [this, go](CallInfo& c) {
+            go(host.document().completeUrl(c.arg(0).toString()), true);
+            return Value::undefined();
+        }, 1);
+        method(location, "reload", [this](CallInfo&) {
+            host.reload();
+            return Value::undefined();
+        });
+        method(location, "toString", [this, url](CallInfo&) { return str(url().href()); });
+        location.set("ancestorOrigins", ctx.array());
+        g.defineProperty("location", location, script::PropertyFlags::Enumerable);
+    }
+
+    // history
+    {
+        Value history = ctx.object();
+        accessor(history, "length", [this](CallInfo&) { return Value(host.historyLength()); });
+        accessor(history, "state", [this](CallInfo&) {
+            const std::string s = host.historyState();
+            if (s.empty())
+                return Value::null();
+            Value v;
+            if (!guarded([&] { v = ctx.parseJson(s); }))
+                return Value::null();
+            return v;
+        });
+        history.set("scrollRestoration", str("auto"));
+        auto push = [this](CallInfo& c, bool replace) {
+            std::string state = c.arg(0).isUndefined() ? std::string() : c.arg(0).toJson();
+            Url u = host.document().url;
+            if (c.size() > 2 && !c.arg(2).isNullish()) {
+                u = host.document().completeUrl(c.arg(2).toString());
+                if (!u.valid || u.origin() != host.document().url.origin())
+                    throwDom("SecurityError", "The URL cannot be used in a history state with a different origin.");
+            }
+            host.historyPush(u, state, replace);
+            return Value::undefined();
+        };
+        method(history, "pushState", [push](CallInfo& c) { return push(c, false); }, 2);
+        method(history, "replaceState", [push](CallInfo& c) { return push(c, true); }, 2);
+        method(history, "back", [this](CallInfo&) {
+            host.historyGo(-1);
+            return Value::undefined();
+        });
+        method(history, "forward", [this](CallInfo&) {
+            host.historyGo(1);
+            return Value::undefined();
+        });
+        method(history, "go", [this](CallInfo& c) {
+            const int delta = c.arg(0).toInt();
+            if (delta == 0)
+                host.reload();
+            else
+                host.historyGo(delta);
+            return Value::undefined();
+        }, 0);
+        g.defineProperty("history", history, script::PropertyFlags::Hidden);
+    }
+
+    // localStorage, sessionStorage
+    {
+        Value proto;
+        makeClass("Storage", proto, Value());
+        auto ref = [this](CallInfo& c) -> StorageRef& {
+            auto* r = static_cast<StorageRef*>(c.thisValue().nativeHandle(&kStorageKey));
+            if (!r)
+                throwType("Illegal invocation");
+            return *r;
+        };
+        method(proto, "getItem", [this, ref](CallInfo& c) {
+            const std::string k = c.arg(0).toString();
+            for (const auto& kv : ref(c).items())
+                if (kv.first == k)
+                    return str(kv.second);
+            return Value::null();
+        }, 1);
+        method(proto, "setItem", [this, ref](CallInfo& c) {
+            Pairs& items = ref(c).items();
+            const std::string k = c.arg(0).toString(), v = c.arg(1).toString();
+            std::size_t total = k.size() + v.size();
+            for (const auto& kv : items)
+                if (kv.first != k)
+                    total += kv.first.size() + kv.second.size();
+            if (total > 10u << 20)
+                throwDom("QuotaExceededError", "The quota has been exceeded.");
+            for (auto& kv : items)
+                if (kv.first == k) {
+                    kv.second = v;
+                    return Value::undefined();
+                }
+            items.emplace_back(k, v);
+            return Value::undefined();
+        }, 2);
+        method(proto, "removeItem", [ref](CallInfo& c) {
+            Pairs& items = ref(c).items();
+            const std::string k = c.arg(0).toString();
+            items.erase(std::remove_if(items.begin(), items.end(), [&](const auto& kv) { return kv.first == k; }), items.end());
+            return Value::undefined();
+        }, 1);
+        method(proto, "clear", [ref](CallInfo& c) {
+            ref(c).items().clear();
+            return Value::undefined();
+        });
+        method(proto, "key", [this, ref](CallInfo& c) {
+            const Pairs& items = ref(c).items();
+            const int i = c.arg(0).toInt();
+            return i >= 0 && std::size_t(i) < items.size() ? str(items[std::size_t(i)].first) : Value::null();
+        }, 1);
+        accessor(proto, "length", [ref](CallInfo& c) { return Value(std::uint32_t(ref(c).items().size())); });
+        auto make = [this, proto](bool session) {
+            Value storage;
+            const std::string origin = host.document().url.origin();
+            if (origin == "null")
+                return storage;  // (opaque origins have none: the prelude makes the getter throw)
+            auto* r = new StorageRef{&host, origin, session};
+            storage = ctx.native(&kStorageKey, r, finalizeStorage, r);
+            storage.setPrototype(proto);
+            return storage;
+        };
+        g.defineProperty("__localStorage", make(false), script::PropertyFlags::None);
+        g.defineProperty("__sessionStorage", make(true), script::PropertyFlags::None);
+    }
+
+    // URL
+    {
+        Value urlProto, paramsProto;
+        auto urlRef = [this](CallInfo& c) -> Url& {
+            auto* r = static_cast<UrlRef*>(c.thisValue().nativeHandle(&kUrlKey));
+            if (!r)
+                throwType("Illegal invocation");
+            return *r->url;
+        };
+        Value urlCtor = makeClass("URL", urlProto, Value(), [this](CallInfo& c) -> Value {
+            if (!c.isConstructorCall())
+                throwType("URL: use new");
+            Url u;
+            if (c.size() > 1 && !c.arg(1).isUndefined()) {
+                Url base = Url::parse(c.arg(1).toString());
+                if (!base.valid)
+                    throwType("Invalid base URL: " + c.arg(1).toString());
+                u = Url::parse(c.arg(0).toString(), &base);
+            } else {
+                u = Url::parse(c.arg(0).toString());
+            }
+            if (!u.valid)
+                throwType("Invalid URL: " + c.arg(0).toString());
+            auto* r = new UrlRef{std::make_shared<Url>(std::move(u))};
+            ctx.attachNative(c.thisValue(), &kUrlKey, r, finalizeUrl, r);
+            return Value::undefined();
+        });
+        urlCtor.set("canParse", ctx.function("canParse", [](CallInfo& c) -> Value {
+            if (c.size() > 1 && !c.arg(1).isUndefined()) {
+                Url base = Url::parse(c.arg(1).toString());
+                return Value(base.valid && Url::parse(c.arg(0).toString(), &base).valid);
+            }
+            return Value(Url::parse(c.arg(0).toString()).valid);
+        }, 1));
+        urlCtor.set("parse", ctx.function("parse", [urlCtor](CallInfo& c) -> Value {
+            try {
+                return urlCtor.construct({c.arg(0), c.arg(1)});
+            } catch (const script::Exception&) {
+                return Value::null();
+            }
+        }, 1));
+        auto part = [&](const char* prop, auto get, auto set) {
+            accessor(urlProto, prop, [this, urlRef, get](CallInfo& c) { return str(get(urlRef(c))); },
+                     [urlRef, set](CallInfo& c) {
+                         Url& u = urlRef(c);
+                         Url copy = u;
+                         set(copy, c.arg(0).toString());
+                         Url again = Url::parse(copy.href());
+                         if (again.valid)
+                             u = again;
+                         return Value::undefined();
+                     });
+        };
+        accessor(urlProto, "href", [this, urlRef](CallInfo& c) { return str(urlRef(c).href()); }, [this, urlRef](CallInfo& c) {
+            Url u = Url::parse(c.arg(0).toString());
+            if (!u.valid)
+                throwType("Invalid URL: " + c.arg(0).toString());
+            urlRef(c) = u;
+            return Value::undefined();
+        });
+        part("protocol", [](const Url& u) { return u.protocol(); }, [](Url& u, std::string v) {
+            if (const std::size_t colon = v.find(':'); colon != std::string::npos)
+                v.resize(colon);
+            u.scheme = asciiLower(v);
+        });
+        part("username", [](const Url& u) { return u.username; }, [](Url& u, std::string v) { u.username = v; });
+        part("password", [](const Url& u) { return u.password; }, [](Url& u, std::string v) { u.password = v; });
+        part("host", [](const Url& u) { return u.hostPort(); }, [](Url& u, std::string v) {
+            u = Url::parse(u.protocol() + "//" + v + u.pathAndQuery() + u.hash());
+        });
+        part("hostname", [](const Url& u) { return u.host; }, [](Url& u, std::string v) { u.host = asciiLower(v); });
+        part("port", [](const Url& u) { return u.port < 0 ? std::string() : std::to_string(u.port); }, [](Url& u, std::string v) {
+            long p = -1;
+            u.port = v.empty() ? -1 : parseHtmlInteger(v, p) ? int(p) : u.port;
+            if (u.port == defaultPortOf(u.scheme))
+                u.port = -1;
+        });
+        part("pathname", [](const Url& u) { return u.path; }, [](Url& u, std::string v) {
+            Url p = Url::parse(v.empty() || v[0] != '/' ? "/" + v : v, &u);
+            u.path = p.path;
+        });
+        part("search", [](const Url& u) { return u.search(); }, [](Url& u, std::string v) {
+            if (!v.empty() && v[0] == '?')
+                v.erase(0, 1);
+            u.query = v;
+            u.hasQuery = !v.empty();
+        });
+        part("hash", [](const Url& u) { return u.hash(); }, [](Url& u, std::string v) {
+            if (!v.empty() && v[0] == '#')
+                v.erase(0, 1);
+            u.fragment = v;
+            u.hasFragment = !v.empty();
+        });
+        accessor(urlProto, "origin", [this, urlRef](CallInfo& c) { return str(urlRef(c).origin()); });
+        accessor(urlProto, "searchParams", [this, paramsProto](CallInfo& c) mutable {
+            Value self = c.thisValue();
+            Value cached = self.get("__searchParams");
+            if (cached.isObject())
+                return cached;
+            auto* ur = static_cast<UrlRef*>(self.nativeHandle(&kUrlKey));
+            if (!ur)
+                throwType("Illegal invocation");
+            auto* r = new ParamsRef{ur->url, {}};
+            Value v = ctx.native(&kParamsKey, r, finalizeParams, r);
+            v.setPrototype(global.get("URLSearchParams").get("prototype"));
+            self.defineProperty("__searchParams", v, script::PropertyFlags::None);
+            (void)paramsProto;
+            return v;
+        });
+        method(urlProto, "toString", [this, urlRef](CallInfo& c) { return str(urlRef(c).href()); });
+        method(urlProto, "toJSON", [this, urlRef](CallInfo& c) { return str(urlRef(c).href()); });
+        g.defineProperty("webkitURL", urlCtor, script::PropertyFlags::Hidden);
+
+        // URLSearchParams
+        auto params = [this](CallInfo& c) -> ParamsRef& {
+            auto* r = static_cast<ParamsRef*>(c.thisValue().nativeHandle(&kParamsKey));
+            if (!r)
+                throwType("Illegal invocation");
+            return *r;
+        };
+        makeClass("URLSearchParams", paramsProto, Value(), [this](CallInfo& c) -> Value {
+            if (!c.isConstructorCall())
+                throwType("URLSearchParams: use new");
+            auto* r = new ParamsRef();
+            const Value init = c.arg(0);
+            if (init.isString() || init.isNumber()) {
+                r->own = ParamsRef::parse(init.toString());
+            } else if (init.isArray()) {
+                const std::uint32_t n = init.length();
+                for (std::uint32_t i = 0; i < n; ++i) {
+                    Value pair = init.get(i);
+                    if (pair.length() != 2) {
+                        delete r;
+                        throwType("URLSearchParams: each pair must have two items");
+                    }
+                    r->own.emplace_back(pair.get(0u).toString(), pair.get(1u).toString());
+                }
+            } else if (init.isObject()) {
+                if (auto* other = static_cast<ParamsRef*>(init.nativeHandle(&kParamsKey)))
+                    r->own = other->list();
+                else
+                    for (const std::string& k : init.keys())
+                        r->own.emplace_back(k, init.get(k).toString());
+            }
+            ctx.attachNative(c.thisValue(), &kParamsKey, r, finalizeParams, r);
+            return Value::undefined();
+        });
+        method(paramsProto, "get", [this, params](CallInfo& c) {
+            const std::string k = c.arg(0).toString();
+            for (const auto& kv : params(c).list())
+                if (kv.first == k)
+                    return str(kv.second);
+            return Value::null();
+        }, 1);
+        method(paramsProto, "getAll", [this, params](CallInfo& c) {
+            const std::string k = c.arg(0).toString();
+            Value a = ctx.array();
+            for (const auto& kv : params(c).list())
+                if (kv.first == k)
+                    a.push(str(kv.second));
+            return a;
+        }, 1);
+        method(paramsProto, "has", [params](CallInfo& c) {
+            const std::string k = c.arg(0).toString();
+            const bool withValue = c.size() > 1 && !c.arg(1).isUndefined();
+            const std::string v = withValue ? c.arg(1).toString() : std::string();
+            for (const auto& kv : params(c).list())
+                if (kv.first == k && (!withValue || kv.second == v))
+                    return Value(true);
+            return Value(false);
+        }, 1);
+        method(paramsProto, "append", [params](CallInfo& c) {
+            ParamsRef& r = params(c);
+            Pairs p = r.list();
+            p.emplace_back(c.arg(0).toString(), c.arg(1).toString());
+            r.store(p);
+            return Value::undefined();
+        }, 2);
+        method(paramsProto, "set", [params](CallInfo& c) {
+            ParamsRef& r = params(c);
+            Pairs p = r.list();
+            const std::string k = c.arg(0).toString(), v = c.arg(1).toString();
+            bool done = false;
+            Pairs out;
+            for (auto& kv : p) {
+                if (kv.first != k) {
+                    out.push_back(kv);
+                } else if (!done) {
+                    out.emplace_back(k, v);
+                    done = true;
+                }
+            }
+            if (!done)
+                out.emplace_back(k, v);
+            r.store(out);
+            return Value::undefined();
+        }, 2);
+        method(paramsProto, "delete", [params](CallInfo& c) {
+            ParamsRef& r = params(c);
+            Pairs p = r.list();
+            const std::string k = c.arg(0).toString();
+            const bool withValue = c.size() > 1 && !c.arg(1).isUndefined();
+            const std::string v = withValue ? c.arg(1).toString() : std::string();
+            p.erase(std::remove_if(p.begin(), p.end(), [&](const auto& kv) { return kv.first == k && (!withValue || kv.second == v); }), p.end());
+            r.store(p);
+            return Value::undefined();
+        }, 1);
+        method(paramsProto, "sort", [params](CallInfo& c) {
+            ParamsRef& r = params(c);
+            Pairs p = r.list();
+            std::stable_sort(p.begin(), p.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            r.store(p);
+            return Value::undefined();
+        });
+        method(paramsProto, "toString", [this, params](CallInfo& c) { return str(ParamsRef::serialize(params(c).list())); });
+        accessor(paramsProto, "size", [params](CallInfo& c) { return Value(std::uint32_t(params(c).list().size())); });
+        method(paramsProto, "forEach", [this, params](CallInfo& c) {
+            Pairs p = params(c).list();
+            for (const auto& kv : p)
+                c.arg(0).callWithThis(c.arg(1), {str(kv.second), str(kv.first), c.thisValue()});
+            return Value::undefined();
+        }, 1);
+        method(paramsProto, "__entries", [this, params](CallInfo& c) {
+            Value a = ctx.array();
+            for (const auto& kv : params(c).list()) {
+                Value pair = ctx.array();
+                pair.push(str(kv.first));
+                pair.push(str(kv.second));
+                a.push(pair);
+            }
+            return a;
+        });
+    }
+
+    // TextEncoder, TextDecoder
+    {
+        Value encProto, decProto;
+        makeClass("TextEncoder", encProto, Value(), [](CallInfo&) -> Value { return Value::undefined(); });
+        accessor(encProto, "encoding", [this](CallInfo&) { return str("utf-8"); });
+        method(encProto, "encode", [this](CallInfo& c) {
+            const std::string s = c.size() && !c.arg(0).isUndefined() ? c.arg(0).toString() : std::string();
+            Value a = ctx.newUint8ArrayUncleared(s.size());
+            if (!s.empty())
+                std::memcpy(a.bytes().data, s.data(), s.size());
+            return a;
+        }, 0);
+        method(encProto, "encodeInto", [this](CallInfo& c) {
+            const std::string s = c.arg(0).toString();
+            Value::Bytes b = c.arg(1).bytes();
+            // Whole characters only.
+            std::size_t n = 0, read = 0;
+            while (n < s.size()) {
+                std::size_t next = n;
+                const std::uint32_t cp = nextCodePoint(s, next);
+                if (next > b.size)
+                    break;
+                n = next;
+                read += cp >= 0x10000 ? 2 : 1;
+            }
+            std::memcpy(b.data, s.data(), n);
+            Value r = ctx.object();
+            r.set("read", Value(std::uint32_t(read)));
+            r.set("written", Value(std::uint32_t(n)));
+            return r;
+        }, 2);
+        makeClass("TextDecoder", decProto, Value(), [this](CallInfo& c) -> Value {
+            Value self = c.thisValue();
+            const std::string label = c.size() && !c.arg(0).isUndefined() ? asciiLower(trimSpace(c.arg(0).toString())) : "utf-8";
+            if (label != "utf-8" && label != "utf8" && label != "unicode-1-1-utf-8" && label != "utf-16le" &&
+                label != "utf-16" && label != "utf-16be" && label != "latin1" && label != "iso-8859-1" &&
+                label != "windows-1252" && label != "ascii" && label != "us-ascii")
+                throwType("TextDecoder: the encoding '" + label + "' is not supported");
+            self.defineProperty("encoding", str(label == "utf8" || label == "unicode-1-1-utf-8" ? "utf-8" : label),
+                                script::PropertyFlags::Enumerable);
+            self.defineProperty("fatal", Value(c.arg(1).isObject() && c.arg(1).get("fatal").toBool()), script::PropertyFlags::Enumerable);
+            self.defineProperty("ignoreBOM", Value(c.arg(1).isObject() && c.arg(1).get("ignoreBOM").toBool()),
+                                script::PropertyFlags::Enumerable);
+            return Value::undefined();
+        });
+        method(decProto, "decode", [this](CallInfo& c) {
+            if (c.size() == 0 || c.arg(0).isNullish())
+                return str("");
+            Value::Bytes b = c.arg(0).bytes();
+            std::string_view bytes(reinterpret_cast<const char*>(b.data), b.size);
+            std::string label = c.thisValue().get("encoding").toString();
+            if (label == "utf-8" && c.thisValue().get("ignoreBOM").toBool() == false && bytes.size() >= 3 &&
+                bytes.substr(0, 3) == "\xEF\xBB\xBF")
+                bytes.remove_prefix(3);
+            return str(decodeText(bytes, label == "utf-8" ? "" : label, false));
+        }, 0);
+    }
+
+    // The load primitive under fetch and XMLHttpRequest (in the prelude):
+    // __load(method, url, [name, value, ...], body, credentials, callback) → id;
+    // callback(status, statusText, [name, value, ...], bytes, url, redirected, error).
+    {
+        method(g, "__load", [this](CallInfo& c) {
+            ResourceRequest rq;
+            rq.method = asciiUpper(c.arg(0).toString());
+            rq.url = host.document().completeUrl(c.arg(1).toString());
+            Value headers = c.arg(2);
+            const std::uint32_t n = headers.isObject() ? headers.length() : 0;
+            for (std::uint32_t i = 0; i + 1 < n; i += 2)
+                rq.headers.emplace_back(headers.get(i).toString(), headers.get(i + 1).toString());
+            const Value body = c.arg(3);
+            if (body.isTypedArray() || body.isArrayBuffer() || body.isDataView()) {
+                Value::Bytes b = body.bytes();
+                rq.body.assign(reinterpret_cast<const char*>(b.data), b.size);
+            } else if (!body.isNullish()) {
+                rq.body = body.toString();
+            }
+            rq.credentials = c.arg(4).toBool();
+            rq.referrer = host.document().url.withoutFragment();
+            Value callback = c.arg(5);
+            if (!rq.url.valid) {
+                Value err = str("Invalid URL");
+                Value cb = callback;
+                Value fn = ctx.function("fail", [cb, err](CallInfo&) -> Value {
+                    return cb.call({Value(0), Value::null(), Value::null(), Value::null(), Value::null(), Value(false), err});
+                });
+                ctx.enqueueMicrotask(fn);
+                return Value(0);
+            }
+            auto aliveFlag = alive;
+            const std::uint64_t id = host.loader().load(std::move(rq), [this, aliveFlag, callback](ResourceResponse&& r) {
+                if (!*aliveFlag)
+                    return;
+                Value headersOut = ctx.array();
+                for (const auto& h : r.headers) {
+                    if (equalsIgnoringCase(h.first, "set-cookie") || equalsIgnoringCase(h.first, "set-cookie2"))
+                        continue;
+                    headersOut.push(str(asciiLower(h.first)));
+                    headersOut.push(str(h.second));
+                }
+                Value bytes = ctx.newUint8ArrayUncleared(r.body.size());
+                if (!r.body.empty())
+                    std::memcpy(bytes.bytes().data, r.body.data(), r.body.size());
+                enter();
+                guarded([&] {
+                    callback.call({Value(r.status), str(r.statusText), headersOut, bytes, str(r.url.href()),
+                                   Value(r.redirected), r.status == 0 ? str(r.error.empty() ? "Network error" : r.error) : Value::null()});
+                });
+                leave();
+                microtaskCheckpoint();
+            });
+            return Value(double(id));
+        }, 6);
+        method(g, "__abort", [this](CallInfo& c) {
+            host.loader().cancel(std::uint64_t(c.arg(0).toDouble()));
+            return Value::undefined();
+        }, 1);
+        method(g, "__decode", [this](CallInfo& c) {
+            Value::Bytes b = c.arg(0).bytes();
+            return str(decodeText(std::string_view(reinterpret_cast<const char*>(b.data), b.size),
+                                  c.arg(1).isString() ? c.arg(1).toString() : std::string(), false));
+        }, 2);
+        method(g, "__console", [this](CallInfo& c) {
+            const std::string level = c.arg(0).toString();
+            ConsoleLevel l = level == "error" ? ConsoleLevel::Error
+                             : level == "warn" ? ConsoleLevel::Warning
+                             : level == "info" ? ConsoleLevel::Info
+                             : level == "debug" ? ConsoleLevel::Debug
+                                                : ConsoleLevel::Log;
+            host.consoleMessage(l, c.arg(1).toString());
+            return Value::undefined();
+        }, 2);
+    }
+
+    // MutationObserver
+    {
+        Value proto;
+        deliverObservers = ctx.function("deliverMutations", [this](CallInfo&) -> Value {
+            deliveryQueued = false;
+            std::vector<MutationObserverState*> list = observers;
+            for (MutationObserverState* o : list) {
+                if (o->records.empty() || std::find(observers.begin(), observers.end(), o) == observers.end())
+                    continue;
+                Value records = ctx.array(o->records.size());
+                for (Value& r : o->records)
+                    records.push(r);
+                o->records.clear();
+                Value w = Value::fromIdentity(script::Type::Object, o->wrapper);
+                Value cb = w.get("__callback");
+                guarded([&] { cb.callWithThis(w, {records, w}); });
+            }
+            return Value::undefined();
+        });
+        auto state = [this](CallInfo& c) -> MutationObserverState& {
+            auto* o = static_cast<MutationObserverState*>(c.thisValue().nativeHandle(&kObserverKey));
+            if (!o)
+                throwType("Illegal invocation");
+            return *o;
+        };
+        makeClass("MutationObserver", proto, Value(), [this](CallInfo& c) -> Value {
+            if (!c.isConstructorCall() || !c.arg(0).isFunction())
+                throwType("MutationObserver: the callback is not a function");
+            auto* o = new MutationObserverState();
+            o->impl = this;
+            Value self = c.thisValue();
+            ctx.attachNative(self, &kObserverKey, o, finalizeObserver, o);
+            o->wrapper = self.identity();
+            self.defineProperty("__callback", c.arg(0), script::PropertyFlags::None);
+            observers.push_back(o);
+            return Value::undefined();
+        });
+        g.defineProperty("WebKitMutationObserver", g.get("MutationObserver"), script::PropertyFlags::Hidden);
+        method(proto, "observe", [this, state](CallInfo& c) {
+            MutationObserverState& o = state(c);
+            Node* target = nodeOf(c.arg(0));
+            if (!target)
+                throwType("MutationObserver.observe: the target is not a Node");
+            const Value opt = c.arg(1);
+            MutationObserverState::Registration r;
+            r.target = target;
+            if (opt.isObject()) {
+                r.childList = opt.get("childList").toBool();
+                r.subtree = opt.get("subtree").toBool();
+                r.attributeOldValue = opt.get("attributeOldValue").toBool();
+                r.characterDataOldValue = opt.get("characterDataOldValue").toBool();
+                Value filter = opt.get("attributeFilter");
+                r.attributes = opt.get("attributes").toBool() || r.attributeOldValue || filter.isObject();
+                r.characterData = opt.get("characterData").toBool() || r.characterDataOldValue;
+                if (filter.isObject())
+                    for (std::uint32_t i = 0; i < filter.length(); ++i)
+                        r.attributeFilter.push_back(host.document().atoms().intern(filter.get(i).toString()));
+            }
+            if (!r.childList && !r.attributes && !r.characterData)
+                throwType("MutationObserver.observe: childList, attributes or characterData must be true");
+            // The target keeps the observer while the tree can be reached.
+            Value self = c.thisValue();
+            for (auto& existing : o.registrations) {
+                if (existing.target.get() == target) {
+                    const std::uint32_t place = existing.place;
+                    existing = r;
+                    existing.place = place;
+                    return Value::undefined();
+                }
+            }
+            r.place = ctx.holdAt(wrap(target), self);
+            o.registrations.push_back(std::move(r));
+            if (std::find(observers.begin(), observers.end(), &o) == observers.end())
+                observers.push_back(&o);
+            return Value::undefined();
+        }, 2);
+        method(proto, "disconnect", [this, state](CallInfo& c) {
+            MutationObserverState& o = state(c);
+            for (auto& r : o.registrations)
+                if (r.target->wrapper)
+                    ctx.unholdAt(Value::fromIdentity(script::Type::Object, r.target->wrapper), r.place);
+            o.registrations.clear();
+            o.records.clear();
+            return Value::undefined();
+        });
+        method(proto, "takeRecords", [this, state](CallInfo& c) {
+            MutationObserverState& o = state(c);
+            Value records = ctx.array(o.records.size());
+            for (Value& r : o.records)
+                records.push(r);
+            o.records.clear();
+            return records;
+        });
+    }
+
+    // window.webkit.messageHandlers.<name>.postMessage(body)
+    {
+        Value webkit = ctx.object();
+        Value handlers = ctx.object();
+        for (const std::string& name : messageHandlers) {
+            Value h = ctx.object();
+            method(h, "postMessage", [this, name](CallInfo& c) {
+                std::string json = c.arg(0).isUndefined() ? std::string("null") : c.arg(0).toJson();
+                if (json.empty())
+                    json = "null";
+                host.scriptMessage(name, json);
+                return Value::undefined();
+            }, 1);
+            handlers.set(name, h);
+        }
+        webkit.set("messageHandlers", handlers);
+        g.defineProperty("webkit", webkit, script::PropertyFlags::Hidden);
+    }
+
+    // Intl: pechka's, on the system's ICU. The prelude loads it at the first use: most pages never touch it.
+    method(g, "__loadIntl", [this](CallInfo&) {
+        Value native = ctx.object();
+        installIntlNatives(ctx, native);
+        Value module = ctx.object();
+        module.set("exports", ctx.object());
+        std::string source = "(function (native, module) {";
+        source.append(kIntlScript, kIntlScriptSize);
+        source += "\n})";
+        ctx.eval(source, "webkit:intl", script::Language::JavaScript).call({native, module});
+        return module.get("exports");
+    });
+
+    // The prelude: what is plainer in JavaScript.
+    guarded([&] { ctx.eval(std::string_view(kScriptPrelude, kScriptPreludeSize), "webkit:prelude", script::Language::JavaScript); });
+}
+
+}  // namespace webkit
