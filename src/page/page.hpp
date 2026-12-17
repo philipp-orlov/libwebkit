@@ -263,8 +263,9 @@ private:
     std::vector<std::shared_ptr<css::StyleSheet>> resolverSheets_;
     std::unique_ptr<StyleResolver> resolver_;
     std::size_t fullStyleBytes_ = 0;  ///< the style arena after the last full pass
-    /// The elements whose style attribute changed since the last style pass, and the count of those changes.
-    std::vector<Ref<Element>> styleChanged_;
+    /// The elements whose style attribute (or an SVG attribute) changed since the last style pass, with the attribute,
+    /// and the count of those changes.
+    std::vector<std::pair<Ref<Element>, Atom>> styleChanged_;
     std::uint64_t styleChanges_ = 0;
     bool restyleChanged();
     bool measureContainers();

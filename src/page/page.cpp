@@ -1184,10 +1184,13 @@ void Page::nodeRemoved(Node& node, Node& oldParent)
 
 void Page::attributeChanged(Element& element, Atom name, const std::string* oldValue)
 {
-    if (name == names::style_attr) {
+    // The style attribute, and the attributes of SVG elements (presentation hints, geometry) other than those that
+    // name or link them, change the element's own style at most; unless a selector tests them (restyleChanged).
+    if (name == names::style_attr || (element.ns() == Namespace::Svg && name != names::class_ && name != names::id &&
+                                      name.view().find("href") == std::string_view::npos)) {
         // (Many changes before a layout: the document is computed again.)
         if (styleChanged_.size() < 256)
-            styleChanged_.emplace_back(&element);
+            styleChanged_.emplace_back(&element, name);
         ++styleChanges_;
     }
     const std::uint64_t gen = generation_;
@@ -1583,13 +1586,15 @@ LayoutBox* Page::updateLayout()
 
 bool Page::restyleChanged()
 {
-    // Only style attributes changed since the last pass, the sheets do not test them, and the old styles in the arena
+    // Only such attributes changed since the last pass, the sheets do not test them, and the old styles in the arena
     // are not more than the live ones.
     if (!resolver_ || epoch_ != laidOutEpoch_ || doc_->version - laidOutVersion_ != styleChanges_ ||
-        styleChanged_.size() != styleChanges_ || resolver_->usesStyleAttribute() ||
-        styleArena_.usedBytes() > 2 * fullStyleBytes_ + 65536)
+        styleChanged_.size() != styleChanges_ || styleArena_.usedBytes() > 2 * fullStyleBytes_ + 65536)
         return false;
-    for (const Ref<Element>& e : styleChanged_)
+    for (const auto& [e, name] : styleChanged_)
+        if (resolver_->testsAttribute(name.view()))
+            return false;
+    for (const auto& [e, name] : styleChanged_)
         if (e->isConnected() && &e->document() == doc_.get() && !resolver_->resolveSubtree(*e))
             return false;  // (the full pass computes all of them again)
     return true;

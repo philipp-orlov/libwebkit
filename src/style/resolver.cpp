@@ -91,19 +91,20 @@ int keyword(const Token* t, std::size_t n, std::initializer_list<const char*> wo
 
 bool isIdent(const Token& t, const char* word) { return t.type == TokenType::Ident && equalsIgnoringCase(t.text, word); }
 
-/// Does the selector (or one in its arguments) test the style attribute?
-bool testsStyleAttribute(const css::Selector& sel)
+/// Adds the attributes that the selector (or one in its arguments) tests to `names`, in lower case.
+void noteAttributes(const css::Selector& sel, std::vector<std::string>& names)
 {
     for (const css::Compound& c : sel.compounds)
         for (const css::SimpleSelector& s : c.simples) {
-            if (s.match >= css::Match::AttrExists && s.match <= css::Match::AttrSubstring && equalsIgnoringCase(s.name.view(), "style"))
-                return true;
+            if (s.match >= css::Match::AttrExists && s.match <= css::Match::AttrSubstring) {
+                std::string name = asciiLower(s.name.view());
+                if (std::find(names.begin(), names.end(), name) == names.end())
+                    names.push_back(std::move(name));
+            }
             if (s.list)
                 for (const css::Selector& inner : *s.list)
-                    if (testsStyleAttribute(inner))
-                        return true;
+                    noteAttributes(inner, names);
         }
-    return false;
 }
 
 bool isCssWide(const Token* t, std::size_t n)
@@ -2505,7 +2506,7 @@ struct StyleResolver::Impl
     std::unordered_map<const AtomData*, Registered> registered;
     bool anyNonInherited = false;
     std::vector<Atom> resets_;
-    bool styleAttribute = false;  ///< a selector tests the style attribute
+    std::vector<std::string> testedAttributes;  ///< the attributes that selectors test, in lower case
     // The last results of computeVars: an element with the same custom declarations (in cascade order) and the same
     // inherited table gets the same table. Most elements match the same rules and share their parent's table.
     struct VarsEntry
@@ -2637,7 +2638,7 @@ struct StyleResolver::Impl
         sheets.back().conditions[0] = 1;
         for (const css::StyleRule& rule : sheet.rules) {
             for (const css::Selector& sel : rule.selectors) {
-                styleAttribute = styleAttribute || testsStyleAttribute(sel);
+                noteAttributes(sel, testedAttributes);
                 RuleRef ref{&sel, &rule, order++, index, userAgent};
                 ref.layer = layerIds[rule.layer];
                 if (sel.pseudoElement == css::Pseudo::Slotted) {
@@ -3440,7 +3441,13 @@ bool StyleResolver::usesContainerQueries() const
     return impl_->usesContainers;
 }
 
-bool StyleResolver::usesStyleAttribute() const { return impl_->styleAttribute; }
+bool StyleResolver::testsAttribute(std::string_view name) const
+{
+    for (const std::string& a : impl_->testedAttributes)
+        if (equalsIgnoringCase(a, name))
+            return true;
+    return false;
+}
 
 const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyle* parent)
 {

@@ -55,11 +55,11 @@ public:
 
     /// True when a sheet has @container rules: their result can change with the sizes of the last layout.
     bool usesContainerQueries() const;
-    /// True when a selector tests the style attribute: a change of it can then change other elements.
-    bool usesStyleAttribute() const;
-    /// Compute `element` and the elements below it again, after a change of its inline style. The other styles stay;
-    /// the old ones stay in the arena too. False when the element is the root or has a shadow tree above it: then
-    /// compute the document again.
+    /// True when a selector tests the attribute (any case): a change of it can then change other elements.
+    bool testsAttribute(std::string_view name) const;
+    /// Compute `element` and the elements below it again, after a change of its inline style (or of an attribute that
+    /// only gives it presentation hints). The other styles stay; the old ones stay in the arena too. False when the
+    /// element is the root or has a shadow tree above it: then compute the document again.
     bool resolveSubtree(Element& element);
 
     struct Impl;

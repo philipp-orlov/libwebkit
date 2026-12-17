@@ -314,6 +314,16 @@ int main()
                       "const r = document.getElementById('r'), before = r.getBoundingClientRect().width;"
                       "document.getElementById('q').style.color = 'lime'; before + ' ' + r.getBoundingClientRect().width"),
                  std::string("\"0 3\""));
+        // An SVG attribute gives the element presentation hints; a selector that tests one sees its change too.
+        CHECK_EQ(eval(view,
+                      "document.body.innerHTML = '<style>[stroke=red] + rect{opacity:.5}</style><svg id=v width=10 height=10>"
+                      "<rect id=s width=5 height=5 opacity=.5></rect><rect id=t width=5 height=5></rect></svg>';"
+                      "const s = document.getElementById('s'), v = document.getElementById('v'), t = document.getElementById('t');"
+                      "const before = getComputedStyle(s).opacity + ' ' + getComputedStyle(t).opacity + ' ' + v.getBoundingClientRect().width;"
+                      "s.setAttribute('opacity', '.25'); v.setAttribute('width', '30'); const mid = getComputedStyle(s).opacity + ' ' +"
+                      " v.getBoundingClientRect().width; s.setAttribute('stroke', 'red');"
+                      "before + ' / ' + mid + ' / ' + getComputedStyle(t).opacity"),
+                 std::string("\"0.5 1 10 / 0.25 30 / 0.5\""));
         // element.click(): a checkbox changes before the listeners run (and back when one cancels), a summary opens
         // its details, a label clicks its control.
         CHECK_EQ(eval(view,
