@@ -174,6 +174,14 @@ int main()
         CHECK_EQ(h.run("document.getElementById('b').foo = 42; globalThis.gc?.(); console.log(document.getElementById('b').foo)"), "42");
     }
     {
+        // Setting a token list sets its attribute.
+        Host h("<p></p>");
+        CHECK_EQ(h.run("const f = document.createElement('iframe'); f.sandbox = 'allow-same-origin'; const l = document.createElement('link');"
+                       " l.relList = 'preload'; console.log(f.getAttribute('sandbox'), f.sandbox.contains('allow-same-origin'),"
+                       " l.rel, String(f.sandbox))"),
+                 "allow-same-origin true preload allow-same-origin");
+    }
+    {
         // The node interfaces that polyfills patch: every one has a prototype.
         Host h("<p></p>");
         CHECK_EQ(h.run("console.log(['Text', 'Comment', 'CDATASection', 'ProcessingInstruction'].map(n => typeof window[n].prototype).join(),"

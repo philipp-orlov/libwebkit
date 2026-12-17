@@ -1063,11 +1063,18 @@ void Bindings::Impl::installNodes()
             elementThis(c).setAttribute(names::class_, c.arg(0).toString());
             return Value::undefined();
         });
+        // (Setting a token list sets its attribute.)
         accessor(p, "relList", [elementThis, tokenList, &atoms](CallInfo& c) {
             return tokenList(elementThis(c), atoms.intern("rel"));
+        }, [elementThis, &atoms](CallInfo& c) {
+            elementThis(c).setAttribute(atoms.intern("rel"), c.arg(0).toString());
+            return Value::undefined();
         });
         accessor(p, "part", [elementThis, tokenList, &atoms](CallInfo& c) {
             return tokenList(elementThis(c), atoms.intern("part"));
+        }, [elementThis, &atoms](CallInfo& c) {
+            elementThis(c).setAttribute(atoms.intern("part"), c.arg(0).toString());
+            return Value::undefined();
         });
         (void)attrName;
     }
@@ -2565,7 +2572,17 @@ void Bindings::Impl::installNodes()
             reflectBool(iframe, "allowFullscreen", "allowfullscreen");
             accessor(iframe, "contentWindow", [](CallInfo&) { return Value::null(); });
             accessor(iframe, "contentDocument", [](CallInfo&) { return Value::null(); });
-            accessor(iframe, "sandbox", [this](CallInfo&) { return str(""); });
+            accessor(iframe, "sandbox", [this, elementThis](CallInfo& c) {
+                Element& e = elementThis(c);
+                auto* ref = new TokenListRef{Ref<Node>(&e), e.document().atoms().intern("sandbox")};
+                Value v = ctx.native(&kTokenListKey, ref, finalizeTokenList, ref);
+                v.setPrototype(tokenListProto);
+                return v;
+            }, [elementThis](CallInfo& c) {
+                Element& e = elementThis(c);
+                e.setAttribute(e.document().atoms().intern("sandbox"), c.arg(0).toString());
+                return Value::undefined();
+            });
         }
         {
             Value& canvas = iface("HTMLCanvasElement", {"canvas"});
