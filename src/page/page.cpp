@@ -1231,6 +1231,8 @@ const css::MediaEnvironment& Page::media()
     media_.width = viewportWidth();
     media_.height = viewportHeight();
     media_.devicePixelRatio = deviceScale * zoom;
+    // The engine runs no CSS animations or transitions: pages that wait for one to show content must not.
+    media_.reducedMotion = true;
     return media_;
 }
 

@@ -267,6 +267,9 @@ int main()
                    " b.addEventListener('load', () => seen.push('b ' + b.naturalHeight)); }; a.src = svg; 0");
         runUntil([&] { return eval(view, "seen.length") == "3"; }, 2000);
         CHECK_EQ(eval(view, "seen.join()"), std::string("\"a 7,b set,b 3\""));
+        // No CSS animations run: the page asks for reduced motion.
+        CHECK_EQ(eval(view, "matchMedia('(prefers-reduced-motion: reduce)').matches + ' ' + matchMedia('(prefers-reduced-motion)').matches"),
+                 std::string("\"true true\""));
         // element.click(): a checkbox changes before the listeners run (and back when one cancels), a summary opens
         // its details, a label clicks its control.
         CHECK_EQ(eval(view,
