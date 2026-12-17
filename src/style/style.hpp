@@ -5,7 +5,9 @@
 // Lengths that depend on the containing block keep their percentage; everything else is in px.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <string_view>
 
 #include "base/atom.hpp"
 #include "css/tokenizer.hpp"
@@ -166,15 +168,42 @@ struct GridLine
 struct CustomProperty
 {
     Atom name;
-    const css::Token* tokens;
+    const css::Token* tokens;  ///< null: the name has no value here (initial, or invalid), whatever the parent has
     std::uint32_t count;
 };
 
+/// The custom properties of an element: the ones it declares, then those of `parent` (its inherited table). An
+/// element shares the table of its parent when it declares none, so a page with many variables keeps one copy.
 struct CustomProperties
 {
+    const CustomProperties* parent = nullptr;
+    std::uint32_t depth = 1;  ///< tables in the chain
     std::uint32_t count = 0;
     CustomProperty items[1];  ///< sorted by name pointer
 };
+
+/// The value of a custom property, or null.
+inline const CustomProperty* findCustomProperty(const CustomProperties* vars, Atom name)
+{
+    for (; vars; vars = vars->parent) {
+        const CustomProperty* b = vars->items;
+        const CustomProperty* e = vars->items + vars->count;
+        const CustomProperty* it =
+            std::lower_bound(b, e, name.data(), [](const CustomProperty& p, const AtomData* n) { return p.name.data() < n; });
+        if (it != e && it->name == name)
+            return it->tokens ? it : nullptr;
+    }
+    return nullptr;
+}
+
+inline const CustomProperty* findCustomProperty(const CustomProperties* vars, std::string_view name)
+{
+    for (; vars; vars = vars->parent)
+        for (std::uint32_t i = 0; i < vars->count; ++i)
+            if (vars->items[i].name.view() == name)
+                return vars->items[i].tokens ? &vars->items[i] : nullptr;
+    return nullptr;
+}
 
 struct ComputedStyle
 {

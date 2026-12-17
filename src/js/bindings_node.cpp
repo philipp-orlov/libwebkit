@@ -1193,13 +1193,11 @@ void Bindings::Impl::installNodes()
                     return std::string();
                 }
                 if (name.size() > 2 && name[0] == '-' && name[1] == '-') {
-                    if (s->vars)
-                        for (std::uint32_t i = 0; i < s->vars->count; ++i)
-                            if (s->vars->items[i].name.view() == name) {
-                                std::string out;
-                                css::serializeTokens(s->vars->items[i].tokens, s->vars->items[i].count, out);
-                                return std::string(trimSpace(out));
-                            }
+                    if (const CustomProperty* p = findCustomProperty(s->vars, std::string_view(name))) {
+                        std::string out;
+                        css::serializeTokens(p->tokens, p->count, out);
+                        return std::string(trimSpace(out));
+                    }
                     return std::string();
                 }
                 return computedValue(*s, name);

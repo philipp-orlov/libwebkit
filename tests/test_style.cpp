@@ -63,6 +63,32 @@ int main()
         CHECK_EQ(p.value("pre", "font-family"), "monospace");
     }
     {
+        // Custom properties through a chain of elements: overrides, "initial", var() of inherited values, and a
+        // chain deeper than 16 tables, which is merged.
+        std::string html = "<div id=r>";
+        for (int i = 0; i < 20; ++i)
+            html += "<div class=n" + std::to_string(i) + ">";
+        html += "<p id=leaf></p>";
+        for (int i = 0; i < 20; ++i)
+            html += "</div>";
+        html += "<p id=near></p></div>";
+        std::string css = "#r { --a: 1px; --b: 2px; --c: 3px } .n0 { --b: 20px; --d: var(--a) } .n1 { --c: initial } "
+                          "#near { width: var(--b) }";
+        for (int i = 2; i < 20; ++i)
+            css += " .n" + std::to_string(i) + " { --x" + std::to_string(i) + ": " + std::to_string(i) + "px }";
+        css += " #leaf { width: var(--b); height: var(--c, 7px); margin-left: var(--d); margin-right: var(--x5) }";
+        Page p(html, css);
+        CHECK_EQ(p.value("#leaf", "width"), "20px");
+        CHECK_EQ(p.value("#leaf", "height"), "7px");
+        CHECK_EQ(p.value("#leaf", "margin-left"), "1px");
+        CHECK_EQ(p.value("#leaf", "margin-right"), "5px");
+        CHECK_EQ(p.value("#leaf", "--a"), "1px");
+        CHECK_EQ(p.value("#leaf", "--c"), "");
+        CHECK_EQ(p.value("#leaf", "--x19"), "19px");
+        CHECK_EQ(p.value("#near", "width"), "2px");
+        CHECK_EQ(p.value("#near", "--c"), "3px");
+    }
+    {
         // list-style: "none" is both the type and the image.
         Page p("<ul id=a><li id=b></ul><ul id=c><li></ul><ul id=d></ul>",
                "ul { list-style-image: url(b.png) } #a { list-style: none } #c { list-style: square inside } "

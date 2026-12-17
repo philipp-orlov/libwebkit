@@ -2198,18 +2198,30 @@ struct StyleResolver::Impl
 
     // ---- custom properties ----
 
-    static const CustomProperty* findVar(const CustomProperties* vars, Atom name)
+    /// Custom properties to look names up in: the table that computeVars is making (sorted by name pointer), then
+    /// the inherited chain.
+    struct VarSpan
     {
-        if (!vars)
-            return nullptr;
-        const CustomProperty* b = vars->items;
-        const CustomProperty* e = vars->items + vars->count;
+        const CustomProperty* items = nullptr;
+        std::size_t count = 0;
+        const CustomProperties* parent = nullptr;
+        VarSpan() = default;
+        VarSpan(const CustomProperty* i, std::size_t n, const CustomProperties* p) : items(i), count(n), parent(p) {}
+        VarSpan(const CustomProperties* v) : parent(v) {}
+    };
+
+    static const CustomProperty* findVar(VarSpan vars, Atom name)
+    {
+        const CustomProperty* b = vars.items;
+        const CustomProperty* e = vars.items + vars.count;
         auto it = std::lower_bound(b, e, name.data(), [](const CustomProperty& p, const AtomData* n) { return p.name.data() < n; });
-        return it != e && it->name == name ? it : nullptr;
+        if (it != e && it->name == name)
+            return it->tokens ? it : nullptr;
+        return findCustomProperty(vars.parent, name);
     }
 
     // Replace var() and env() in [t, t+n) into `out`. False when a var() has no value and no fallback.
-    bool substitute(const Token* t, std::size_t n, const CustomProperties* vars, std::vector<Token>& out, int depth)
+    bool substitute(const Token* t, std::size_t n, VarSpan vars, std::vector<Token>& out, int depth)
     {
         if (depth > 16)
             return false;
@@ -2273,10 +2285,8 @@ struct StyleResolver::Impl
         }
         if (winners.empty())
             return inherited;
-        // Merge with the inherited ones, sorted by name pointer.
+        // The element's own values, sorted by name pointer; the inherited ones stay in `inherited`.
         std::vector<CustomProperty> items;
-        if (inherited)
-            items.assign(inherited->items, inherited->items + inherited->count);
         auto set = [&](Atom name, const Token* tokens, std::uint32_t count) {
             auto it = std::lower_bound(items.begin(), items.end(), name.data(),
                                        [](const CustomProperty& p, const AtomData* n) { return p.name.data() < n; });
@@ -2287,11 +2297,8 @@ struct StyleResolver::Impl
                 items.insert(it, CustomProperty{name, tokens, count});
             }
         };
-        auto remove = [&](Atom name) {
-            auto it = std::find_if(items.begin(), items.end(), [&](const CustomProperty& p) { return p.name == name; });
-            if (it != items.end())
-                items.erase(it);
-        };
+        // No value, whatever the inherited one is.
+        auto remove = [&](Atom name) { set(name, nullptr, 0); };
         // Values without var() first, so the others can use them.
         for (int pass = 0; pass < 2; ++pass) {
             for (const Applied* w : winners) {
@@ -2314,15 +2321,8 @@ struct StyleResolver::Impl
                     continue;
                 }
                 // Resolve against the values so far; the result lives in the arena.
-                CustomProperties* view = nullptr;
-                if (!items.empty()) {
-                    view = static_cast<CustomProperties*>(arena.allocate(
-                        sizeof(CustomProperties) + sizeof(CustomProperty) * (items.size() - 1), alignof(CustomProperties)));
-                    view->count = std::uint32_t(items.size());
-                    std::copy(items.begin(), items.end(), view->items);
-                }
                 std::vector<Token> out;
-                if (!substitute(t, d.count, view, out, 0)) {
+                if (!substitute(t, d.count, VarSpan(items.data(), items.size(), inherited), out, 0)) {
                     remove(d.custom);
                     continue;
                 }
@@ -2331,10 +2331,35 @@ struct StyleResolver::Impl
                 set(d.custom, stored, std::uint32_t(out.size()));
             }
         }
+        // Values that are the inherited ones already (a rule for every element, such as "* { --x: 0 }") stay out, so
+        // that the element can share its parent's table.
+        items.erase(std::remove_if(items.begin(), items.end(),
+                                   [&](const CustomProperty& p) {
+                                       const CustomProperty* old = findCustomProperty(inherited, p.name);
+                                       return old ? old->tokens == p.tokens && old->count == p.count : !p.tokens;
+                                   }),
+                    items.end());
         if (items.empty())
-            return nullptr;
+            return inherited;
+        const CustomProperties* parent = inherited;
+        if (parent && parent->depth >= 16) {
+            // A deep chain becomes one table, so that lookups stay short.
+            for (const CustomProperties* v = parent; v; v = v->parent)
+                for (std::uint32_t i = 0; i < v->count; ++i) {
+                    auto it = std::lower_bound(items.begin(), items.end(), v->items[i].name.data(),
+                                               [](const CustomProperty& p, const AtomData* n) { return p.name.data() < n; });
+                    if (it == items.end() || it->name != v->items[i].name)
+                        items.insert(it, v->items[i]);  // (nearer tables came first and won)
+                }
+            items.erase(std::remove_if(items.begin(), items.end(), [](const CustomProperty& p) { return !p.tokens; }), items.end());
+            parent = nullptr;
+            if (items.empty())
+                return nullptr;
+        }
         auto* result = static_cast<CustomProperties*>(
             arena.allocate(sizeof(CustomProperties) + sizeof(CustomProperty) * (items.size() - 1), alignof(CustomProperties)));
+        result->parent = parent;
+        result->depth = parent ? parent->depth + 1 : 1;
         result->count = std::uint32_t(items.size());
         std::copy(items.begin(), items.end(), result->items);
         return result;
@@ -2876,14 +2901,10 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
     }
     case P::Content: return s.content ? "\"" + std::string(s.content) + "\"" : "none";
     case P::Custom: {
-        if (!s.vars)
-            return std::string();
-        for (std::uint32_t k = 0; k < s.vars->count; ++k) {
-            if (s.vars->items[k].name.view() == property) {
-                std::string out;
-                css::serializeTokens(s.vars->items[k].tokens, s.vars->items[k].count, out);
-                return std::string(trimSpace(out));
-            }
+        if (const CustomProperty* p = findCustomProperty(s.vars, std::string_view(property))) {
+            std::string out;
+            css::serializeTokens(p->tokens, p->count, out);
+            return std::string(trimSpace(out));
         }
         return std::string();
     }
