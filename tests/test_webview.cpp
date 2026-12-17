@@ -298,6 +298,11 @@ int main()
                    " b.addEventListener('load', () => seen.push('b ' + b.naturalHeight)); }; a.src = svg; 0");
         runUntil([&] { return eval(view, "seen.length") == "3"; }, 2000);
         CHECK_EQ(eval(view, "seen.join()"), std::string("\"a 7,b set,b 3\""));
+        // An intersection observer with the document as its root sees the viewport.
+        eval(view, "window.ios = []; const io = new IntersectionObserver((es) => es.forEach((e) => ios.push(e.isIntersecting)), { root: document });"
+                   " const iot = document.body.appendChild(document.createElement('p')); iot.textContent = 'x'; io.observe(iot); 0");
+        runUntil([&] { return eval(view, "ios.length") == "1"; }, 2000);
+        CHECK_EQ(eval(view, "ios.join()"), std::string("\"true\""));
         // No CSS animations run: the page asks for reduced motion.
         CHECK_EQ(eval(view, "matchMedia('(prefers-reduced-motion: reduce)').matches + ' ' + matchMedia('(prefers-reduced-motion)').matches"),
                  std::string("\"true true\""));

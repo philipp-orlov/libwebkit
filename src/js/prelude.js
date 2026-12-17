@@ -1670,7 +1670,8 @@ class IntersectionObserver {
     takeRecords() { return []; }
     __check() {
         const margin = parseFloat(this.rootMargin) || 0;
-        const root = this.root ? this.root.getBoundingClientRect()
+        // (A document as the root: the viewport.)
+        const root = this.root && this.root.nodeType !== 9 ? this.root.getBoundingClientRect()
             : { left: 0, top: 0, right: innerWidth, bottom: innerHeight, width: innerWidth, height: innerHeight };
         const rl = root.left - margin, rt = root.top - margin, rr = root.right + margin, rb = root.bottom + margin;
         const entries = [];
