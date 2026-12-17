@@ -371,6 +371,9 @@ struct ComputedStyle
     const char* contentImage = nullptr;
     const Shadow* boxShadow = nullptr;
     const Transform* transform = nullptr;
+    const Transform* translate = nullptr;  ///< the translate, rotate and scale properties; null for none
+    const Transform* rotate = nullptr;
+    const Transform* scale = nullptr;
     Length transformOriginX = Length::pct(50), transformOriginY = Length::pct(50);  ///< in the border box
     TextOverflow textOverflow = TextOverflow::Clip;
     ObjectFit objectFit = ObjectFit::Fill;
@@ -392,6 +395,24 @@ struct ComputedStyle
     bool isFloating() const { return floating != FloatType::None; }
     bool isOutOfFlow() const { return position == Position::Absolute || position == Position::Fixed; }
     bool isPositioned() const { return position != Position::Static; }
+    bool transformed() const { return transform || translate || rotate || scale; }
+    /// translate, rotate, scale and transform in this order as one matrix (a, b, c, d, e, f), for a box of this size
+    /// about its transform-origin.
+    void transformMatrix(float width, float height, float out[6]) const
+    {
+        const float ox = transformOriginX.resolve(width, 0), oy = transformOriginY.resolve(height, 0);
+        out[0] = 1, out[1] = 0, out[2] = 0, out[3] = 1, out[4] = 0, out[5] = 0;
+        for (const Transform* t : {translate, rotate, scale, transform}) {
+            if (!t)
+                continue;
+            float m[6];
+            t->matrix(width, height, ox, oy, m);
+            const float a = out[0] * m[0] + out[2] * m[1], b = out[1] * m[0] + out[3] * m[1];
+            const float c = out[0] * m[2] + out[2] * m[3], d = out[1] * m[2] + out[3] * m[3];
+            const float e = out[0] * m[4] + out[2] * m[5] + out[4], f = out[1] * m[4] + out[3] * m[5] + out[5];
+            out[0] = a, out[1] = b, out[2] = c, out[3] = d, out[4] = e, out[5] = f;
+        }
+    }
     bool scrolls() const { return overflowX != Overflow::Visible || overflowY != Overflow::Visible; }
     float usedBorder(int side) const
     {

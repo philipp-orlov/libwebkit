@@ -847,6 +847,55 @@ bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
     return true;
 }
 
+/// The translate, rotate or scale property: one matrix (no 3D: a z part, and turns about the x or y axis, are left out).
+bool individualTransform(Ctx& c, PropertyId id, const Token* t, std::size_t n, const Transform*& out)
+{
+    if (keyword(t, n, {"none"}) == 0) {
+        out = nullptr;
+        return true;
+    }
+    Part parts[4];
+    const std::size_t count = splitValues(t, n, parts, 4);
+    Transform tr;
+    if (id == PropertyId::Translate) {
+        Length x, y = Length::fixed(0), z;
+        if (count < 1 || count > 3 || !length(c, parts[0].t, parts[0].n, x) || (count > 1 && !length(c, parts[1].t, parts[1].n, y)) ||
+            (count > 2 && !length(c, parts[2].t, parts[2].n, z)))
+            return false;
+        tr.e = x.px, tr.ew = x.percent / 100, tr.f = y.px, tr.fh = y.percent / 100;
+    } else if (id == PropertyId::Rotate) {
+        double deg;
+        if (count == 0 || !css::parseAngle(parts[count - 1].t, parts[count - 1].n, deg))
+            return false;
+        if (count == 2 && keyword(parts[0].t, parts[0].n, {"z", "x", "y"}) < 0)
+            return false;
+        if (count != 1 && !(count == 2 && keyword(parts[0].t, parts[0].n, {"z"}) == 0)) {
+            if (count != 2 && count != 4)
+                return false;
+            out = nullptr;  // (about the x or y axis or a vector: 3D)
+            return true;
+        }
+        const double r = deg * M_PI / 180;
+        tr.a = tr.d = float(std::cos(r)), tr.b = float(std::sin(r)), tr.c = float(-std::sin(r));
+    } else {
+        float v[3] = {1, 1, 1};
+        if (count < 1 || count > 3)
+            return false;
+        for (std::size_t i = 0; i < count; ++i) {
+            double d;
+            if (css::parseNumber(parts[i].t, parts[i].n, d))
+                v[i] = float(d);
+            else if (parts[i].n == 1 && parts[i].t->type == TokenType::Percentage)
+                v[i] = float(parts[i].t->number / 100);
+            else
+                return false;
+        }
+        tr.a = v[0], tr.d = count > 1 ? v[1] : v[0];
+    }
+    out = c.arena.create<Transform>(tr);
+    return true;
+}
+
 bool track(Ctx& c, const Token* t, std::size_t n, GridTrack& out)
 {
     switch (keyword(t, n, {"auto", "min-content", "max-content"})) {
@@ -1773,6 +1822,9 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         return shadow(c, t, n, s.textShadow, false);
     case P::Transform:
         return transform(c, t, n, s.transform);
+    case P::Translate: return individualTransform(c, id, t, n, s.translate);
+    case P::Rotate: return individualTransform(c, id, t, n, s.rotate);
+    case P::Scale: return individualTransform(c, id, t, n, s.scale);
     case P::TransformOrigin:
         return transformOrigin(c, t, n, s.transformOriginX, s.transformOriginY);
     case P::BorderCollapse:
@@ -2157,6 +2209,9 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::BoxShadow: d.boxShadow = s.boxShadow; break;
     case P::TextShadow: d.textShadow = s.textShadow; break;
     case P::Transform: d.transform = s.transform; break;
+    case P::Translate: d.translate = s.translate; break;
+    case P::Rotate: d.rotate = s.rotate; break;
+    case P::Scale: d.scale = s.scale; break;
     case P::TransformOrigin: d.transformOriginX = s.transformOriginX, d.transformOriginY = s.transformOriginY; break;
     case P::BorderCollapse: d.borderCollapse = s.borderCollapse; break;
     case P::BorderSpacing: d.borderSpacingH = s.borderSpacingH, d.borderSpacingV = s.borderSpacingV; break;
@@ -4032,6 +4087,21 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
     case P::PointerEvents: return s.pointerEventsNone ? "none" : "auto";
     case P::MaskImage: return s.masked ? "url()" : "none";
     case P::Transform: return s.transform ? transformText(*s.transform, 0, 0) : "none";
+    case P::Translate: {
+        if (!s.translate)
+            return "none";
+        auto text = [](float fixed, float fraction) {
+            return fraction == 0 ? px(fixed)
+                   : fixed == 0  ? formatNumber(fraction * 100) + "%"
+                                 : "calc(" + formatNumber(fraction * 100) + "% + " + px(fixed) + ")";
+        };
+        const Transform& t = *s.translate;
+        return text(t.e, t.ew) + (t.f != 0 || t.fh != 0 ? " " + text(t.f, t.fh) : std::string());
+    }
+    case P::Rotate:
+        return s.rotate ? formatNumber(std::round(std::atan2(s.rotate->b, s.rotate->a) * 180 / M_PI * 1e4) / 1e4) + "deg" : "none";
+    case P::Scale:
+        return s.scale ? formatNumber(s.scale->a) + (s.scale->d != s.scale->a ? " " + formatNumber(s.scale->d) : std::string()) : "none";
     case P::TransformOrigin: return lengthText(s.transformOriginX) + " " + lengthText(s.transformOriginY);
     case P::Direction: return s.rtl ? "rtl" : "ltr";
     case P::ListStyleType: {

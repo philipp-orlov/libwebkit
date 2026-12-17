@@ -554,6 +554,21 @@ int main()
         CHECK_EQ(ms, "0,1,-1,0,10,0 0,1,-1,0,20,30 1,0,1,1,-40,0 0,2,-2,0,110,10 ");
     }
     {
+        // The translate, rotate and scale properties, in this order before transform, about the transform-origin.
+        Page p("<style>body{margin:0} div{width:100px;height:40px}</style><div style='translate:10px 20px'></div>"
+               "<div style='rotate:90deg'></div><div style='translate:50%;scale:2'></div>"
+               "<div style='rotate:90deg;transform:translateX(10px)'></div>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string ms;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Transform) {
+                for (int i = 0; i < 6; ++i)
+                    ms += std::to_string(std::lround(item.m[i])) + (i < 5 ? "," : " ");
+            }
+        CHECK_EQ(ms, "1,0,0,1,10,20 0,1,-1,0,110,10 2,0,0,2,0,-100 0,1,-1,0,190,100 ");
+    }
+    {
         // A nested <svg> clips its shapes to its viewport, unless overflow is visible.
         Page p("<style>body{margin:0}</style><svg width=100 height=100><svg x=5 y=5 width=10 height=10>"
                "<rect width=20 height=20 /></svg><svg x=50 width=10 height=10 overflow=visible><rect width=20 height=20 /></svg></svg>");

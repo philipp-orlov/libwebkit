@@ -548,7 +548,7 @@ void addPositioned(LayoutContext& ctx, LayoutBox* box)
     LayoutBox* cb = ctx.root;
     if (box->style->position == Position::Absolute) {
         for (LayoutBox* p = box->parent; p; p = p->parent) {
-            if (p->style && !p->anonymous && (p->style->isPositioned() || p->style->transform) && p->kind != BoxKind::Inline) {
+            if (p->style && !p->anonymous && (p->style->isPositioned() || p->style->transformed()) && p->kind != BoxKind::Inline) {
                 cb = p;
                 break;
             }
@@ -688,11 +688,10 @@ void extents(LayoutBox* b, float& right, float& bottom)
         extents(c, cr, cb);
         if (c->style && c->style->position == Position::Fixed && !c->anonymous)
             continue;
-        if (c->style && c->style->transform && !c->anonymous) {
+        if (c->style && c->style->transformed() && !c->anonymous) {
             // The box as it is painted: transformed about its transform-origin.
-            const ComputedStyle& s = *c->style;
             float m[6];
-            s.transform->matrix(c->w, c->h, s.transformOriginX.resolve(c->w, 0), s.transformOriginY.resolve(c->h, 0), m);
+            c->style->transformMatrix(c->w, c->h, m);
             float mr = -1e30f, mb = -1e30f;
             for (const float px : {0.f, cr})
                 for (const float py : {0.f, cb}) {

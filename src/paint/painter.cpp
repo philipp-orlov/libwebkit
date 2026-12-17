@@ -99,7 +99,7 @@ private:
     {
         const ComputedStyle& s = *b->style;
         return b->isOutOfFlow() || s.position == Position::Relative || s.position == Position::Sticky ||
-               s.opacity < 1 || s.transform || s.hasFilterOrClip || s.masked || (!s.zIndexAuto && flexOrGridItem(b));
+               s.opacity < 1 || s.transformed() || s.hasFilterOrClip || s.masked || (!s.zIndexAuto && flexOrGridItem(b));
     }
 
     // (A flex or grid item with a z-index makes a stacking context also when it is static.)
@@ -116,7 +116,7 @@ private:
     {
         const ComputedStyle& s = *b->style;
         return b->parent && s.zIndexAuto && (s.position == Position::Absolute || s.position == Position::Relative) &&
-               !(s.opacity < 1 || s.transform || s.hasFilterOrClip || s.masked);
+               !(s.opacity < 1 || s.transformed() || s.hasFilterOrClip || s.masked);
     }
 
     // The scroll offset of a box's children.
@@ -175,7 +175,7 @@ private:
         if (position != Position::Absolute && position != Position::Fixed)
             return b->parent;
         for (const LayoutBox* a = b->parent; a; a = a->parent)
-            if (!a->anonymous && (a->style->transform || (position == Position::Absolute && a->style->position != Position::Static)))
+            if (!a->anonymous && (a->style->transformed() || (position == Position::Absolute && a->style->position != Position::Static)))
                 return a;
         return nullptr;
     }
@@ -230,10 +230,10 @@ private:
             out_.items.push_back(item);
             ++restores;
         }
-        if (s.transform) {
+        if (s.transformed()) {
             DisplayItem item;
             item.kind = DisplayItem::Kind::Transform;
-            s.transform->matrix(b->w, b->h, s.transformOriginX.resolve(b->w, 0), s.transformOriginY.resolve(b->h, 0), item.m);
+            s.transformMatrix(b->w, b->h, item.m);
             item.m[4] += bx - (item.m[0] * bx + item.m[2] * by);
             item.m[5] += by - (item.m[1] * bx + item.m[3] * by);
             out_.items.push_back(item);

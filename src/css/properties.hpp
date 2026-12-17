@@ -61,6 +61,7 @@ namespace webkit::css {
     X(GridRowStart, "grid-row-start", false) X(GridRowEnd, "grid-row-end", false) X(Content, "content", false)      \
     X(Cursor, "cursor", true) X(PointerEvents, "pointer-events", true) X(BoxShadow, "box-shadow", false)             \
     X(TextShadow, "text-shadow", true) X(Transform, "transform", false) X(TransformOrigin, "transform-origin", false) X(BorderCollapse, "border-collapse", true)   \
+    X(Translate, "translate", false) X(Rotate, "rotate", false) X(Scale, "scale", false)                                \
     X(BorderSpacing, "border-spacing", true) X(TableLayout, "table-layout", false) X(CaptionSide, "caption-side", true) \
     X(ObjectFit, "object-fit", false) X(AspectRatio, "aspect-ratio", false) X(Direction, "direction", true)          \
     X(Quotes, "quotes", true) X(CounterReset, "counter-reset", false) X(CounterIncrement, "counter-increment", false) \
