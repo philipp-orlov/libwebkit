@@ -3,6 +3,7 @@
 
 #include "css/selector.hpp"
 
+#include <algorithm>
 #include <deque>
 
 #include "base/string.hpp"
@@ -12,6 +13,35 @@
 namespace webkit::css {
 
 namespace {
+
+
+/// The ids, classes and tags of the compounds that must be ancestors of the subject (those to the left of
+/// descendant and child combinators, up to the first sibling combinator).
+void setAncestorHashes(Selector& s)
+{
+    int n = 0;
+    for (int k = int(s.compounds.size()) - 1; k > 0 && n < 4; --k) {
+        const Combinator c = s.compounds[std::size_t(k)].combinator;
+        if (c != Combinator::Descendant && c != Combinator::Child)
+            break;
+        const Compound& ancestor = s.compounds[std::size_t(k - 1)];
+        // A shadow host is matched apart (its compound is featureless to the tree's selectors).
+        if (std::any_of(ancestor.simples.begin(), ancestor.simples.end(), [](const SimpleSelector& x) {
+                return x.pseudo == Pseudo::Host || x.pseudo == Pseudo::HostContext || x.pseudo == Pseudo::Scope;
+            }))
+            break;
+        for (const SimpleSelector& x : ancestor.simples) {
+            if (n == 4)
+                break;
+            if (x.match == Match::Id)
+                s.ancestorHashes[n++] = featureHash('#', x.name.view());
+            else if (x.match == Match::Class)
+                s.ancestorHashes[n++] = featureHash('.', x.name.view());
+            else if (x.match == Match::Tag)
+                s.ancestorHashes[n++] = featureHash('t', x.name.view());
+        }
+    }
+}
 
 class SelectorParser
 {
@@ -28,6 +58,7 @@ public:
             bool ok = complex(s, relative);
             skipSpace();
             if (ok && (atEnd() || peek().type == TokenType::Comma)) {
+                setAncestorHashes(s);
                 out.push_back(std::move(s));
             } else if (forgiving) {
                 // Skip to the next comma at this level.
@@ -874,6 +905,26 @@ bool parseSelectorList(std::string_view text, AtomTable& atoms, SelectorList& ou
     std::deque<std::string> storage;
     tokenize(text, tokens, storage);
     return parseSelectorList(tokens.data(), tokens.size(), atoms, out);
+}
+
+std::uint32_t featureHash(char kind, std::string_view name) noexcept
+{
+    std::uint32_t h = 2166136261u ^ static_cast<unsigned char>(kind);
+    h *= 16777619u;
+    for (char c : name) {
+        h ^= static_cast<unsigned char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+        h *= 16777619u;
+    }
+    return h ? h : 1;
+}
+
+void AncestorFilter::addElement(const Element& element)
+{
+    add(featureHash('t', element.localName().view()));
+    if (element.id())
+        add(featureHash('#', element.id().view()));
+    for (Atom c : element.classes())
+        add(featureHash('.', c.view()));
 }
 
 bool matches(const Selector& selector, const Element& element, const MatchContext& context)

@@ -133,6 +133,40 @@ struct Selector
     std::uint32_t specificity = 0;    ///< ids << 20 | classes << 10 | types
     Pseudo pseudoElement = Pseudo::None;
     std::shared_ptr<SelectorList> slotted;  ///< the argument of ::slotted()
+    /// Ids, classes and tags that ancestors of the subject must have (featureHash), 0 after the last.
+    std::uint32_t ancestorHashes[4] = {0, 0, 0, 0};
+};
+
+/// The hash of an id ('#'), a class ('.') or a tag ('t'), without case.
+std::uint32_t featureHash(char kind, std::string_view name) noexcept;
+
+/// The ids, classes and tags of an element's ancestors, in a Bloom filter: a selector whose ancestor hashes are not
+/// all in it cannot match.
+struct AncestorFilter
+{
+    std::uint64_t bits[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+
+    void add(std::uint32_t hash) noexcept
+    {
+        bits[(hash & 511) >> 6] |= std::uint64_t(1) << (hash & 63);
+        bits[((hash >> 9) & 511) >> 6] |= std::uint64_t(1) << ((hash >> 9) & 63);
+    }
+    bool mayContain(std::uint32_t hash) const noexcept
+    {
+        return (bits[(hash & 511) >> 6] >> (hash & 63) & 1) && (bits[((hash >> 9) & 511) >> 6] >> ((hash >> 9) & 63) & 1);
+    }
+    /// Add the id, the classes and the tag of `element`.
+    void addElement(const Element& element);
+    bool mayMatch(const Selector& selector) const noexcept
+    {
+        for (std::uint32_t h : selector.ancestorHashes) {
+            if (!h)
+                return true;
+            if (!mayContain(h))
+                return false;
+        }
+        return true;
+    }
 };
 
 /// Parse a selector list from tokens (whitespace included). False when any selector is invalid (the whole rule is

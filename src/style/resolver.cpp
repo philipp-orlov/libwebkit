@@ -2192,16 +2192,81 @@ struct RuleRef
     std::uint16_t sheet;  ///< index into Impl::sheets
     bool userAgent;
     bool inner = false;  ///< from a shadow tree, for its host (:host) or the elements in its slots: below outer rules
+    bool multi = false;  ///< in more than one bucket (the keys of :is() or :where()): an element can meet it twice
 };
 
 /// The rules of one tree, by the key of their subject compound.
 struct RuleSet
 {
-    std::unordered_map<const AtomData*, std::vector<RuleRef>> byId, byClass, byTag;
+    std::unordered_map<const AtomData*, std::vector<RuleRef>> byId, byClass, byTag, byAttribute;
+    std::vector<RuleRef> root;  ///< :root
     std::vector<RuleRef> universal;
     std::vector<RuleRef> host;     ///< a subject with :host: for the host of the tree
     std::vector<RuleRef> slotted;  ///< ::slotted(): for the host's children in the tree's slots
 };
+
+/// A bucket of RuleSet: an id, a class, an attribute name or a tag (the match kind and the name), or :root.
+struct BucketKey
+{
+    css::Match match;
+    const AtomData* name;
+    bool operator==(const BucketKey& o) const { return match == o.match && name == o.name; }
+};
+
+/// The buckets of a subject compound: its id, else a class, else an attribute name, else its tag, else :root; else
+/// the keys of each selector in an :is() or :where(). False when it has none (the rule is for every element).
+bool bucketKeys(const css::Compound& c, std::vector<BucketKey>& out, int depth = 0)
+{
+    using css::Match;
+    auto rank = [](Match m) {
+        switch (m) {
+        case Match::Id: return 4;
+        case Match::Class: return 3;
+        case Match::AttrExists:
+        case Match::AttrEquals:
+        case Match::AttrIncludes:
+        case Match::AttrDash:
+        case Match::AttrPrefix:
+        case Match::AttrSuffix:
+        case Match::AttrSubstring: return 2;
+        case Match::Tag: return 1;
+        default: return 0;
+        }
+    };
+    const css::SimpleSelector* best = nullptr;
+    bool root = false;
+    for (const css::SimpleSelector& s : c.simples) {
+        if (rank(s.match) > (best ? rank(best->match) : 0))
+            best = &s;
+        root = root || (s.match == Match::PseudoClass && s.pseudo == css::Pseudo::Root);
+    }
+    if (best) {
+        const int r = rank(best->match);
+        out.push_back(BucketKey{r == 2 ? Match::AttrExists : best->match, best->name.data()});
+        return true;
+    }
+    if (root) {
+        out.push_back(BucketKey{Match::PseudoClass, nullptr});
+        return true;
+    }
+    if (depth > 2)
+        return false;
+    for (const css::SimpleSelector& s : c.simples) {
+        if ((s.pseudo != css::Pseudo::Is && s.pseudo != css::Pseudo::Where) || !s.list || s.list->empty())
+            continue;
+        const std::size_t mark = out.size();
+        bool all = true;
+        for (const css::Selector& alternative : *s.list)
+            if (alternative.compounds.empty() || !bucketKeys(alternative.compounds.back(), out, depth + 1)) {
+                all = false;
+                break;
+            }
+        if (all)
+            return true;
+        out.resize(mark);
+    }
+    return false;
+}
 
 /// The sheet of a <style> in a shadow tree. Each copy of a component has a <style> of its own, mostly with the same
 /// text: one sheet serves them all.
@@ -2282,6 +2347,7 @@ struct StyleResolver::Impl
                 addSheet(*imp.sheet, userAgent, depth + 1, into);
         }
         const std::uint16_t index = std::uint16_t(sheets.size());
+        std::vector<BucketKey> keys;
         sheets.push_back(SheetEntry{&sheet, std::vector<std::int8_t>(sheet.conditions.size(), -1)});
         sheets.back().conditions[0] = 1;
         for (const css::StyleRule& rule : sheet.rules) {
@@ -2302,25 +2368,24 @@ struct StyleResolver::Impl
                     into.host.push_back(ref);
                     continue;
                 }
-                const css::SimpleSelector* key = nullptr;
-                for (const css::SimpleSelector& s : last.simples) {
-                    if (s.match == css::Match::Id) {
-                        key = &s;
-                        break;
-                    }
-                    if (s.match == css::Match::Class && (!key || key->match == css::Match::Tag))
-                        key = &s;
-                    else if (s.match == css::Match::Tag && !key)
-                        key = &s;
-                }
-                if (!key)
+                keys.clear();
+                if (!bucketKeys(last, keys)) {
                     into.universal.push_back(ref);
-                else if (key->match == css::Match::Id)
-                    into.byId[key->name.data()].push_back(ref);
-                else if (key->match == css::Match::Class)
-                    into.byClass[key->name.data()].push_back(ref);
-                else
-                    into.byTag[key->name.data()].push_back(ref);
+                    continue;
+                }
+                for (std::size_t k = 0; k < keys.size(); ++k)
+                    if (std::find(keys.begin(), keys.begin() + std::ptrdiff_t(k), keys[k]) != keys.begin() + std::ptrdiff_t(k))
+                        keys.erase(keys.begin() + std::ptrdiff_t(k--));
+                ref.multi = keys.size() > 1;
+                for (const BucketKey& key : keys) {
+                    switch (key.match) {
+                    case css::Match::Id: into.byId[key.name].push_back(ref); break;
+                    case css::Match::Class: into.byClass[key.name].push_back(ref); break;
+                    case css::Match::AttrExists: into.byAttribute[key.name].push_back(ref); break;
+                    case css::Match::Tag: into.byTag[key.name].push_back(ref); break;
+                    default: into.root.push_back(ref); break;
+                    }
+                }
             }
         }
     }
@@ -2371,6 +2436,8 @@ struct StyleResolver::Impl
         return *set;
     }
 
+    /// The ancestors of the element that the style pass is at (null: no filter).
+    const css::AncestorFilter* filter = nullptr;
     void collect(const Element& e)
     {
         matched.clear();
@@ -2385,14 +2452,19 @@ struct StyleResolver::Impl
         }
         auto consider = [&](const std::vector<RuleRef>& list, const css::MatchContext& context) {
             for (const RuleRef& r : list) {
+                if (filter && !filter->mayMatch(*r.selector))
+                    continue;
                 if (!conditionHolds(r) || !css::matches(*r.selector, e, context))
                     continue;
+                std::vector<const RuleRef*>* into = nullptr;
                 switch (r.selector->pseudoElement) {
-                case css::Pseudo::None: matched.push_back(&r); break;
-                case css::Pseudo::Before: before.push_back(&r); break;
-                case css::Pseudo::After: after.push_back(&r); break;
+                case css::Pseudo::None: into = &matched; break;
+                case css::Pseudo::Before: into = &before; break;
+                case css::Pseudo::After: into = &after; break;
                 default: break;
                 }
+                if (into && (!r.multi || std::none_of(into->begin(), into->end(), [&](const RuleRef* m) { return m->order == r.order; })))
+                    into->push_back(&r);
             }
         };
         auto bucketed = [&](const RuleSet& set, const css::MatchContext& context) {
@@ -2407,6 +2479,15 @@ struct StyleResolver::Impl
             for (Atom c : e.classes())
                 lookup(set.byClass, c);
             lookup(set.byTag, e.localName());
+            if (!set.byAttribute.empty())
+                for (const Attribute& a : e.attributes()) {
+                    Atom name = a.name;
+                    if (!e.isHtml() && std::any_of(name.view().begin(), name.view().end(), [](char c) { return c >= 'A' && c <= 'Z'; }))
+                        name = doc.atoms().find(asciiLower(name.view()));  // selectors are lower case; SVG names are not
+                    lookup(set.byAttribute, name);
+                }
+            if (&e == doc.documentElement())
+                consider(set.root, context);
             consider(set.universal, context);
         };
         bucketed(ua, css::MatchContext());
@@ -2527,7 +2608,7 @@ struct StyleResolver::Impl
             bool done = false;
             if (isVar && j < close && t[j].type == TokenType::Ident) {
                 Atom name = doc.atoms().find(t[j].text);
-                if (const CustomProperty* p = name ? findVar(vars, name) : nullptr) {
+                if (const CustomProperty* p = name ? lookupVar(vars, name) : nullptr) {
                     if (!substitute(p->tokens, p->count, vars, out, depth + 1))
                         return false;
                     done = true;
@@ -2554,67 +2635,97 @@ struct StyleResolver::Impl
         return true;
     }
 
-    const CustomProperties* computeVars(const CustomProperties* inherited)
+    /// The element's custom properties while computeVars makes them: each one resolves when it is first used, so the
+    /// order of the declarations does not matter.
+    struct PendingVars
     {
-        // The custom declarations that win, by name.
-        std::vector<const Applied*> winners;
-        for (const Applied& a : applied) {
-            if (a.decl->id != PropertyId::Custom)
-                continue;
-            auto it = std::find_if(winners.begin(), winners.end(), [&](const Applied* w) { return w->decl->custom == a.decl->custom; });
-            if (it != winners.end())
-                *it = &a;
-            else
-                winners.push_back(&a);
-        }
-        if (winners.empty())
-            return inherited;
-        // The element's own values, sorted by name pointer; the inherited ones stay in `inherited`.
-        std::vector<CustomProperty> items;
-        auto set = [&](Atom name, const Token* tokens, std::uint32_t count) {
-            auto it = std::lower_bound(items.begin(), items.end(), name.data(),
-                                       [](const CustomProperty& p, const AtomData* n) { return p.name.data() < n; });
-            if (it != items.end() && it->name == name) {
-                it->tokens = tokens;
-                it->count = count;
-            } else {
-                items.insert(it, CustomProperty{name, tokens, count});
-            }
-        };
-        // No value, whatever the inherited one is.
-        auto remove = [&](Atom name) { set(name, nullptr, 0); };
-        // Values without var() first, so the others can use them.
-        for (int pass = 0; pass < 2; ++pass) {
-            for (const Applied* w : winners) {
-                const css::Declaration& d = *w->decl;
-                const Token* t = w->tokens + d.begin;
-                if (d.hasVar != (pass == 1))
-                    continue;
-                if (isCssWide(t + (d.count && isWs(t[0]) ? 1 : 0), d.count - (d.count && isWs(t[0]) ? 1 : 0))) {
-                    std::string_view word = t[d.count && isWs(t[0]) ? 1 : 0].text;
-                    if (equalsIgnoringCase(word, "initial"))
-                        remove(d.custom);
-                    else if (const CustomProperty* p = findVar(inherited, d.custom))
-                        set(d.custom, p->tokens, p->count);
-                    else
-                        remove(d.custom);
-                    continue;
+        std::vector<CustomProperty> items;   // sorted by name pointer
+        std::vector<const Applied*> winners;  // the declaration of each item
+        std::vector<std::uint8_t> state;     // 0: not yet, 1: resolving (a reference back is a cycle), 2: done
+        const CustomProperties* inherited = nullptr;
+    };
+    PendingVars pending_;
+    bool resolvingVars_ = false;
+
+    /// A var() reference: in computeVars, the element's own properties resolve first.
+    const CustomProperty* lookupVar(VarSpan vars, Atom name)
+    {
+        if (!resolvingVars_ || vars.items != pending_.items.data())
+            return findVar(vars, name);
+        auto& items = pending_.items;
+        auto it = std::lower_bound(items.begin(), items.end(), name.data(),
+                                   [](const CustomProperty& p, const AtomData* n) { return p.name.data() < n; });
+        if (it == items.end() || it->name != name)
+            return findCustomProperty(vars.parent, name);
+        const std::size_t i = std::size_t(it - items.begin());
+        if (pending_.state[i] == 1)
+            return nullptr;  // a cycle: no value
+        if (pending_.state[i] == 0)
+            resolveVar(i);
+        return items[i].tokens ? &items[i] : nullptr;
+    }
+
+    void resolveVar(std::size_t i)
+    {
+        pending_.state[i] = 1;
+        CustomProperty& item = pending_.items[i];
+        const css::Declaration& d = *pending_.winners[i]->decl;
+        const Token* t = pending_.winners[i]->tokens + d.begin;
+        const std::size_t skip = d.count && isWs(t[0]) ? 1 : 0;
+        item.tokens = nullptr;
+        item.count = 0;
+        if (isCssWide(t + skip, d.count - skip)) {
+            // initial: no value; inherit, unset and revert: the inherited value.
+            if (!equalsIgnoringCase(t[skip].text, "initial"))
+                if (const CustomProperty* p = findCustomProperty(pending_.inherited, d.custom)) {
+                    item.tokens = p->tokens;
+                    item.count = p->count;
                 }
-                if (!d.hasVar) {
-                    set(d.custom, t, d.count);
-                    continue;
-                }
-                // Resolve against the values so far; the result lives in the arena.
-                std::vector<Token> out;
-                if (!substitute(t, d.count, VarSpan(items.data(), items.size(), inherited), out, 0)) {
-                    remove(d.custom);
-                    continue;
-                }
+        } else if (!d.hasVar) {
+            item.tokens = t;
+            item.count = d.count;
+        } else {
+            // The result lives in the arena.
+            std::vector<Token> out;
+            if (substitute(t, d.count, VarSpan(pending_.items.data(), pending_.items.size(), pending_.inherited), out, 0)) {
                 Token* stored = arena.allocateArray<Token>(std::max<std::size_t>(out.size(), 1));
                 std::copy(out.begin(), out.end(), stored);
-                set(d.custom, stored, std::uint32_t(out.size()));
+                item.tokens = stored;
+                item.count = std::uint32_t(out.size());
             }
         }
+        pending_.state[i] = 2;
+    }
+
+    const CustomProperties* computeVars(const CustomProperties* inherited)
+    {
+        // The custom declarations that win, by name: the last in cascade order.
+        auto& winners = pending_.winners;
+        winners.clear();
+        for (const Applied& a : applied)
+            if (a.decl->id == PropertyId::Custom)
+                winners.push_back(&a);
+        if (winners.empty())
+            return inherited;
+        std::stable_sort(winners.begin(), winners.end(),
+                         [](const Applied* a, const Applied* b) { return a->decl->custom.data() < b->decl->custom.data(); });
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < winners.size(); ++i)
+            if (i + 1 == winners.size() || winners[i + 1]->decl->custom != winners[i]->decl->custom)
+                winners[n++] = winners[i];
+        winners.resize(n);
+        // The element's own values, sorted by name pointer; the inherited ones stay in `inherited`.
+        auto& items = pending_.items;
+        items.clear();
+        for (const Applied* w : winners)
+            items.push_back(CustomProperty{w->decl->custom, nullptr, 0});
+        pending_.state.assign(n, 0);
+        pending_.inherited = inherited;
+        resolvingVars_ = true;
+        for (std::size_t i = 0; i < n; ++i)
+            if (pending_.state[i] == 0)
+                resolveVar(i);
+        resolvingVars_ = false;
         // Values that are the inherited ones already (a rule for every element, such as "* { --x: 0 }") stay out, so
         // that the element can share its parent's table.
         items.erase(std::remove_if(items.begin(), items.end(),
@@ -2629,12 +2740,13 @@ struct StyleResolver::Impl
         if (parent && parent->depth >= 16) {
             // A deep chain becomes one table, so that lookups stay short.
             for (const CustomProperties* v = parent; v; v = v->parent)
-                for (std::uint32_t i = 0; i < v->count; ++i) {
-                    auto it = std::lower_bound(items.begin(), items.end(), v->items[i].name.data(),
-                                               [](const CustomProperty& p, const AtomData* n) { return p.name.data() < n; });
-                    if (it == items.end() || it->name != v->items[i].name)
-                        items.insert(it, v->items[i]);  // (nearer tables came first and won)
-                }
+                items.insert(items.end(), v->items, v->items + v->count);
+            // By name; of the same name the nearest table's value comes first, and stays.
+            std::stable_sort(items.begin(), items.end(),
+                             [](const CustomProperty& a, const CustomProperty& b) { return a.name.data() < b.name.data(); });
+            items.erase(std::unique(items.begin(), items.end(),
+                                    [](const CustomProperty& a, const CustomProperty& b) { return a.name == b.name; }),
+                        items.end());
             items.erase(std::remove_if(items.begin(), items.end(), [](const CustomProperty& p) { return !p.tokens; }), items.end());
             parent = nullptr;
             if (items.empty())
@@ -2953,20 +3065,33 @@ void StyleResolver::resolveDocument()
     resolve(*root, nullptr);
     // The flat tree (shadow trees and slots in place), without recursion: a page can nest elements deeper than the
     // stack allows.
-    std::vector<Element*> stack;
-    if (root->style->display != Display::None)
-        stack.push_back(root);
+    // Each element on the stack carries the filter of its children's ancestors (selector matching skips rules
+    // whose ancestors cannot be there).
+    struct Entry
+    {
+        Element* element;
+        css::AncestorFilter below;
+    };
+    std::vector<Entry> stack;
+    if (root->style->display != Display::None) {
+        stack.push_back(Entry{root, css::AncestorFilter()});
+        stack.back().below.addElement(*root);
+    }
     while (!stack.empty()) {
-        Element* parent = stack.back();
+        const Entry parent = stack.back();
         stack.pop_back();
-        forEachFlatChild(*parent, [&](Node& n) {
+        impl_->filter = &parent.below;
+        forEachFlatChild(*parent.element, [&](Node& n) {
             Element* e = toElement(&n);
             if (!e)
                 return;
-            resolve(*e, parent->style);
-            if (e->style->display != Display::None)
-                stack.push_back(e);
+            resolve(*e, parent.element->style);
+            if (e->style->display != Display::None) {
+                stack.push_back(Entry{e, parent.below});
+                stack.back().below.addElement(*e);
+            }
         });
+        impl_->filter = nullptr;
     }
 }
 

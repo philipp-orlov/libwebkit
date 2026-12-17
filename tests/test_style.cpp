@@ -89,6 +89,31 @@ int main()
         CHECK_EQ(p.value("#near", "--c"), "3px");
     }
     {
+        // Selectors with ancestors (the style pass filters rules by the ids, classes and tags of the ancestors): child
+        // and sibling combinators, and rules that must not match.
+        Page p("<div class=Foo id=X><section><p class=b id=p1></p></section></div><div class=s></div>"
+               "<div class=t><p class=u id=p2></p></div><div class=a><p class=c id=p3></p></div><p class=c id=p4></p>",
+               ".Foo .b { width: 1px } #X section > .b { height: 2px } .s + .t .u { width: 3px } .a > .c { width: 4px } "
+               ".zz .c { height: 5px } div > .c { margin-left: 6px } .t > .c { margin-right: 7px }");
+        CHECK_EQ(p.value("#p1", "width"), "1px");
+        CHECK_EQ(p.value("#p1", "height"), "2px");
+        CHECK_EQ(p.value("#p2", "width"), "3px");
+        CHECK_EQ(p.value("#p3", "width"), "4px");
+        CHECK_EQ(p.value("#p3", "height"), "auto");
+        CHECK_EQ(p.value("#p3", "margin-left"), "6px");
+        CHECK_EQ(p.value("#p3", "margin-right"), "0px");
+        CHECK_EQ(p.value("#p4", "width"), "auto");
+        CHECK_EQ(p.value("#p4", "margin-left"), "0px");
+    }
+    {
+        // Custom properties of one element that refer to each other, in any order; a cycle has no value.
+        Page p("<div id=a></div>", "#a { --x: var(--y); --y: var(--z); --z: 5px; width: var(--x); --p: var(--q); "
+                                    "--q: var(--p); height: var(--p, 9px) }");
+        CHECK_EQ(p.value("#a", "--x"), "5px");
+        CHECK_EQ(p.value("#a", "width"), "5px");
+        CHECK_EQ(p.value("#a", "height"), "9px");
+    }
+    {
         // list-style: "none" is both the type and the image.
         Page p("<ul id=a><li id=b></ul><ul id=c><li></ul><ul id=d></ul>",
                "ul { list-style-image: url(b.png) } #a { list-style: none } #c { list-style: square inside } "
