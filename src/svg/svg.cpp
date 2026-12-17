@@ -677,7 +677,24 @@ private:
             viewportW_ = w;
             viewportH_ = h;
         }
+        // The viewport clips (overflow: hidden is the default of an inner <svg> and of a symbol), when it stays a
+        // rectangle on the page.
+        const bool clip = m.b == 0 && m.c == 0 && trimSpace(attr(e, "overflow")) != "visible";
+        if (clip) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Clip;
+            item.x = std::min(m.a * x, m.a * (x + w)) + m.e;
+            item.y = std::min(m.d * y, m.d * (y + h)) + m.f;
+            item.w = std::abs(m.a * w);
+            item.h = std::abs(m.d * h);
+            out_.items.push_back(item);
+        }
         children(e, inner, state, instance, depth);
+        if (clip) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(item);
+        }
         viewportW_ = savedW;
         viewportH_ = savedH;
     }

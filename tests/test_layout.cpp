@@ -358,6 +358,28 @@ int main()
         CHECK_EQ(clips, "[][0+20;][20+20;]");  // (the z-index auto box goes first)
     }
     {
+        // A nested <svg> clips its shapes to its viewport, unless overflow is visible.
+        Page p("<style>body{margin:0}</style><svg width=100 height=100><svg x=5 y=5 width=10 height=10>"
+               "<rect width=20 height=20 /></svg><svg x=50 width=10 height=10 overflow=visible><rect width=20 height=20 /></svg></svg>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string clips;
+        std::vector<const DisplayItem*> stack;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Clip || item.kind == DisplayItem::Kind::Opacity ||
+                item.kind == DisplayItem::Kind::Transform)
+                stack.push_back(&item);
+            else if (item.kind == DisplayItem::Kind::Restore)
+                stack.pop_back();
+            else if (item.kind == DisplayItem::Kind::Path) {
+                const DisplayItem* c = stack.empty() ? nullptr : stack.back();
+                clips += c && c->kind == DisplayItem::Kind::Clip ? std::to_string(int(c->x)) + "," + std::to_string(int(c->y)) + " " +
+                                                                     std::to_string(int(c->w)) + "x" + std::to_string(int(c->h)) + ";"
+                                                                 : std::string("none;");
+            }
+        CHECK_EQ(clips, "5,5 10x10;0,0 100x100;");
+    }
+    {
         // The ::placeholder color and opacity.
         Page p("<style>#b::placeholder{color:rgb(0,0,9)} #c::placeholder{opacity:0.5}</style>"
                "<input placeholder=a><input id=b placeholder=b><input id=c placeholder=c><input id=d value=d placeholder=x>");
