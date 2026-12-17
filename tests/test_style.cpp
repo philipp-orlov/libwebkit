@@ -265,6 +265,15 @@ int main()
                  "0.25 s2, none|both, none");
     }
     {
+        // Escaped class names keep their escapes when a rule is read again (nested rules, Tailwind variants).
+        Page p("<p class='sm:hidden'>x</p><i class='w-[10px] a/b'></i><b class='-1'></b>",
+               ".sm\\:hidden { @media (width >= 40rem) { display: none } } .w-\\[10px\\] { width: 10px }"
+               " .a\\/b { & { height: 3px } } .\\-1 { color: red }", 800);
+        CHECK_EQ(p.value("p", "display"), "none");
+        CHECK_EQ(p.value("i", "width") + " " + p.value("i", "height"), "10px 3px");
+        CHECK_EQ(p.value("b", "color"), "rgb(255, 0, 0)");
+    }
+    {
         // An id after a class or a tag is in the same compound selector.
         Page d("<i id=e class=c></i><i id=f></i>", ".c#e { width: 1px } i#f { width: 2px }");
         CHECK_EQ(d.value("#e", "width"), "1px");

@@ -473,6 +473,35 @@ void tokenize(std::string_view source, std::vector<Token>& out, std::deque<std::
     Lexer(source, out, storage).run();
 }
 
+namespace {
+
+/// A name as CSS writes it (CSSOM, serialize an identifier): characters that would end it or change its kind are
+/// escaped. A hash name may start with a digit.
+void serializeName(std::string_view name, std::string& out, bool identifier)
+{
+    static const char hex[] = "0123456789abcdef";
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        const bool digit = c >= '0' && c <= '9';
+        if (c >= 0x80 || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c == '-' && !(identifier && i == 0 && name.size() == 1)) ||
+            (digit && !(identifier && (i == 0 || (i == 1 && name[0] == '-'))))) {
+            out += char(c);
+        } else if (digit || c < 0x20 || c == 0x7F) {
+            out += '\\';
+            if (c >= 0x10)
+                out += hex[c >> 4];
+            out += hex[c & 15];
+            out += ' ';
+        } else {
+            out += '\\';
+            out += char(c);
+        }
+    }
+}
+
+}  // namespace
+
 void serializeTokens(const Token* tokens, std::size_t count, std::string& out)
 {
     for (std::size_t k = 0; k < count; ++k) {
@@ -491,19 +520,19 @@ void serializeTokens(const Token* tokens, std::size_t count, std::string& out)
         }
         switch (t.type) {
         case TokenType::Ident:
-            out += t.text;
+            serializeName(t.text, out, true);
             break;
         case TokenType::Function:
-            out += t.text;
+            serializeName(t.text, out, true);
             out += '(';
             break;
         case TokenType::AtKeyword:
             out += '@';
-            out += t.text;
+            serializeName(t.text, out, true);
             break;
         case TokenType::Hash:
             out += '#';
-            out += t.text;
+            serializeName(t.text, out, t.hashIsId);
             break;
         case TokenType::String:
         case TokenType::BadString:
