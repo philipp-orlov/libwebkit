@@ -265,6 +265,13 @@ int main()
                       "[seen.join(' '), g('c').checked, g('k').checked, g('d').open, g('c2').checked, g('r1').checked,"
                       "g('r2').checked].join()"),
                  "\"true false change false true,true,false,true,true,true,false\"");
+        // An event that the page fires while a script runs (change, from click()): its microtasks wait for the
+        // script's end.
+        CHECK_EQ(eval(view, "const log = []; g('c2').addEventListener('change', () => { log.push('C');"
+                            "queueMicrotask(() => log.push('inner')) }); queueMicrotask(() => log.push('m1'));"
+                            "g('c2').click(); log.push('after'); log.join()"),
+                 "\"C,after\"");
+        CHECK_EQ(eval(view, "log.join()"), "\"C,after,m1,inner\"");
 
         // Cookies from the server, and storage, kept in the data store.
         loadAndWait(view, d, [&] { view.load(URLRequest(base + "/set")); });

@@ -261,15 +261,15 @@ void Bindings::Impl::reportError(std::string_view message) { host.consoleMessage
 
 void Bindings::Impl::microtaskCheckpoint()
 {
-    // A microtask that dispatches an event comes back here: the outer checkpoint runs the rest, after it.
-    if (inCheckpoint)
+    // Only with no script on the stack (a checkpoint counts as script): a microtask that dispatches an event, or a
+    // script that makes the page fire one (a click(), an image's load), comes back here; the checkpoint that runs
+    // when the outer script ends runs the rest.
+    if (scriptDepth > 0)
         return;
-    inCheckpoint = true;
     enter();
     for (int round = 0; round < 1000 && ctx.hasPendingJobs(); ++round)
         guarded([&] { ctx.runJobs(); });
     leave();
-    inCheckpoint = false;
 }
 
 // ------------------------------------------------------------------------------------------------------- events ---
