@@ -181,7 +181,7 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             for (std::size_t i = line.begin; i < line.end; ++i) {
                 const ComputedStyle& cs = *items[i].box->style;
                 const float factor = grow ? cs.flexGrow : cs.flexShrink;
-                if (items[i].box->anonymous || factor == 0 || (grow && items[i].base > items[i].hypothetical) ||
+                if (factor == 0 || (grow && items[i].base > items[i].hypothetical) ||
                     (!grow && items[i].base < items[i].hypothetical)) {
                     items[i].frozen = true;
                     items[i].main = items[i].hypothetical;

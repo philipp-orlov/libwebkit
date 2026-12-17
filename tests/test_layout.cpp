@@ -113,6 +113,14 @@ int main()
         CHECK_EQ(p.rect("#b"), "75,25 50x30");
     }
     {
+        // Text right in a flex container is an anonymous item that shrinks (flex: 0 1 auto): it wraps in the
+        // container and does not widen the page.
+        Page p("<style>body{margin:0}</style><div id=f style='display:flex;width:200px'>aaa bbb ccc ddd eee fff ggg "
+               "hhh iii jjj kkk lll mmm nnn ooo ppp</div>", 400);
+        CHECK(p.result.documentWidth == 400);
+        CHECK_EQ(p.rect("#f"), "0,0 200x48");
+    }
+    {
         // Grid: fixed, fr, spans, areas.
         Page p("<style>body{margin:0} #g{display:grid;width:400px;grid-template-columns:100px 1fr 1fr;"
                "grid-auto-rows:50px;gap:10px} #w{grid-column:span 2}</style>"
