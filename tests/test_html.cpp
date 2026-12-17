@@ -23,6 +23,21 @@ std::string parse(const std::string& html)
     return outerHtml(*doc->documentElement());
 }
 
+// A page whose script removes each new <x-a> as it is inserted (as a custom element's connectedCallback can).
+class Remover final : public DocumentClient
+{
+public:
+    void nodeInserted(Node& node) override
+    {
+        if (Element* e = toElement(&node); e && e->localName().view() == "x-a")
+            e->parent()->removeChild(e);
+    }
+    void nodeRemoved(Node&, Node&) override {}
+    void attributeChanged(Element&, Atom, const std::string*) override {}
+    void characterDataChanged(CharacterData&, const std::string&) override {}
+    void stateChanged(Element&) override {}
+};
+
 }  // namespace
 
 int main()
@@ -69,5 +84,18 @@ int main()
     CHECK(list.size() == 1);
     Element* found = nullptr;
     CHECK(closest(*list[0], "div", found) && found && found->id().view() == "a");
+    {
+        // An element that a script removes as it is inserted stays open: what the parser puts in it goes nowhere.
+        Ref<Document> doc(new Document());
+        Remover remover;
+        doc->client = &remover;
+        HtmlParser parser(*doc, false);
+        parser.append("<p>a<x-a>b<i>c</i></x-a>d");
+        parser.finish();
+        while (!parser.done())
+            parser.run();
+        doc->client = nullptr;
+        CHECK_EQ(outerHtml(*doc->documentElement()), "<html><head></head><body><p>ad</p></body></html>");
+    }
     return check::finish("html");
 }

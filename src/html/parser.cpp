@@ -247,6 +247,7 @@ void HtmlParser::insertAtAppropriatePlace(Node* node, Node* overrideTarget)
 Element* HtmlParser::insertElement(const HtmlToken& t, Namespace ns)
 {
     Element* e = createElement(t, ns);
+    Ref<Element> keep(e);  // a script that the insertion runs may remove it again; it stays open
     if (form_ && isOneOf(e, {button, fieldset, input, object, output, select, textarea, img}) && !hasOpen(template_))
         ;  // the form owner is found from the tree, so nothing is kept here
     insertAtAppropriatePlace(e);
@@ -529,6 +530,7 @@ void HtmlParser::reconstructFormatting()
     for (; k < int(formatting_.size()); ++k) {
         Element* old = formatting_[k].get();
         Element* copy = static_cast<Element*>(old->clone(false));
+        Ref<Element> keep(copy);
         insertAtAppropriatePlace(copy);
         open_.emplace_back(copy);
         formatting_[k] = copy;
@@ -826,6 +828,7 @@ void HtmlParser::beforeHtml(HtmlToken& t)
     }
     if (t.type == HtmlToken::StartTag && t.name == "html") {
         Element* e = createElement(t, Namespace::Html);
+        Ref<Element> keep(e);
         doc_.appendChild(e);
         open_.emplace_back(e);
         mode_ = Mode::BeforeHead;
@@ -834,6 +837,7 @@ void HtmlParser::beforeHtml(HtmlToken& t)
     if (t.type == HtmlToken::EndTag && t.name != "head" && t.name != "body" && t.name != "html" && t.name != "br")
         return;
     Element* e = new Element(&doc_, html);
+    Ref<Element> keep(e);
     doc_.appendChild(e);
     open_.emplace_back(e);
     mode_ = Mode::BeforeHead;
@@ -913,6 +917,7 @@ void HtmlParser::inHead(HtmlToken& t)
         if (n == "script") {
             Element* e = createElement(t, Namespace::Html);
             e->rare().parserInserted = true;
+            Ref<Element> keep(e);
             insertAtAppropriatePlace(e);
             open_.emplace_back(e);
             tokenizer_.setMode(HtmlTokenizer::Mode::ScriptData, "script");
