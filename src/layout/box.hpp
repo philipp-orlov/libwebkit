@@ -118,6 +118,14 @@ struct LayoutBox
     // Intrinsic widths of the border box (cached; -1: not computed).
     float minContent = -1, maxContent = -1;
 
+    // The space of the last layout of a flex or grid item (layoutItem); flags 0: none, or another layout came after.
+    float itemSpace[4] = {0, 0, 0, 0};
+    std::uint8_t itemFlags = 0;
+    // The space of a flex item's measure (measureItem) and the height it gave; flags 0: none.
+    std::uint8_t measureFlags = 0;
+    float measureSpace[4] = {0, 0, 0, 0};
+    float measuredHeight = 0;
+
     // Tables.
     std::uint16_t colspan = 1, rowspan = 1;
     std::uint16_t column = 0, row = 0;

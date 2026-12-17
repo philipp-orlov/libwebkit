@@ -604,7 +604,7 @@ void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             cs.forcedWidth = std::max(0.f, w - c->margin[1] - c->margin[3]);
         else
             cs.shrinkToFit = true;
-        layoutBox(ctx, c, cs);
+        layoutItem(ctx, c, cs);
     }
     std::vector<float> rows = sizeTracks(g.rowTracks, g.items, true, inner.height, rowGap,
                                          s.alignContent == Align::Normal || s.alignContent == Align::Stretch,
@@ -652,7 +652,7 @@ void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
                 cs.floats = &floats;
                 cs.forcedWidth = c->w;
                 cs.forcedHeight = target;
-                layoutBox(ctx, c, cs);
+                layoutItem(ctx, c, cs);
             }
         }
         float x = x0 + c->margin[3], y = y0 + c->margin[0];

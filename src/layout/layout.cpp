@@ -314,6 +314,7 @@ float clampHeight(const LayoutBox* b, float h, float ch)
 
 void layoutReplaced(LayoutContext& ctx, LayoutBox* b, const Space& space)
 {
+    b->itemFlags = 0;
     // A space width below 0 is indefinite (the max-content pass): percentage widths act as auto there.
     const bool widthIndefinite = space.width < 0;
     resolveBoxModel(ctx, b, std::max(0.f, space.width));
@@ -450,8 +451,34 @@ void intrinsicWidths(LayoutContext& ctx, LayoutBox* b)
 
 // ------------------------------------------------------------------------------------------------- dispatch ---
 
+void layoutItem(LayoutContext& ctx, LayoutBox* b, const Space& space)
+{
+    const float key[4] = {space.width, space.height, space.forcedWidth, space.forcedHeight};
+    const std::uint8_t flags = std::uint8_t(1 | (space.shrinkToFit ? 2 : 0) | (space.forcedHeightIndefinite ? 4 : 0));
+    if (b->itemFlags == flags && std::equal(key, key + 4, b->itemSpace))
+        return;
+    layoutBox(ctx, b, space);
+    std::copy(key, key + 4, b->itemSpace);
+    b->itemFlags = flags;
+}
+
+float measureItem(LayoutContext& ctx, LayoutBox* b, const Space& space)
+{
+    const float key[4] = {space.width, space.height, space.forcedWidth, space.forcedHeight};
+    const std::uint8_t flags = std::uint8_t(1 | (space.shrinkToFit ? 2 : 0) | (space.forcedHeightIndefinite ? 4 : 0));
+    if (b->measureFlags == flags && std::equal(key, key + 4, b->measureSpace))
+        return b->measuredHeight;
+    layoutItem(ctx, b, space);
+    std::copy(key, key + 4, b->measureSpace);
+    b->measureFlags = flags;
+    b->measuredHeight = b->h;
+    return b->h;
+}
+
 void layoutBox(LayoutContext& ctx, LayoutBox* b, const Space& space)
 {
+    ++ctx.boxLayouts;
+    b->itemFlags = 0;
     switch (b->kind) {
     case BoxKind::Replaced:
         layoutReplaced(ctx, b, space);
@@ -690,6 +717,7 @@ LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform
     float r, b;
     extents(root, r, b);
     result.root = root;
+    result.boxLayouts = ctx.boxLayouts;
     const bool clipX = root->style->overflowX == Overflow::Hidden || root->style->overflowX == Overflow::Clip;
     // A root that scrolls itself reports its box; the page scrolls by its content.
     if (root->scrolls()) {

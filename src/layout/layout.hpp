@@ -23,6 +23,7 @@ struct LayoutResult
     LayoutBox* root = nullptr;  ///< the box of the root element, at (0, 0)
     float documentWidth = 0;    ///< the scrollable size of the page
     float documentHeight = 0;
+    std::uint32_t boxLayouts = 0;  ///< the layouts of boxes in this pass
 };
 
 /// Lay out the document in a viewport of `width` x `height` CSS px.
@@ -86,6 +87,7 @@ struct LayoutContext
     float viewportWidth;
     float viewportHeight;
     LayoutBox* root = nullptr;
+    std::uint32_t boxLayouts = 0;
 };
 
 /// What a box is laid out in.
@@ -109,6 +111,12 @@ ComputedStyle* anonymousStyle(LayoutContext& ctx, const ComputedStyle& parent, D
 
 // layout.cpp
 void layoutBox(LayoutContext& ctx, LayoutBox* box, const Space& space);
+/// Lay out a flex or grid item (a formatting context of its own): with the same space as its last layout, it keeps
+/// that layout. Flex and grid lay out their items more than once.
+void layoutItem(LayoutContext& ctx, LayoutBox* box, const Space& space);
+/// The border-box height of a flex item laid out in `space`, to measure it: the same space gives the same height,
+/// without a layout.
+float measureItem(LayoutContext& ctx, LayoutBox* box, const Space& space);
 void resolveBoxModel(LayoutContext& ctx, LayoutBox* box, float containingWidth);
 void computeWidth(LayoutContext& ctx, LayoutBox* box, const Space& space);
 /// In a parent with text-align: -webkit-center, center an in-flow block whose margins are not auto.

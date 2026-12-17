@@ -505,5 +505,25 @@ int main()
                 colors += std::to_string(item.color.r) + "," + std::to_string(item.color.b) + "," + std::to_string(item.color.a) + " ";
         CHECK_EQ(colors, "117,117,255 0,9,255 117,117,128 0,0,255 ");
     }
+    {
+        // Nested flex containers lay out each box a few times, not twice per level: an item laid out or measured in
+        // the same space again keeps its layout.
+        std::string column, row;
+        for (int i = 0; i < 16; ++i) {
+            column += "<div class=c>";
+            row += "<div class=r>";
+        }
+        column += "<i id=cl>x</i>";
+        row += "<i id=rl>x</i>";
+        for (int i = 0; i < 16; ++i) {
+            column += "</div>";
+            row += "</div>";
+        }
+        Page p("<style>body{margin:0} .c{display:flex;flex-direction:column;padding:1px} .r{display:flex;padding:1px;min-height:10px}"
+               " i{display:block;width:20px;height:5px}</style>" + column + row);
+        CHECK_EQ(p.rect("#cl"), "16,16 20x5");
+        CHECK_EQ(p.rect("#rl"), "16,53 20x5");
+        CHECK(p.result.boxLayouts < 200);
+    }
     return check::finish("layout");
 }

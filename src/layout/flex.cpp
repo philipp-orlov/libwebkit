@@ -121,8 +121,7 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
                     cs2.shrinkToFit = true;
                 else
                     cs2.forcedWidth = std::max(0.f, inner.width - c->margin[1] - c->margin[3]);
-                layoutBox(ctx, c, cs2);
-                base = c->h;
+                base = measureItem(ctx, c, cs2);
             }
         }
         it.base = base;
@@ -264,7 +263,7 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
                 else
                     cs.shrinkToFit = true;
             }
-            layoutBox(ctx, c, cs);
+            layoutItem(ctx, c, cs);
             it.cross = row ? c->h : c->w;
             const float marginsCross = row ? c->margin[0] + c->margin[2] : c->margin[1] + c->margin[3];
             lineCross = std::max(lineCross, it.cross + marginsCross);
@@ -383,7 +382,7 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
                     cs.floats = &floats;
                     cs.forcedWidth = it.main;
                     cs.forcedHeight = target;
-                    layoutBox(ctx, c, cs);
+                    layoutItem(ctx, c, cs);
                 }
                 it.cross = row ? c->h : c->w;
             }
