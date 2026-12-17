@@ -283,6 +283,7 @@ struct ComputedStyle
     bool alignBlocks = false;  ///< text-align: -webkit-center (<center>, align=center): it centers block children too
     WhiteSpace whiteSpace = WhiteSpace::Normal;
     TextTransform textTransform = TextTransform::None;
+    bool fontSmoothing = true;  ///< -webkit-font-smoothing: false for antialiased and none (thinner glyphs)
     Length textIndent = Length::fixed(0);
     float letterSpacing = 0;
     float wordSpacing = 0;

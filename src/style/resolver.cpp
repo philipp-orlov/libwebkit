@@ -1563,6 +1563,12 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     }
     case P::TextDecorationStyle:
         return keyword(t, n, {"solid", "double", "dotted", "dashed", "wavy"}) >= 0;
+    case P::FontSmoothing:
+        k = keyword(t, n, {"auto", "subpixel-antialiased", "antialiased", "none"});
+        if (k < 0)
+            return false;
+        s.fontSmoothing = k < 2;
+        return true;
     case P::TextTransform:
         k = keyword(t, n, {"none", "uppercase", "lowercase", "capitalize", "full-width"});
         if (k < 0)
@@ -2239,6 +2245,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
         d.textDecorationColor = s.textDecorationColor, d.textDecorationColorCurrent = s.textDecorationColorCurrent;
         break;
     case P::TextTransform: d.textTransform = s.textTransform; break;
+    case P::FontSmoothing: d.fontSmoothing = s.fontSmoothing; break;
     case P::TextIndent: d.textIndent = s.textIndent; break;
     case P::TextOverflow: d.textOverflow = s.textOverflow; break;
     case P::WhiteSpace: d.whiteSpace = s.whiteSpace; break;
@@ -2335,6 +2342,7 @@ void inheritFrom(ComputedStyle& d, const ComputedStyle& p)
     d.alignBlocks = p.alignBlocks;
     d.whiteSpace = p.whiteSpace;
     d.textTransform = p.textTransform;
+    d.fontSmoothing = p.fontSmoothing;
     d.textIndent = p.textIndent;
     d.letterSpacing = p.letterSpacing;
     d.wordSpacing = p.wordSpacing;

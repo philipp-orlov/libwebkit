@@ -473,7 +473,8 @@ void Page::mouseMove(float x, float y, int modifiers)
         hoverFrame_->mouseExit();
     hoverFrame_ = frame;
     const std::uint64_t gen = generation_;
-    setHover(e);
+    // (During a pointer capture the hover stays on the element that has it.)
+    setHover(capture_ && capture_->isConnected() ? capture_.get() : e);
     if (gen != generation_)
         return;
     if (frame) {

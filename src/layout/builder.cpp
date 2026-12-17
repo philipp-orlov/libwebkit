@@ -500,6 +500,9 @@ private:
                 placeholder = true;
             }
         }
+        // (An empty field still has its line: a zero-width space holds it.)
+        if (text.empty())
+            text = "\xE2\x80\x8B";
         LayoutBox* t = newBox(ctx_, BoxKind::Text, s, nullptr);
         t->anonymous = true;
         t->placeholder = placeholder;

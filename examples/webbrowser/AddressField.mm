@@ -133,6 +133,7 @@ static const CGFloat kListPadding = 6;
     SuggestionRows* _rows;
     BOOL _deleting;
     NSString* _typed;  // what the user typed, without the completion
+    BOOL _rowByKey;    // the selected row was chosen with the arrow keys
 }
 
 - (instancetype)initWithFrame:(NSRect)frame
@@ -362,7 +363,8 @@ static const CGFloat kListPadding = 6;
 - (void)entered:(id)sender
 {
     NSString* text = _text.stringValue;
-    if (_rows.selected >= 0 && _rows.selected < NSInteger(_rows.rows.count) && _panel.visible)
+    // (A row that only the pointer is over does not count: Return takes what the field shows.)
+    if (_rowByKey && _rows.selected >= 0 && _rows.selected < NSInteger(_rows.rows.count) && _panel.visible)
         text = _rows.rows[NSUInteger(_rows.selected)][@"url"];
     [self hideSuggestions];
     if ([text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length)
@@ -420,6 +422,7 @@ static const CGFloat kListPadding = 6;
         NSInteger row = _rows.selected + (selector == @selector(moveDown:) ? 1 : -1);
         row = row < -1 ? n - 1 : (row >= n ? -1 : row);
         _rows.selected = row;
+        _rowByKey = row >= 0;
         NSString* shown = row < 0 ? (_typed ?: @"") : _rows.rows[NSUInteger(row)][@"url"];
         textView.string = shown;
         textView.selectedRange = NSMakeRange(shown.length, 0);
@@ -483,6 +486,7 @@ static const CGFloat kListPadding = 6;
     }
     _rows.rows = rows;
     _rows.selected = -1;
+    _rowByKey = NO;
     const NSRect field = [self.window convertRectToScreen:[self convertRect:self.bounds toView:nil]];
     const CGFloat height = CGFloat(rows.count) * kRowHeight + 2 * kListPadding;
     [_panel setFrame:NSMakeRect(NSMinX(field), NSMinY(field) - 6 - height, NSWidth(field), height) display:YES];

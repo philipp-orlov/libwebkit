@@ -99,6 +99,7 @@ struct DisplayItem
     std::uint32_t textOffset = 0;
     std::uint32_t textLength = 0;
     float letterSpacing = 0;
+    bool smooth = true;  ///< text: with the font smoothing of the system (false: thinner glyphs)
     float wordSpacing = 0;
     // Image (index into images), Gradient (index into gradients) and Path (index into paths).
     std::uint32_t index = 0;

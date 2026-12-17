@@ -735,5 +735,10 @@ int main()
         CHECK(list.text.find("hidden") == std::string::npos);
         CHECK(list.text.find("shown") != std::string::npos);
     }
+    {
+        // An empty text field without a placeholder is one line high, also when its height is auto.
+        Page p("<style>body{margin:0} input{display:block;border:0;padding:0;height:auto;min-height:0;line-height:24px}</style><input id=i>");
+        CHECK_EQ(p.rect("#i").substr(p.rect("#i").find('x')), "x24");
+    }
     return check::finish("layout");
 }

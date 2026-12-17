@@ -786,6 +786,7 @@ private:
         item.y = baseline;
         item.color = rgba(s.color);
         item.letterSpacing = s.letterSpacing;
+        item.smooth = s.fontSmoothing;
         item.wordSpacing = s.wordSpacing;
         item.textOffset = std::uint32_t(out_.text.size());
         item.textLength = std::uint32_t(t.size());

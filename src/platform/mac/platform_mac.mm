@@ -1090,6 +1090,7 @@ void drawText(CGContextRef context, const DisplayList& list, const DisplayItem& 
     if (!line)
         return;
     CGContextSaveGState(context);
+    CGContextSetShouldSmoothFonts(context, it.smooth);
     CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
     CGContextSetTextPosition(context, it.x, it.y);
     CTLineDraw(line, context);
