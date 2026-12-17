@@ -2161,10 +2161,11 @@ std::string svgHintsFor(const Element& e)
     const bool sized = e.localName() == names::svg;
     for (const Attribute& a : e.attributes()) {
         if (sized && (a.name == names::width || a.name == names::height)) {
-            // A number is in px. (This engine sizes only the outer <svg> from them.)
+            // A number is in px; other values are CSS lengths (an invalid one is dropped). (This engine sizes only
+            // the outer <svg> from them.)
             const std::string_view value = trimSpace(a.value.view());
             const bool number = !value.empty() && value.find_first_not_of("0123456789.") == std::string_view::npos;
-            if (number || (!value.empty() && value.back() == '%')) {
+            if (!value.empty() && value.find_first_of(";{}") == std::string_view::npos) {
                 out += a.name.view();
                 out += ':';
                 out += value;

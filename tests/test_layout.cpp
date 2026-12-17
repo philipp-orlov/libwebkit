@@ -208,6 +208,15 @@ int main()
         }
     }
     {
+        // The width and height attributes of an <svg> are CSS lengths; a number is in px.
+        Page p("<style>body{margin:0;font-size:20px} svg{display:block}</style>"
+               "<svg id=a viewBox='0 0 512 512' width=1.5em height=1em></svg><svg id=b width=2rem height=10></svg>"
+               "<svg id=c width='bad' height=5 viewBox='0 0 512 512'></svg>");
+        CHECK_EQ(p.rect("#a"), "0,0 30x20");
+        CHECK_EQ(p.rect("#b"), "0,20 32x10");
+        CHECK_EQ(p.rect("#c"), "0,30 5x5");
+    }
+    {
         // A replaced element of percentage width gives a box that shrinks to fit the width from its height and ratio
         // (the percentage acts as auto in the max-content width), then takes its percentage of that.
         Page p("<style>body{margin:0} svg{display:block;height:32px}</style>"
