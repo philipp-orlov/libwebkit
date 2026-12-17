@@ -54,7 +54,8 @@ bool isFocusable(const Element& e)
         return true;
     if (e.hasTag(names::input))
         return asciiLower(e.attribute(names::type)) != "hidden";
-    if (e.hasTag(names::button) || e.hasTag(names::select) || e.hasTag(names::textarea) || e.hasTag(names::summary))
+    if (e.hasTag(names::button) || e.hasTag(names::select) || e.hasTag(names::textarea) || e.hasTag(names::summary) ||
+        e.hasTag(names::iframe))
         return true;
     return e.hasAttribute(names::contenteditable) && !equalsIgnoringCase(e.attribute(names::contenteditable), "false");
 }
@@ -160,6 +161,23 @@ Element* commonAncestor(Element* a, Element* b)
 }  // namespace
 
 // ------------------------------------------------------------------------------------------------ helpers ---
+
+Page* Page::frameAt(Element* element, float cx, float cy, float& fx, float& fy)
+{
+    Page* frame = element && !frames_.empty() ? frameOf(*element) : nullptr;
+    return frame && framePoint(*frame, cx, cy, fx, fy) ? frame : nullptr;
+}
+
+bool Page::framePoint(const Page& frame, float cx, float cy, float& fx, float& fy)
+{
+    const LayoutBox* box = frame.owner_ ? frame.owner_->box : nullptr;
+    Rect r;
+    if (!box || !elementRect(*frame.owner_, r))
+        return false;
+    fx = cx + pageScrollX - r.x - box->contentX();
+    fy = cy + pageScrollY - r.y - box->contentY();
+    return true;
+}
 
 Element* Page::elementAt(float x, float y, HitResult* out)
 {
@@ -277,6 +295,8 @@ void Page::setFocus(Element* element, bool fromUser)
             fireChange(*old);
         if (gen != generation_)
             return;
+        if (Page* frame = frameOf(*old))
+            frame->setViewFocused(false);
         old->setState(StateFocus, false);
         old->setState(StateFocusVisible, false);
         for (Element* p = old.get(); p; p = p->parentElement())
@@ -439,12 +459,28 @@ void Page::mouseMove(float x, float y, int modifiers)
     if (!doc_)
         return;
     const float cx = x / zoom, cy = y / zoom;
+    float fx, fy;
+    if (mouseFrame_) {
+        // A drag that began in a frame stays in it.
+        if (framePoint(*mouseFrame_, cx, cy, fx, fy))
+            mouseFrame_->mouseMove(fx, fy, modifiers);
+        return;
+    }
     HitResult hit;
     Element* e = elementAt(cx, cy, &hit);
+    Page* frame = frameAt(e, cx, cy, fx, fy);
+    if (hoverFrame_ && hoverFrame_ != frame)
+        hoverFrame_->mouseExit();
+    hoverFrame_ = frame;
     const std::uint64_t gen = generation_;
     setHover(e);
     if (gen != generation_)
         return;
+    if (frame) {
+        if (Page* still = frameOf(*e))
+            still->mouseMove(fx, fy, modifiers);
+        return;
+    }
     const int buttons = pressed_ ? 1 : 0;
     dispatchMouse(e, "pointermove", cx, cy, -1, buttons, 0, modifiers);
     if (gen != generation_)
@@ -502,6 +538,10 @@ void Page::mouseExit()
 {
     if (!doc_)
         return;
+    if (hoverFrame_) {
+        hoverFrame_->mouseExit();
+        hoverFrame_ = nullptr;
+    }
     setHover(nullptr);
     lastX_ = lastY_ = -1;
     if (view_.host && !hoverLink_.empty()) {
@@ -517,6 +557,17 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
     const float cx = x / zoom, cy = y / zoom;
     HitResult hit;
     Ref<Element> e = elementAt(cx, cy, &hit);
+    float fx, fy;
+    if (frameAt(e.get(), cx, cy, fx, fy)) {
+        // A press in a frame: the frame has the focus and gets the press, and the moves and the release after it.
+        setFocus(e.get(), true);
+        mouseFrame_ = frameOf(*e);
+        if (mouseFrame_) {
+            mouseFrame_->setViewFocused(viewFocused_);
+            mouseFrame_->mouseDown(fx, fy, button, clickCount, modifiers);
+        }
+        return;
+    }
     const std::uint64_t gen = generation_;
     userGesture_ = true;
     pressed_ = e;
@@ -573,6 +624,13 @@ void Page::mouseUp(float x, float y, MouseButton button, int clickCount, int mod
     if (!doc_)
         return;
     const float cx = x / zoom, cy = y / zoom;
+    if (Page* frame = mouseFrame_) {
+        mouseFrame_ = nullptr;
+        float fx, fy;
+        if (framePoint(*frame, cx, cy, fx, fy))
+            frame->mouseUp(fx, fy, button, clickCount, modifiers);
+        return;
+    }
     Ref<Element> e = elementAt(cx, cy);
     const std::uint64_t gen = generation_;
     userGesture_ = true;
@@ -614,6 +672,11 @@ void Page::wheel(float x, float y, float dx, float dy, int modifiers)
     Element* e = elementAt(cx, cy);
     if (!bindings_ || !e)
         return;
+    float fx, fy;
+    if (Page* frame = frameAt(e, cx, cy, fx, fy)) {
+        frame->wheel(fx, fy, dx, dy, modifiers);
+        return;
+    }
     Ref<Event> ev(new Event(names::wheel, EventInterface::WheelEvent));
     ev->bubbles = ev->cancelable = ev->composed = ev->isTrusted = true;
     ev->clientX = cx;
@@ -1028,6 +1091,8 @@ bool Page::keyDown(const KeyEventInfo& key)
 {
     if (!doc_ || !bindings_)
         return false;
+    if (Page* frame = focusedFrame())
+        return frame->keyDown(key);
     Element* target = focused_ ? focused_.get() : doc_->body() ? doc_->body() : doc_->documentElement();
     if (!target)
         return false;
@@ -1158,6 +1223,8 @@ void Page::keyUp(const KeyEventInfo& key)
 {
     if (!doc_ || !bindings_)
         return;
+    if (Page* frame = focusedFrame())
+        return frame->keyUp(key);
     Element* target = focused_ ? focused_.get() : doc_->body() ? doc_->body() : doc_->documentElement();
     if (!target)
         return;
@@ -1177,6 +1244,8 @@ void Page::keyUp(const KeyEventInfo& key)
 
 void Page::insertText(const std::string& text)
 {
+    if (Page* frame = focusedFrame())
+        return frame->insertText(text);
     if (Element* field = editableField())
         insertIntoField(*field, text, "insertText");
 }
@@ -1187,6 +1256,8 @@ void Page::setViewFocused(bool focusedNow)
         return;
     viewFocused_ = focusedNow;
     caretOn_ = true;
+    if (Page* frame = focusedFrame())
+        frame->setViewFocused(focusedNow);
     if (bindings_)
         fireSimpleEvent(bindings_->window(), focusedNow ? "focus" : "blur");
     invalidate();

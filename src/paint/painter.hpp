@@ -22,6 +22,10 @@ struct PaintOptions
     bool caretVisible = false;
     /// The decoded image of a URL, or null while it loads.
     std::function<std::shared_ptr<platform::Image>(const char* url)> image;
+    /// The display list of the page of an <iframe>, or null.
+    std::function<const DisplayList*(const Element& iframe)> frame;
+    /// A canvas with no background stays transparent (the page of a frame), not white.
+    bool transparentCanvas = false;
 };
 
 void paintDocument(LayoutBox* root, platform::Platform& platform, const PaintOptions& options, DisplayList& out);

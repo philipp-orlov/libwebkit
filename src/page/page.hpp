@@ -36,7 +36,8 @@ int selectedIndexOf(Element& select);
 class Page final : public ScriptHost, public DocumentClient
 {
 public:
-    Page(WebView& view, const WebViewConfiguration& configuration);
+    /// `parent` and `owner`: the page of an <iframe>, `owner`, in the document of `parent`.
+    Page(WebView& view, const WebViewConfiguration& configuration, Page* parent = nullptr, Element* owner = nullptr);
     ~Page() override;
     Page(const Page&) = delete;
     Page& operator=(const Page&) = delete;
@@ -51,6 +52,11 @@ public:
     bool loading = false;
     double progress = 0;
     bool openedByScript = false;
+
+    // Frames.
+    bool isMainFrame() const { return parent_ == nullptr; }
+    /// The page of an <iframe> of this document, or null.
+    Page* frameOf(const Element& iframe) const;
 
     // Script.
     void evaluate(const std::string& source, std::function<void(const std::string&, const Error*)> completion);
@@ -187,9 +193,37 @@ private:
     void collectSheets(std::vector<std::shared_ptr<css::StyleSheet>>& out);
     void watchSubtree(Node& node);
 
-    // Frames.
+    // The frame loop.
     void frame();
     void clampScroll();
+
+    // The pages of the <iframe>s.
+    struct Frame
+    {
+        Ref<Element> element;
+        std::unique_ptr<Page> page;
+    };
+    void startFrame(Element& iframe);
+    /// Drop the frames whose element left the document (all: every frame). A page goes in a later task, as its own
+    /// code may be on the stack.
+    void dropFrames(bool all);
+    /// Give each frame the size of its element's content box.
+    void sizeFrames();
+    /// (A frame) its document loaded or failed: the load event of its element.
+    void frameDone();
+    NavigationDelegate* navigationDelegate() const { return parent_ ? nullptr : view_.navigationDelegate; }
+    Page* parent_ = nullptr;
+    Element* owner_ = nullptr;
+    std::vector<Frame> frames_;
+    std::vector<std::unique_ptr<Page>> droppedFrames_;
+    /// The frame of an <iframe> under (cx, cy) in this page's viewport, with the point in that frame's viewport.
+    Page* frameAt(Element* element, float cx, float cy, float& fx, float& fy);
+    /// The point (cx, cy) of this page's viewport in the viewport of `frame`.
+    bool framePoint(const Page& frame, float cx, float cy, float& fx, float& fy);
+    /// The frame whose <iframe> has the focus: it gets the keys.
+    Page* focusedFrame() const { return focused_ ? frameOf(*focused_) : nullptr; }
+    Page* mouseFrame_ = nullptr;  ///< the frame that has the pressed mouse button
+    Page* hoverFrame_ = nullptr;  ///< the frame under the mouse
 
     // Input helpers (input.cpp).
     friend struct InputHandler;

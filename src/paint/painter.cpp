@@ -76,7 +76,9 @@ public:
                 }
             }
         }
-        out_.background = canvas->backgroundColor.transparent() ? RGBA{255, 255, 255, 255} : rgba(canvas->backgroundColor);
+        out_.background = !canvas->backgroundColor.transparent() ? rgba(canvas->backgroundColor)
+                          : options_.transparentCanvas                  ? RGBA{0, 0, 0, 0}
+                                                                        : RGBA{255, 255, 255, 255};
         if (canvas->backgroundColor.a > 0 && canvas->backgroundColor.a < 255) {
             // A translucent canvas color over white.
             const float a = canvas->backgroundColor.a / 255.f;
@@ -896,6 +898,11 @@ private:
             }
             return;
         }
+        if (b->element && b->element->hasTag(names::iframe)) {
+            if (const DisplayList* list = options_.frame ? options_.frame(*b->element) : nullptr)
+                frameList(*list, cx, cy, cw, ch);
+            return;
+        }
         // A canvas has no image in its box: its picture changes after layout.
         const bool canvas = b->element && b->element->hasTag(names::canvas);
         if (!b->image && !canvas)
@@ -953,6 +960,61 @@ private:
             restore.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(restore);
         }
+    }
+
+    /// The list of a frame's page in the content box x, y, w, h: its items, with their text, images, gradients and
+    /// paths moved into this list.
+    void frameList(const DisplayList& list, float x, float y, float w, float h)
+    {
+        DisplayItem clip;
+        clip.kind = DisplayItem::Kind::Clip;
+        clip.x = x;
+        clip.y = y;
+        clip.w = w;
+        clip.h = h;
+        out_.items.push_back(clip);
+        DisplayItem move;
+        move.kind = DisplayItem::Kind::Transform;
+        move.m[4] = x;
+        move.m[5] = y;
+        out_.items.push_back(move);
+        if (list.background.a) {
+            DisplayItem fill;
+            fill.w = w;
+            fill.h = h;
+            fill.color = list.background;
+            out_.items.push_back(fill);
+        }
+        const auto text = std::uint32_t(out_.text.size()), images = std::uint32_t(out_.images.size()),
+                   gradients = std::uint32_t(out_.gradients.size()), paths = std::uint32_t(out_.paths.size()),
+                   verbs = std::uint32_t(out_.pathVerbs.size()), points = std::uint32_t(out_.pathPoints.size());
+        out_.text += list.text;
+        out_.images.insert(out_.images.end(), list.images.begin(), list.images.end());
+        out_.gradients.insert(out_.gradients.end(), list.gradients.begin(), list.gradients.end());
+        out_.pathVerbs.insert(out_.pathVerbs.end(), list.pathVerbs.begin(), list.pathVerbs.end());
+        out_.pathPoints.insert(out_.pathPoints.end(), list.pathPoints.begin(), list.pathPoints.end());
+        for (DisplayPath p : list.paths) {
+            p.verbBegin += verbs;
+            p.pointBegin += points;
+            if (p.fillGradient >= 0)
+                p.fillGradient += std::int32_t(gradients);
+            out_.paths.push_back(p);
+        }
+        for (DisplayItem item : list.items) {
+            if (item.kind == DisplayItem::Kind::Text)
+                item.textOffset += text;
+            else if (item.kind == DisplayItem::Kind::Image)
+                item.index += images;
+            else if (item.kind == DisplayItem::Kind::Gradient)
+                item.index += gradients;
+            else if (item.kind == DisplayItem::Kind::Path)
+                item.index += paths;
+            out_.items.push_back(item);
+        }
+        DisplayItem restore;
+        restore.kind = DisplayItem::Kind::Restore;
+        out_.items.push_back(restore);
+        out_.items.push_back(restore);
     }
 
     void caret(LayoutBox* b, float bx, float by)

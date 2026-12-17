@@ -4,6 +4,7 @@
 #include "net/loader.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <fstream>
 #include <future>
 #include <sstream>
@@ -290,8 +291,8 @@ struct Loader::Network
     }
 };
 
-Loader::Loader(platform::RunLoop& mainLoop, CookieJar& cookies)
-    : main_(mainLoop), cookies_(cookies), alive_(std::make_shared<bool>(true)),
+Loader::Loader(platform::RunLoop& mainLoop, CookieJar& cookies, Loader* share)
+    : main_(mainLoop), cookies_(cookies), share_(share), alive_(std::make_shared<bool>(true)),
       pending_(std::make_shared<std::unordered_map<std::uint64_t, std::function<void(ResourceResponse&&)>>>())
 {
     userAgent_ = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
@@ -308,6 +309,13 @@ void Loader::setUserAgent(std::string userAgent) { userAgent_ = std::move(userAg
 
 namespace {
 
+/// The id of a load, the same in no two loaders: loaders share a network thread.
+std::uint64_t newLoadId()
+{
+    static std::atomic<std::uint64_t> next{0};
+    return ++next;
+}
+
 struct Exchange
 {
     std::uint64_t id;
@@ -322,7 +330,7 @@ struct Exchange
 
 std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceResponse&&)> done)
 {
-    const std::uint64_t id = ++nextId_;
+    const std::uint64_t id = newLoadId();
     auto alive = alive_;
     auto pending = pending_;
     pending->emplace(id, std::move(done));
@@ -354,7 +362,7 @@ ResourceResponse Loader::loadNow(ResourceRequest request)
         return localResponse(request.url);
     auto result = std::make_shared<std::promise<ResourceResponse>>();
     std::future<ResourceResponse> done = result->get_future();
-    send(++nextId_, std::move(request), [result](ResourceResponse&& r) { result->set_value(std::move(r)); });
+    send(newLoadId(), std::move(request), [result](ResourceResponse&& r) { result->set_value(std::move(r)); });
     return done.get();
 }
 
@@ -399,8 +407,7 @@ ResourceResponse Loader::localResponse(const Url& url) const
 
 void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(ResourceResponse&&)> done)
 {
-    if (!net_)
-        net_ = std::make_shared<Network>();
+    network();
     auto ex = std::make_shared<Exchange>();
     ex->id = id;
     ex->request = std::move(request);
@@ -515,6 +522,13 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
         network->active[ex->id] = network->client->request(std::move(req), std::move(handlers));
     };
     network->loop.post([send] { (*send)(); });
+}
+
+std::shared_ptr<Loader::Network> Loader::network()
+{
+    if (!net_)
+        net_ = share_ ? share_->network() : std::make_shared<Network>();
+    return net_;
 }
 
 void Loader::cancelAll(std::uint64_t except)

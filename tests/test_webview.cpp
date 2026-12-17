@@ -188,6 +188,16 @@ int main()
     server.onGet("/m/pkg/a.js", [](http::HttpContext& c) {
         c.text("import { name } from 'lib'; export const inner = 'a+' + name;", "text/javascript");
     });
+    server.onGet("/framed", [](http::HttpContext& c) {
+        c.text("<body style='margin:0'><iframe id=f src='/inner' style='border:0;width:200px;height:100px'></iframe>"
+               "<script>window.loads = 0; f.onload = () => loads++;</script>",
+               "text/html");
+    });
+    server.onGet("/inner", [](http::HttpContext& c) {
+        c.text("<body style='margin:0'><p style='margin:0;height:50px' onclick='this.textContent = \"clicked \" + innerWidth'>"
+               "inner text</p>",
+               "text/html");
+    });
     std::thread serverThread([&] { server.run(); });
     for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -629,6 +639,30 @@ int main()
         CHECK_EQ(eval(view, "document.getElementById('cookie').textContent"), std::string("\"server=yes\""));
         CHECK_EQ(eval(view, "localStorage.getItem('k')"), std::string("\"v\""));
         cfg.websiteDataStore->removeAllData(nullptr);
+    }
+    {
+        // An <iframe> shows the page of its source in its box; the page gets the clicks in the box and has the box's
+        // size; the element fires one load event; srcdoc gives the document; a removed frame goes away.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/framed")); });
+        const auto painted = [&](const char* text) { return view.displayList().text.find(text) != std::string::npos; };
+        CHECK(runUntil([&] { return painted("inner text"); }, 3000));
+        runUntil([&] { return eval(view, "loads") == "1"; }, 2000);
+        runUntil([] { return false; }, 100);
+        CHECK_EQ(eval(view, "loads"), std::string("1"));
+        view.mouseDown(10, 10);
+        view.mouseUp(10, 10);
+        CHECK(runUntil([&] { return painted("clicked 200"); }, 2000));
+        eval(view, "const s = document.createElement('iframe'); s.srcdoc = '<b>from srcdoc</b>'; document.body.append(s); 0");
+        CHECK(runUntil([&] { return painted("from srcdoc"); }, 2000));
+        eval(view, "f.remove(); 0");
+        CHECK(runUntil([&] { return !painted("clicked"); }, 2000));
+        CHECK(painted("from srcdoc"));
     }
     std::filesystem::remove_all(dataDir);
 

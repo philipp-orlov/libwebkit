@@ -113,16 +113,24 @@ std::string pickSrcset(std::string_view srcset, float density, float viewportWid
 
 // --------------------------------------------------------------------------------------------------- page ---
 
-Page::Page(WebView& view, const WebViewConfiguration& configuration)
+Page::Page(WebView& view, const WebViewConfiguration& configuration, Page* parent, Element* owner)
     : view_(view),
       config_(configuration),
       platform_(configuration.platform ? *configuration.platform : platform::defaultPlatform()),
-      store_(configuration.websiteDataStore ? configuration.websiteDataStore : WebsiteDataStore::nonPersistentDataStore()),
-      loader_(platform_.runLoop(), store_->cookieJar())
+      store_(parent ? parent->store_
+                    : configuration.websiteDataStore ? configuration.websiteDataStore : WebsiteDataStore::nonPersistentDataStore()),
+      loader_(platform_.runLoop(), store_->cookieJar(), parent ? &parent->loader_ : nullptr)
 {
+    parent_ = parent;
+    viewFocused_ = !parent;  // (a frame has the focus when its <iframe> has it)
     if (!config_.userContentController)
         config_.userContentController = std::make_shared<UserContentController>();
-    // A view starts with an empty document, so that scripts can run before the first load.
+    // A view starts with an empty document, so that scripts can run before the first load. A frame has none until
+    // it loads one (startFrame): a document costs a script context.
+    if (parent) {
+        owner_ = owner;
+        return;
+    }
     commit(Url::parse("about:blank"), std::string(), "text/html", true, -1, NavigationType::Other, URLRequest("about:blank"));
     history.entries_.clear();
     history.current_ = -1;
@@ -159,7 +167,7 @@ CookieJar& Page::cookies() { return store_->cookieJar(); }
 
 void Page::changed()
 {
-    if (view_.onChange)
+    if (!parent_ && view_.onChange)
         view_.onChange(view_);
 }
 
@@ -181,8 +189,8 @@ Navigation Page::loadHtml(const std::string& html, const Url& baseUrl)
     navigation = Navigation{++ids, baseUrl.href()};
     loading = true;
     progress = 0.1;
-    if (view_.navigationDelegate)
-        view_.navigationDelegate->didStartProvisionalNavigation(view_, navigation);
+    if (navigationDelegate())
+        navigationDelegate()->didStartProvisionalNavigation(view_, navigation);
     commit(baseUrl, html, "text/html", false, -1, NavigationType::Other, URLRequest(baseUrl.href()));
     return navigation;
 }
@@ -260,8 +268,8 @@ void Page::startNavigation(URLRequest request, NavigationType type, bool replace
             return;
         beginLoad(url, request, type, replace, historyIndex);
     };
-    if (view_.navigationDelegate)
-        view_.navigationDelegate->decidePolicyForNavigationAction(view_, action, proceed);
+    if (navigationDelegate())
+        navigationDelegate()->decidePolicyForNavigationAction(view_, action, proceed);
     else
         proceed(NavigationActionPolicy::Allow);
 }
@@ -316,8 +324,8 @@ bool Page::sameDocumentNavigation(const Url& url, NavigationType type, bool repl
         bindings_->dispatch(bindings_->window(), *hc);
         bindings_->runMicrotasks();
     }
-    if (view_.navigationDelegate)
-        view_.navigationDelegate->didFinishNavigation(view_, navigation);
+    if (navigationDelegate())
+        navigationDelegate()->didFinishNavigation(view_, navigation);
     changed();
     return true;
 }
@@ -330,8 +338,8 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
     }
     loading = true;
     progress = 0.1;
-    if (view_.navigationDelegate)
-        view_.navigationDelegate->didStartProvisionalNavigation(view_, navigation);
+    if (navigationDelegate())
+        navigationDelegate()->didStartProvisionalNavigation(view_, navigation);
     changed();
     if (url.scheme == "about") {
         commit(url, std::string(), "text/html", replace, historyIndex, type, request);
@@ -346,6 +354,8 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
     rq.body = request.httpBody;
     if (doc_ && doc_->url.isHttp())
         rq.referrer = doc_->url.withoutFragment();
+    else if (!doc_ && parent_ && parent_->doc_ && parent_->doc_->url.isHttp())
+        rq.referrer = parent_->doc_->url.withoutFragment();  // (the first load of a frame)
     rq.credentials = true;
     rq.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
     auto alive = alive_;
@@ -363,8 +373,8 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
             fail(Error{code, "NSURLErrorDomain", m.empty() ? std::string("The network connection was lost.") : m, navigation.url}, true);
             return;
         }
-        if (response->redirected && view_.navigationDelegate)
-            view_.navigationDelegate->didReceiveServerRedirectForProvisionalNavigation(view_, navigation);
+        if (response->redirected && navigationDelegate())
+            navigationDelegate()->didReceiveServerRedirectForProvisionalNavigation(view_, navigation);
         URLResponse resp;
         resp.url = response->url.href();
         resp.statusCode = response->status;
@@ -382,8 +392,8 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
             if (!*alive || id != navigation.id)
                 return;
             if (policy == NavigationResponsePolicy::Cancel || !canShow) {
-                if (view_.navigationDelegate)
-                    view_.navigationDelegate->didReceiveDownload(view_, resp, response->body);
+                if (navigationDelegate())
+                    navigationDelegate()->didReceiveDownload(view_, resp, response->body);
                 fail(Error{ErrorFrameLoadInterrupted, "WebKitErrorDomain", "Frame load interrupted", navigation.url}, true);
                 return;
             }
@@ -404,8 +414,8 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
             }
             commit(response->url, html, shownMime, replace, historyIndex, type, request);
         };
-        if (view_.navigationDelegate)
-            view_.navigationDelegate->decidePolicyForNavigationResponse(view_, resp, canShow, decide);
+        if (navigationDelegate())
+            navigationDelegate()->decidePolicyForNavigationResponse(view_, resp, canShow, decide);
         else
             decide(canShow ? NavigationResponsePolicy::Allow : NavigationResponsePolicy::Cancel);
     });
@@ -415,17 +425,20 @@ void Page::fail(const Error& error, bool provisional)
 {
     loading = false;
     progress = 0;
-    if (view_.navigationDelegate) {
+    if (navigationDelegate()) {
         if (provisional)
-            view_.navigationDelegate->didFailProvisionalNavigation(view_, navigation, error);
+            navigationDelegate()->didFailProvisionalNavigation(view_, navigation, error);
         else
-            view_.navigationDelegate->didFailNavigation(view_, navigation, error);
+            navigationDelegate()->didFailNavigation(view_, navigation, error);
     }
     changed();
+    frameDone();
 }
 
 void Page::tearDown()
 {
+    dropFrames(true);
+    droppedFrames_.clear();
     for (std::uint64_t id : loads_)
         loader_.cancel(id);
     loads_.clear();
@@ -515,8 +528,8 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
 
     navigation.url = url.href();
     progress = 0.5;
-    if (view_.navigationDelegate)
-        view_.navigationDelegate->didCommitNavigation(view_, navigation);
+    if (navigationDelegate())
+        navigationDelegate()->didCommitNavigation(view_, navigation);
     changed();
 
     const std::uint64_t gen = generation_;
@@ -851,10 +864,11 @@ void Page::checkLoadComplete()
     }
     loading = false;
     progress = 1;
-    if (view_.navigationDelegate)
-        view_.navigationDelegate->didFinishNavigation(view_, navigation);
+    if (navigationDelegate())
+        navigationDelegate()->didFinishNavigation(view_, navigation);
     changed();
     invalidate();
+    frameDone();
 }
 
 void Page::elementClosed(Element& element)
@@ -1173,6 +1187,8 @@ void Page::watchSubtree(Node& node)
                 prepareScript(*e, false);
         } else if (e->hasTag(names::title)) {
             titleChanged();
+        } else if (e->hasTag(names::iframe)) {
+            startFrame(*e);
         }
     }
 }
@@ -1251,6 +1267,8 @@ void Page::nodeRemoved(Node& node, Node& oldParent)
         hover_.reset();
     if (pressed_ && (pressed_.get() == &node || node.contains(pressed_.get())))
         pressed_.reset();
+    if (!frames_.empty())
+        dropFrames(false);
     if (bindings_)
         bindings_->nodeRemoved(node, oldParent);
     if (Element* e = toElement(&oldParent); e && e->hasTag(names::title))
@@ -1297,6 +1315,8 @@ void Page::attributeChanged(Element& element, Atom name, const std::string* oldV
         } else if (element.hasTag(names::script) && name == names::src) {
             if (!(element.rareIfExists() && element.rareIfExists()->parserInserted))
                 prepareScript(element, false);
+        } else if (element.hasTag(names::iframe) && (name == names::src || name == names::srcdoc)) {
+            startFrame(element);
         }
     }
     invalidate();
@@ -1703,6 +1723,8 @@ LayoutBox* Page::updateLayout()
     clampScroll();
     needsPaint_ = true;
     laidOut_ = true;
+    if (!frames_.empty())
+        sizeFrames();
     return layoutResult.root;
 }
 
@@ -1824,6 +1846,8 @@ void Page::setDeviceScale(float scale)
 void Page::invalidate()
 {
     needsPaint_ = true;
+    if (parent_)
+        parent_->invalidate();  // (its list holds this page's items: they change)
     scheduleFrame();
 }
 
@@ -1877,7 +1901,9 @@ void Page::frame()
     }
     if (needsPaint_) {
         paint();
-        if (view_.host)
+        if (parent_)
+            parent_->invalidate();  // (it draws this page's list)
+        else if (view_.host)
             view_.host->setNeedsDisplay(view_);
     }
 }
@@ -1905,8 +1931,97 @@ const DisplayList& Page::paint()
             return nullptr;
         return image(url, false)->image;
     };
+    if (!frames_.empty())
+        options.frame = [this](const Element& iframe) -> const DisplayList* {
+            Page* page = frameOf(iframe);
+            return page ? &page->paint() : nullptr;
+        };
+    options.transparentCanvas = parent_ != nullptr;
     paintDocument(layoutResult.root, platform_, options, displayList_);
     return displayList_;
+}
+
+// ---------------------------------------------------------------------------------------------------- frames ---
+
+Page* Page::frameOf(const Element& iframe) const
+{
+    for (const Frame& f : frames_)
+        if (f.element.get() == &iframe)
+            return f.page.get();
+    return nullptr;
+}
+
+void Page::startFrame(Element& iframe)
+{
+    if (!doc_ || &iframe.document() != doc_.get() || !iframe.isConnected())
+        return;
+    const std::string src(trimSpace(iframe.attribute(names::src)));
+    const Url url = src.empty() ? Url() : doc_->completeUrl(src);
+    // No frame in a frame of the same document, and none deeper than a few levels.
+    int depth = 0;
+    for (const Page* p = this; p; p = p->parent_, ++depth)
+        if (depth > 8 || (url.valid && p->doc_ && p->doc_->url.withoutFragment() == url.withoutFragment()))
+            return;
+    Page* page = frameOf(iframe);
+    if (!page) {
+        frames_.push_back(Frame{Ref<Element>(&iframe), std::make_unique<Page>(view_, config_, this, &iframe)});
+        page = frames_.back().page.get();
+        page->setDeviceScale(deviceScale);
+        page->setViewport(300, 150);
+    }
+    if (iframe.hasAttribute(names::srcdoc)) {
+        page->loadHtml(std::string(iframe.attribute(names::srcdoc)), doc_->url);
+    } else if (url.valid && url.scheme != "javascript" && url.href() != "about:blank") {
+        page->load(URLRequest(url.href()), NavigationType::Other);
+    } else {
+        page->loadHtml(std::string(), Url::parse("about:blank"));
+    }
+}
+
+void Page::dropFrames(bool all)
+{
+    bool dropped = false;
+    for (auto it = frames_.begin(); it != frames_.end();) {
+        if (all || !it->element->isConnected() || &it->element->document() != doc_.get()) {
+            if (mouseFrame_ == it->page.get())
+                mouseFrame_ = nullptr;
+            if (hoverFrame_ == it->page.get())
+                hoverFrame_ = nullptr;
+            droppedFrames_.push_back(std::move(it->page));
+            it = frames_.erase(it);
+            dropped = true;
+        } else {
+            ++it;
+        }
+    }
+    if (dropped && !all) {
+        auto alive = alive_;
+        platform_.runLoop().post([this, alive] {
+            if (*alive)
+                droppedFrames_.clear();
+        });
+    }
+}
+
+void Page::sizeFrames()
+{
+    for (Frame& f : frames_)
+        if (const LayoutBox* b = f.element->box)
+            f.page->setViewport(b->contentWidth(), b->contentHeight());
+}
+
+void Page::frameDone()
+{
+    if (!parent_ || !owner_)
+        return;
+    Page* parent = parent_;
+    Ref<Element> owner(owner_);
+    auto alive = parent->alive_;
+    const std::uint64_t gen = parent->generation_;
+    platform_.runLoop().post([parent, owner, alive, gen] {
+        if (*alive && gen == parent->generation_ && parent->frameOf(*owner))
+            parent->fireSimpleEvent(*owner, "load");
+    });
 }
 
 }  // namespace webkit

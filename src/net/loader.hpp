@@ -54,7 +54,8 @@ struct ResourceResponse
 class Loader
 {
 public:
-    Loader(platform::RunLoop& mainLoop, CookieJar& cookies);
+    /// `share`: a loader whose network thread this one uses as well (the page of a frame uses its parent's).
+    Loader(platform::RunLoop& mainLoop, CookieJar& cookies, Loader* share = nullptr);
     ~Loader();
     Loader(const Loader&) = delete;
     Loader& operator=(const Loader&) = delete;
@@ -88,11 +89,13 @@ private:
     CookieJar& cookies_;
     std::string userAgent_;
     std::shared_ptr<Network> net_;
+    Loader* share_ = nullptr;
+    /// The network thread, made at the first use.
+    std::shared_ptr<Network> network();
     std::shared_ptr<bool> alive_;
     /// The `done` of each load that has not run. Only the main thread touches them (they hold its objects); the network
     /// thread only knows the id.
     std::shared_ptr<std::unordered_map<std::uint64_t, std::function<void(ResourceResponse&&)>>> pending_;
-    std::uint64_t nextId_ = 0;
     std::unordered_map<std::string, std::pair<std::string, std::string>> blobs_;  ///< URL → type, bytes
 };
 
