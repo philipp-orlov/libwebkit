@@ -73,15 +73,17 @@ struct Placement
     int row, col, rowSpan, colSpan;
 };
 
-/// The width an item asks for at least: its min-content width, but a scroll container with no width of its own needs
-/// only its min-width (auto is 0), as CSS gives grid items an automatic minimum size of 0 then. A width that is no
-/// percentage is the minimum (CSS Grid 12.3, the minimum contribution).
+/// The width an item asks for at least (CSS Grid 6.6, the minimum contribution): a min-width that is not auto; else its
+/// min-content width, but a scroll container with no width of its own needs nothing (its automatic minimum is 0). A
+/// width that is no percentage is the minimum.
 float minimumWidth(const LayoutBox* b)
 {
     const ComputedStyle& s = *b->style;
+    if (s.minWidth.isSpecified() && !(s.width.isSpecified() && !s.width.hasPercent()))
+        return s.minWidth.isFixed() ? s.minWidth.px : 0;
     if (s.overflowX == Overflow::Visible || s.overflowX == Overflow::Clip || (s.width.isSpecified() && !s.width.hasPercent()))
         return b->minContent;
-    return s.minWidth.isFixed() ? s.minWidth.px : 0;
+    return 0;
 }
 
 float trackFixed(const GridTrack& t, float basis)

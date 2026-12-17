@@ -208,6 +208,14 @@ int main()
         }
     }
     {
+        // min-width: 0 takes away a grid item's automatic minimum: an auto track shrinks below its content.
+        Page p("<style>body{margin:0} b{display:block;width:900px;height:10px}</style>"
+               "<div style='display:grid;width:300px'><div id=a style='min-width:0'><b></b></div></div>"
+               "<div style='display:grid;width:300px'><div id=c style='min-width:50px;overflow:hidden'><b></b></div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 300x10");
+        CHECK_EQ(p.rect("#c"), "0,10 300x10");
+    }
+    {
         // A query container has no intrinsic width from its content: in a shrink-to-fit box or an auto grid track
         // it takes the space there is.
         Page p("<style>body{margin:0} .q{container-type:inline-size;padding:0 5px} b{display:block;width:900px;height:10px}</style>"
