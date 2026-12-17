@@ -1314,6 +1314,261 @@ define('structuredClone', function structuredClone(value) {
     }
 });
 
+// ------------------------------------------------------------------------------------------------- geometry ---
+// DOMPoint and DOMMatrix. A matrix is 16 numbers by column (m11 m12 m13 m14 m21 ...), as matrix3d() writes them: a
+// point (x, y, z, w) goes to x' = m11 x + m21 y + m31 z + m41 w, and so on.
+class DOMPointReadOnly {
+    constructor(x = 0, y = 0, z = 0, w = 1) { this.__set(+x, +y, +z, +w); }
+    __set(x, y, z, w) { hidden(this, '__p', [x, y, z, w]); }
+    get x() { return this.__p[0]; }
+    get y() { return this.__p[1]; }
+    get z() { return this.__p[2]; }
+    get w() { return this.__p[3]; }
+    static fromPoint(p = {}) { return new this(p.x ?? 0, p.y ?? 0, p.z ?? 0, p.w ?? 1); }
+    matrixTransform(matrix) { return DOMMatrixReadOnly.fromMatrix(matrix).transformPoint(this); }
+    toJSON() { return { x: this.x, y: this.y, z: this.z, w: this.w }; }
+}
+class DOMPoint extends DOMPointReadOnly {
+    get x() { return this.__p[0]; } set x(v) { this.__p[0] = +v; }
+    get y() { return this.__p[1]; } set y(v) { this.__p[1] = +v; }
+    get z() { return this.__p[2]; } set z(v) { this.__p[2] = +v; }
+    get w() { return this.__p[3]; } set w(v) { this.__p[3] = +v; }
+}
+const identity = () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+// a × b: b applies first.
+const product = (a, b) => {
+    const c = new Array(16);
+    for (let j = 0; j < 4; ++j)
+        for (let i = 0; i < 4; ++i)
+            c[j * 4 + i] = a[i] * b[j * 4] + a[4 + i] * b[j * 4 + 1] + a[8 + i] * b[j * 4 + 2] + a[12 + i] * b[j * 4 + 3];
+    return c;
+};
+const radians = (deg) => deg * Math.PI / 180;
+const rotation = (x, y, z, deg) => {
+    // About the axis (x, y, z).
+    const len = Math.hypot(x, y, z);
+    if (!len) return identity();
+    x /= len; y /= len; z /= len;
+    const a = radians(deg), s = Math.sin(a), c = Math.cos(a), t = 1 - c;
+    return [t * x * x + c, t * x * y + s * z, t * x * z - s * y, 0, t * x * y - s * z, t * y * y + c, t * y * z + s * x, 0,
+        t * x * z + s * y, t * y * z - s * x, t * z * z + c, 0, 0, 0, 0, 1];
+};
+const translation = (x, y, z) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
+const scaling = (x, y, z) => [x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1];
+const skewing = (ax, ay) => [1, Math.tan(radians(ay)), 0, 0, Math.tan(radians(ax)), 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+// A transform list as CSS writes it ("none", "matrix(1, 0, 0, 1, 10, 0)", "translateX(5px) rotate(45deg)").
+const parseTransform = (text) => {
+    text = String(text).trim();
+    let m = identity(), flat = true;
+    if (text === '' || text === 'none') return [m, flat];
+    const bad = () => { throw new DOMException(`Failed to parse '${text}'.`, 'SyntaxError'); };
+    const angle = (a) => {
+        const v = /^([-+]?[\d.]+(?:e[-+]?\d+)?)(deg|rad|grad|turn)?$/i.exec(a);
+        if (!v || (!v[2] && +v[1] !== 0)) bad();
+        const n = +v[1], u = (v[2] || 'deg').toLowerCase();
+        return u === 'rad' ? n * 180 / Math.PI : u === 'grad' ? n * 0.9 : u === 'turn' ? n * 360 : n;
+    };
+    const length = (a) => {
+        const v = /^([-+]?[\d.]+(?:e[-+]?\d+)?)(px)?$/i.exec(a);
+        if (!v || (!v[2] && +v[1] !== 0)) bad();
+        return +v[1];
+    };
+    const re = /\s*([a-zA-Z0-9]+)\(([^)]*)\)\s*/y;
+    let at = 0;
+    while (at < text.length) {
+        re.lastIndex = at;
+        const f = re.exec(text);
+        if (!f) bad();
+        at = re.lastIndex;
+        const name = f[1].toLowerCase(), args = f[2].split(/\s*,\s*|\s+/).filter((a) => a !== '');
+        const nums = () => args.map((a) => { const n = Number(a); if (Number.isNaN(n)) bad(); return n; });
+        let t;
+        switch (name) {
+        case 'matrix': { const v = nums(); if (v.length !== 6) bad(); t = [v[0], v[1], 0, 0, v[2], v[3], 0, 0, 0, 0, 1, 0, v[4], v[5], 0, 1]; break; }
+        case 'matrix3d': t = nums(); if (t.length !== 16) bad(); flat = false; break;
+        case 'translate': t = translation(length(args[0] ?? bad()), args[1] ? length(args[1]) : 0, 0); break;
+        case 'translatex': t = translation(length(args[0] ?? bad()), 0, 0); break;
+        case 'translatey': t = translation(0, length(args[0] ?? bad()), 0); break;
+        case 'translatez': t = translation(0, 0, length(args[0] ?? bad())); flat = false; break;
+        case 'translate3d': if (args.length !== 3) bad(); t = translation(length(args[0]), length(args[1]), length(args[2])); flat = false; break;
+        case 'scale': { const v = nums(); t = scaling(v[0] ?? bad(), v[1] ?? v[0], 1); break; }
+        case 'scalex': t = scaling(nums()[0] ?? bad(), 1, 1); break;
+        case 'scaley': t = scaling(1, nums()[0] ?? bad(), 1); break;
+        case 'scalez': t = scaling(1, 1, nums()[0] ?? bad()); flat = false; break;
+        case 'scale3d': { const v = nums(); if (v.length !== 3) bad(); t = scaling(v[0], v[1], v[2]); flat = false; break; }
+        case 'rotate': case 'rotatez': t = rotation(0, 0, 1, angle(args[0] ?? bad())); break;
+        case 'rotatex': t = rotation(1, 0, 0, angle(args[0] ?? bad())); flat = false; break;
+        case 'rotatey': t = rotation(0, 1, 0, angle(args[0] ?? bad())); flat = false; break;
+        case 'rotate3d': if (args.length !== 4) bad(); t = rotation(+args[0], +args[1], +args[2], angle(args[3])); flat = false; break;
+        case 'skew': t = skewing(angle(args[0] ?? bad()), args[1] ? angle(args[1]) : 0); break;
+        case 'skewx': t = skewing(angle(args[0] ?? bad()), 0); break;
+        case 'skewy': t = skewing(0, angle(args[0] ?? bad())); break;
+        case 'perspective': { const d = length(args[0] ?? bad()); t = identity(); if (d) t[11] = -1 / d; flat = false; break; }
+        default: bad();
+        }
+        m = product(m, t);
+    }
+    return [m, flat];
+};
+const inverse = (m) => {
+    const inv = new Array(16);
+    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+    const det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    return det ? inv.map((v) => v / det) : null;
+};
+const matrixNames = ['m11', 'm12', 'm13', 'm14', 'm21', 'm22', 'm23', 'm24', 'm31', 'm32', 'm33', 'm34', 'm41', 'm42', 'm43', 'm44'];
+class DOMMatrixReadOnly {
+    constructor(init = undefined) {
+        let m = identity(), flat = true;
+        if (typeof init === 'string') {
+            [m, flat] = parseTransform(init);
+        } else if (init !== undefined && init !== null) {
+            const v = Array.from(init, Number);
+            if (v.length === 6) m = [v[0], v[1], 0, 0, v[2], v[3], 0, 0, 0, 0, 1, 0, v[4], v[5], 0, 1];
+            else if (v.length === 16) { m = v; flat = false; }
+            else throw new TypeError('A DOMMatrix takes 6 or 16 numbers.');
+        }
+        hidden(this, '__m', m);
+        hidden(this, '__2d', flat);
+    }
+    static fromMatrix(other = {}) {
+        if (other instanceof DOMMatrixReadOnly) {
+            const r = new this();
+            r.__m = other.__m.slice();
+            r.__2d = other.__2d;
+            return r;
+        }
+        const g = (k, a, d) => other[k] ?? other[a] ?? d;
+        const r = new this([g('m11', 'a', 1), g('m12', 'b', 0), g('m21', 'c', 0), g('m22', 'd', 1), g('m41', 'e', 0), g('m42', 'f', 0)]);
+        if (other.is2D === false)
+            for (const k of ['m13', 'm14', 'm23', 'm24', 'm31', 'm32', 'm33', 'm34', 'm43', 'm44'])
+                if (k in other) { r.__m[matrixNames.indexOf(k)] = +other[k]; r.__2d = false; }
+        return r;
+    }
+    static fromFloat32Array(a) { return new this(a); }
+    static fromFloat64Array(a) { return new this(a); }
+    get a() { return this.__m[0]; } get b() { return this.__m[1]; } get c() { return this.__m[4]; }
+    get d() { return this.__m[5]; } get e() { return this.__m[12]; } get f() { return this.__m[13]; }
+    get is2D() { return this.__2d; }
+    get isIdentity() { return this.__m.every((v, i) => v === (i % 5 === 0 ? 1 : 0)); }
+    __copy() { return DOMMatrix.fromMatrix(this); }
+    translate(tx = 0, ty = 0, tz = 0) { return this.__copy().translateSelf(tx, ty, tz); }
+    scale(sx = 1, sy = sx, sz = 1, ox = 0, oy = 0, oz = 0) { return this.__copy().scaleSelf(sx, sy, sz, ox, oy, oz); }
+    scale3d(s = 1, ox = 0, oy = 0, oz = 0) { return this.__copy().scale3dSelf(s, ox, oy, oz); }
+    scaleNonUniform(sx = 1, sy = 1) { return this.__copy().scaleSelf(sx, sy, 1); }
+    rotate(x = 0, y = undefined, z = undefined) { return this.__copy().rotateSelf(x, y, z); }
+    rotateAxisAngle(x = 0, y = 0, z = 0, a = 0) { return this.__copy().rotateAxisAngleSelf(x, y, z, a); }
+    rotateFromVector(x = 0, y = 0) { return this.__copy().rotateFromVectorSelf(x, y); }
+    skewX(a = 0) { return this.__copy().skewXSelf(a); }
+    skewY(a = 0) { return this.__copy().skewYSelf(a); }
+    multiply(other) { return this.__copy().multiplySelf(other); }
+    flipX() { return this.__copy().multiplySelf(new DOMMatrix([-1, 0, 0, 1, 0, 0])); }
+    flipY() { return this.__copy().multiplySelf(new DOMMatrix([1, 0, 0, -1, 0, 0])); }
+    inverse() { return this.__copy().invertSelf(); }
+    transformPoint(p = {}) {
+        const m = this.__m, x = p.x ?? 0, y = p.y ?? 0, z = p.z ?? 0, w = p.w ?? 1;
+        return new DOMPoint(m[0] * x + m[4] * y + m[8] * z + m[12] * w, m[1] * x + m[5] * y + m[9] * z + m[13] * w,
+            m[2] * x + m[6] * y + m[10] * z + m[14] * w, m[3] * x + m[7] * y + m[11] * z + m[15] * w);
+    }
+    toFloat32Array() { return new Float32Array(this.__m); }
+    toFloat64Array() { return new Float64Array(this.__m); }
+    toJSON() {
+        const o = { a: this.a, b: this.b, c: this.c, d: this.d, e: this.e, f: this.f };
+        matrixNames.forEach((k, i) => { o[k] = this.__m[i]; });
+        o.is2D = this.is2D;
+        o.isIdentity = this.isIdentity;
+        return o;
+    }
+    toString() {
+        const m = this.__m;
+        return this.__2d ? `matrix(${[m[0], m[1], m[4], m[5], m[12], m[13]].join(', ')})` : `matrix3d(${m.join(', ')})`;
+    }
+}
+matrixNames.forEach((k, i) => Object.defineProperty(DOMMatrixReadOnly.prototype, k, { get() { return this.__m[i]; }, configurable: true }));
+class DOMMatrix extends DOMMatrixReadOnly {
+    multiplySelf(other) {
+        const o = DOMMatrixReadOnly.fromMatrix(other);
+        this.__m = product(this.__m, o.__m);
+        this.__2d = this.__2d && o.__2d;
+        return this;
+    }
+    preMultiplySelf(other) {
+        const o = DOMMatrixReadOnly.fromMatrix(other);
+        this.__m = product(o.__m, this.__m);
+        this.__2d = this.__2d && o.__2d;
+        return this;
+    }
+    translateSelf(tx = 0, ty = 0, tz = 0) {
+        this.__m = product(this.__m, translation(+tx, +ty, +tz));
+        this.__2d = this.__2d && !+tz;
+        return this;
+    }
+    scaleSelf(sx = 1, sy = sx, sz = 1, ox = 0, oy = 0, oz = 0) {
+        this.translateSelf(ox, oy, oz);
+        this.__m = product(this.__m, scaling(+sx, +sy, +sz));
+        this.__2d = this.__2d && +sz === 1;
+        return this.translateSelf(-ox, -oy, -oz);
+    }
+    scale3dSelf(s = 1, ox = 0, oy = 0, oz = 0) { return this.scaleSelf(s, s, s, ox, oy, oz); }
+    rotateSelf(x = 0, y = undefined, z = undefined) {
+        if (y === undefined && z === undefined) { z = x; x = 0; y = 0; }
+        x = +x; y = +(y ?? 0); z = +(z ?? 0);
+        this.__m = product(product(product(this.__m, rotation(0, 0, 1, z)), rotation(0, 1, 0, y)), rotation(1, 0, 0, x));
+        this.__2d = this.__2d && !x && !y;
+        return this;
+    }
+    rotateAxisAngleSelf(x = 0, y = 0, z = 0, a = 0) {
+        this.__m = product(this.__m, rotation(+x, +y, +z, +a));
+        this.__2d = this.__2d && !+x && !+y;
+        return this;
+    }
+    rotateFromVectorSelf(x = 0, y = 0) { return this.rotateSelf(x || y ? Math.atan2(y, x) * 180 / Math.PI : 0); }
+    skewXSelf(a = 0) { this.__m = product(this.__m, skewing(+a, 0)); return this; }
+    skewYSelf(a = 0) { this.__m = product(this.__m, skewing(0, +a)); return this; }
+    invertSelf() {
+        const inv = inverse(this.__m);
+        if (!inv) { this.__m = this.__m.map(() => NaN); this.__2d = false; } else this.__m = inv;
+        return this;
+    }
+    setMatrixValue(text) {
+        [this.__m, this.__2d] = parseTransform(text);
+        return this;
+    }
+}
+['a', 'b', 'c', 'd', 'e', 'f'].forEach((k, i) => {
+    const at = [0, 1, 4, 5, 12, 13][i];
+    Object.defineProperty(DOMMatrix.prototype, k, { get() { return this.__m[at]; }, set(v) { this.__m[at] = +v; }, configurable: true });
+});
+matrixNames.forEach((k, i) => Object.defineProperty(DOMMatrix.prototype, k, {
+    get() { return this.__m[i]; },
+    set(v) {
+        this.__m[i] = +v;
+        // A value off the 2D places, other than that of the identity there, makes the matrix 3D.
+        if (![0, 1, 4, 5, 12, 13].includes(i) && +v !== (i === 10 || i === 15 ? 1 : 0)) this.__2d = false;
+    },
+    configurable: true,
+}));
+define('DOMPointReadOnly', DOMPointReadOnly);
+define('DOMPoint', DOMPoint);
+define('DOMMatrixReadOnly', DOMMatrixReadOnly);
+define('DOMMatrix', DOMMatrix);
+define('WebKitCSSMatrix', DOMMatrix);
+
 // ------------------------------------------------------------------------------------ named access on window ---
 // An element with an id is a property of the window, and so is an embed, form, img or object with a name: the
 // standard's WindowProperties object, under Window.prototype, so the window's own properties and its interface's come

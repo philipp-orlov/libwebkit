@@ -174,6 +174,20 @@ int main()
         CHECK_EQ(h.run("document.getElementById('b').foo = 42; globalThis.gc?.(); console.log(document.getElementById('b').foo)"), "42");
     }
     {
+        // DOMMatrix: from CSS text (as getComputedStyle gives it), the operations, a point through it.
+        Host h("<p></p>");
+        CHECK_EQ(h.run("const r = (p) => [Math.round(p.x * 1000) / 1000, Math.round(p.y * 1000) / 1000].join(',');"
+                       "console.log(new DOMMatrix('none').isIdentity, new DOMMatrix('matrix(1, 0, 0, 1, 10, 20)').e,"
+                       "String(new DOMMatrix().translate(10, 5).scale(2)), r(new DOMMatrix().rotate(90).transformPoint({x: 1, y: 0})),"
+                       "r(new DOMMatrix('translateX(10px) rotate(90deg)').transformPoint({x: 1, y: 0})),"
+                       "String(new DOMMatrix([2, 0, 0, 2, 10, 0]).inverse()), new DOMMatrix('translateZ(5px)').is2D,"
+                       "String(new DOMMatrix('scale(2)')), WebKitCSSMatrix === DOMMatrix,"
+                       "new DOMPoint(1, 2).matrixTransform(new DOMMatrix([1, 0, 0, 1, 5, 5])).x);"
+                       "try { new DOMMatrix('foo(1)') } catch (e) { console.log(e.name) }"),
+                 "true 10 matrix(2, 0, 0, 2, 10, 5) 0,1 10,1 matrix(0.5, 0, 0, 0.5, -5, 0) false matrix(2, 0, 0, 2, 0, 0) true 6|"
+                 "SyntaxError");
+    }
+    {
         // Named access on the window: an id, a form's name; the window's own properties and its interface's come first.
         Host h("<div id=box></div><form name=f1></form><div id=alert></div><span name=s1></span>");
         CHECK_EQ(h.run("console.log(window.box.id, box.id, f1.localName, typeof alert, 'box' in window, typeof s1, typeof nope);"
