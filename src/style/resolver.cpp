@@ -4,6 +4,7 @@
 #include "style/resolver.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bitset>
 #include <cmath>
 #include <cstring>
@@ -2489,12 +2490,18 @@ struct StyleResolver::Impl
     std::unordered_map<const AtomData*, Registered> registered;
     bool anyNonInherited = false;
     std::vector<Atom> resets_;
-    // The last result of computeVars: an element with the same custom declarations (in cascade order) and the same
+    // The last results of computeVars: an element with the same custom declarations (in cascade order) and the same
     // inherited table gets the same table. Most elements match the same rules and share their parent's table.
-    std::vector<std::pair<const css::Declaration*, const Token*>> varDecls_, lastVarDecls_;
-    const CustomProperties* lastVarsInherited_ = nullptr;
-    const CustomProperties* lastVars_ = nullptr;
-    bool lastVarsValid_ = false;
+    struct VarsEntry
+    {
+        std::vector<std::pair<const css::Declaration*, const Token*>> decls;
+        const CustomProperties* inherited = nullptr;
+        const CustomProperties* result = nullptr;
+        bool valid = false;
+    };
+    std::vector<std::pair<const css::Declaration*, const Token*>> varDecls_;
+    std::array<VarsEntry, 8> varsCache_;
+    std::size_t varsNext_ = 0;
     float rootFontSize = 16;
     Url documentUrl;
 
@@ -3025,13 +3032,16 @@ struct StyleResolver::Impl
         for (const Applied& a : applied)
             if (a.decl->id == PropertyId::Custom)
                 varDecls_.emplace_back(a.decl, a.tokens);
-        if (lastVarsValid_ && inherited == lastVarsInherited_ && varDecls_ == lastVarDecls_)
-            return lastVars_;
-        lastVars_ = computeVarsUncached(inherited);
-        lastVarsInherited_ = inherited;
-        lastVarDecls_.swap(varDecls_);
-        lastVarsValid_ = true;
-        return lastVars_;
+        for (const VarsEntry& e : varsCache_)
+            if (e.valid && e.inherited == inherited && e.decls == varDecls_)
+                return e.result;
+        VarsEntry& e = varsCache_[varsNext_];
+        varsNext_ = (varsNext_ + 1) % varsCache_.size();
+        e.result = computeVarsUncached(inherited);
+        e.inherited = inherited;
+        e.decls.swap(varDecls_);
+        e.valid = true;
+        return e.result;
     }
 
     const CustomProperties* computeVarsUncached(const CustomProperties* inherited)
