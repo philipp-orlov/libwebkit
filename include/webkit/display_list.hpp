@@ -33,6 +33,27 @@ struct DisplayGradient
     float stops[10];  ///< 0..1, increasing
 };
 
+/// A filled or stroked path (SVG). Its verbs and points are in DisplayList::pathVerbs and pathPoints.
+struct DisplayPath
+{
+    enum Verb : std::uint8_t
+    {
+        Move,   ///< 1 point
+        Line,   ///< 1 point
+        Cubic,  ///< 3 points: two controls, then the end
+        Close,
+    };
+    std::uint32_t verbBegin = 0, verbCount = 0;
+    std::uint32_t pointBegin = 0;  ///< the index of the first x (points are x, y pairs)
+    RGBA fill;                     ///< alpha 0: no fill
+    RGBA stroke;                   ///< alpha 0: no stroke
+    float strokeWidth = 1;
+    bool evenOdd = false;
+    std::uint8_t lineCap = 0;   ///< butt, round, square
+    std::uint8_t lineJoin = 0;  ///< miter, round, bevel
+    std::int32_t fillGradient = -1;  ///< else an index into DisplayList::gradients: it fills the item's rect, in the path
+};
+
 enum class LineStyle : std::uint8_t
 {
     Solid,
@@ -57,6 +78,7 @@ struct DisplayItem
         Opacity,          ///< save, then draw into a layer with alpha; ends at Restore
         Transform,        ///< save, then apply the matrix m (about the origin); ends at Restore
         Restore,
+        Path,             ///< the path `index` in paths; x, y, w, h: its bounds (where a gradient fill goes)
     };
     Kind kind = Kind::Rect;
     LineStyle lineStyle = LineStyle::Solid;
@@ -75,7 +97,7 @@ struct DisplayItem
     std::uint32_t textLength = 0;
     float letterSpacing = 0;
     float wordSpacing = 0;
-    // Image (index into images) and Gradient (index into gradients).
+    // Image (index into images), Gradient (index into gradients) and Path (index into paths).
     std::uint32_t index = 0;
     float tileW = 0, tileH = 0, originX = 0, originY = 0;
     // Shadow.
@@ -91,6 +113,9 @@ struct DisplayList
     std::string text;  ///< the UTF-8 of all Text items
     std::vector<std::shared_ptr<platform::Image>> images;
     std::vector<DisplayGradient> gradients;
+    std::vector<DisplayPath> paths;
+    std::vector<std::uint8_t> pathVerbs;  ///< DisplayPath::Verb
+    std::vector<float> pathPoints;
     RGBA background{255, 255, 255, 255};  ///< the canvas behind everything
     float width = 0, height = 0;          ///< the viewport
 
@@ -100,6 +125,9 @@ struct DisplayList
         text.clear();
         images.clear();
         gradients.clear();
+        paths.clear();
+        pathVerbs.clear();
+        pathPoints.clear();
     }
     std::string_view textOf(const DisplayItem& item) const { return std::string_view(text).substr(item.textOffset, item.textLength); }
 };

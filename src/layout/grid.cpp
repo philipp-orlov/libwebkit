@@ -73,6 +73,16 @@ struct Placement
     int row, col, rowSpan, colSpan;
 };
 
+/// The width an item asks for at least: its min-content width, but a scroll container needs only its min-width
+/// (auto is 0), as CSS gives grid items an automatic minimum size of 0 then.
+float minimumWidth(const LayoutBox* b)
+{
+    const ComputedStyle& s = *b->style;
+    if (s.overflowX == Overflow::Visible || s.overflowX == Overflow::Clip)
+        return b->minContent;
+    return s.minWidth.isFixed() ? s.minWidth.px : 0;
+}
+
 float trackFixed(const GridTrack& t, float basis)
 {
     if (t.kind == GridTrack::Fixed)
@@ -524,7 +534,7 @@ void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
                                          [&](const Placement& p, bool min) {
                                              intrinsicWidths(ctx, p.box);
                                              resolveBoxModel(ctx, p.box, inner.width);
-                                             return (min ? p.box->minContent : p.box->maxContent) + p.box->margin[1] +
+                                             return (min ? minimumWidth(p.box) : p.box->maxContent) + p.box->margin[1] +
                                                     p.box->margin[3];
                                          });
     std::vector<float> colPos(cols.size() + 1, 0);
@@ -629,7 +639,7 @@ void gridIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, fl
     const float gap = s.columnGap.isFixed() ? s.columnGap.px : 0;
     std::vector<float> mins = sizeTracks(g.colTracks, g.items, false, -1, gap, false, [&](const Placement& p, bool) {
         intrinsicWidths(ctx, p.box);
-        return p.box->minContent;
+        return minimumWidth(p.box);
     });
     std::vector<float> maxs = sizeTracks(g.colTracks, g.items, false, -1, gap, false, [&](const Placement& p, bool) {
         intrinsicWidths(ctx, p.box);

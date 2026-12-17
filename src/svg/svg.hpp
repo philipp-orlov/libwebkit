@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// SVG: the shapes of an <svg> element as display list paths, and SVG files as images.
+#pragma once
+
+#include <memory>
+#include <string>
+
+#include "webkit/display_list.hpp"
+#include "webkit/platform.hpp"
+
+namespace webkit {
+
+class Element;
+struct Url;
+
+namespace svg {
+
+/// Draw the <svg> element `root` into the box x, y, w, h (CSS px): its viewBox fits the box as preserveAspectRatio
+/// says. Gradients fill; text, clip paths, masks, filters and markers are not drawn.
+void paint(const Element& root, float x, float y, float w, float h, DisplayList& out);
+
+/// An SVG file as an image. Null when the data is not SVG.
+std::shared_ptr<platform::Image> decodeImage(const std::string& data, const Url& base);
+
+/// The root <svg> element of an image from decodeImage, or null for other images.
+const Element* imageRoot(const platform::Image& image);
+
+}  // namespace svg
+}  // namespace webkit

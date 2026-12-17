@@ -313,7 +313,7 @@ private:
     static bool isReplaced(const Element& e)
     {
         if (!e.isHtml())
-            return e.hasTag(names::svg) || e.hasTag(names::math);
+            return e.ns() == Namespace::Svg && e.localName() == names::svg;
         return e.hasTag(names::img) || e.hasTag(names::video) || e.hasTag(names::canvas) || e.hasTag(names::iframe) ||
                e.hasTag(names::embed) || e.hasTag(names::object) || e.hasTag(names::audio) ||
                e.hasTag(names::progress) || e.hasTag(names::meter);
@@ -358,7 +358,7 @@ private:
             return;
         }
         float w = 300, h = 150;
-        if (e.hasTag(names::svg)) {
+        if (e.ns() == Namespace::Svg && e.localName() == names::svg) {
             // The viewBox gives the ratio when the size is not set.
             w = 300;
             h = 150;

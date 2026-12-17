@@ -69,7 +69,10 @@ namespace webkit::css {
     X(Isolation, "isolation", false) X(Contain, "contain", false) X(ContentVisibility, "content-visibility", false)   \
     X(WebkitLineClamp, "-webkit-line-clamp", false) X(TabSize, "tab-size", true) X(ColorScheme, "color-scheme", true) \
     X(AccentColor, "accent-color", true) X(CaretColor, "caret-color", true) X(Hyphens, "hyphens", true)              \
-    X(MaskImage, "mask-image", false)
+    X(MaskImage, "mask-image", false) X(Fill, "fill", true) X(Stroke, "stroke", true)                               \
+    X(StrokeWidth, "stroke-width", true) X(FillOpacity, "fill-opacity", true) X(StrokeOpacity, "stroke-opacity", true) \
+    X(FillRule, "fill-rule", true) X(StrokeLinecap, "stroke-linecap", true) X(StrokeLinejoin, "stroke-linejoin", true) \
+    X(StopColor, "stop-color", false) X(StopOpacity, "stop-opacity", false)
 
 // Shorthands: X(Id, "name")
 #define WEBKIT_SHORTHANDS(X)                                                                                           \

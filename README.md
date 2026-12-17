@@ -18,12 +18,13 @@ libwebkit is a web view for C++ applications. Its API has the shape of WebKit's 
 
 - HTML parsing (the HTML5 tree construction with quirks mode), the DOM, events, forms and their submission, history and same-document navigation.
 - Shadow DOM: `attachShadow`, declarative shadow roots (`<template shadowrootmode>`), slots, scoped styles with `:host` and `::slotted()`, and events that leave a shadow tree through its host.
+- SVG in a page (`<svg>`) and as an image (`<img>`, CSS backgrounds): paths, the basic shapes, transforms, `viewBox`, `<use>` and `<symbol>`, gradient fills, presentation attributes and CSS.
 - CSS: cascade, inheritance, custom properties, media queries, `@font-face`, `@import`; block, inline, float, positioned, flex, grid and table layout; transforms, opacity, shadows, gradients and rounded corners.
 - JavaScript: classic, `defer`, `async` and module scripts, import maps; timers, `requestAnimationFrame`, `MutationObserver`, `IntersectionObserver`, `ResizeObserver`; `fetch`, `XMLHttpRequest`, `URL`, `TextEncoder`, `localStorage`, `sessionStorage`, `Intl` (on the system ICU), custom elements.
 - Networking: HTTP/1.1 and TLS through libhttp, redirects, cookies, `gzip`, `deflate` and `br` content encoding, `data:` and `file:` URLs.
 - The API: navigation and UI delegates, the back-forward list, user scripts, script message handlers, a website data store that saves cookies and `localStorage`, snapshots, find, and the clipboard.
 
-These are not done: SVG documents and SVG images, `<canvas>`, `<video>` and `<audio>`, CSS masks, Web Workers, WebSocket, frames (`<iframe>` shows an empty box), and HTTP/2.
+These are not done: SVG text, clip paths, masks, filters and markers, SVG documents as pages, `<canvas>`, `<video>` and `<audio>`, CSS masks, Web Workers, WebSocket, frames (`<iframe>` shows an empty box), and HTTP/2.
 
 ## Build
 

@@ -118,5 +118,50 @@ int main()
         if (bitmap && bitmap->width == 50)
             CHECK_EQ(pixel(*bitmap, 25, 25), "0,0,255");
     });
+    // SVG: shapes in a viewBox, currentColor, a <use> of a symbol in a hidden sprite, an SVG file as an <img>, a
+    // gradient and an arc.
+    WebView svgView(cfg);
+    Done svgDone;
+    svgView.navigationDelegate = &svgDone;
+    svgView.setFrame(200, 100);
+    svgView.loadHTMLString(
+        "<body style='margin:0;background:#fff;color:rgb(0,0,255)'>"
+        "<svg style='display:none'><symbol id='s' viewBox='0 0 2 2'><path d='M0 0h2v2H0z'/></symbol></svg>"
+        "<svg style='position:absolute;left:0;top:0' width='40' height='40' viewBox='0 0 10 10'>"
+        "<rect width='5' height='10' fill='rgb(0,128,0)'/><circle cx='7.5' cy='5' r='2' fill='currentColor'/></svg>"
+        "<svg style='position:absolute;left:50px;top:0' width='20' height='20' fill='rgb(255,0,255)'><use href='#s'/></svg>"
+        "<img style='position:absolute;left:80px;top:0' src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' "
+        "viewBox='0 0 4 2' width='40'><style>.o{fill:rgb(255,165,0)}</style><rect class='o' width='4' height='2'/></svg>\">"
+        "<svg style='position:absolute;left:0;top:50px' width='100' height='20'><defs><linearGradient id='g'>"
+        "<stop offset='0' stop-color='rgb(255,0,0)'/><stop offset='1' stop-color='rgb(0,0,255)'/></linearGradient></defs>"
+        "<rect width='100' height='20' fill='url(#g)'/></svg>"
+        "<svg style='position:absolute;left:120px;top:50px' width='40' height='40'>"
+        "<path d='M0 20 A20 20 0 0 1 40 20 Z' fill='rgb(0,0,0)' stroke='rgb(0,128,0)' stroke-width='4'/></svg>",
+        "about:blank");
+    runUntil(mac.runLoop(), [&] { return svgDone.finished; });
+    platform::Bitmap svgShot;
+    SnapshotConfiguration one;
+    one.snapshotWidth = 200;
+    svgView.takeSnapshot(one, [&](const platform::Bitmap* bitmap, const Error*) {
+        if (bitmap)
+            svgShot = *bitmap;
+    });
+    CHECK(svgShot.width == 200 && svgShot.height == 100);
+    if (svgShot.width == 200 && svgShot.height == 100) {
+        CHECK_EQ(pixel(svgShot, 10, 20), "0,128,0");       // the rect: the left half of the viewBox
+        CHECK_EQ(pixel(svgShot, 30, 20), "0,0,255");       // the circle in currentColor
+        CHECK_EQ(pixel(svgShot, 30, 4), "255,255,255");    // above the circle
+        CHECK_EQ(pixel(svgShot, 60, 10), "255,0,255");     // the symbol, filled by the <use>'s svg
+        CHECK_EQ(pixel(svgShot, 100, 10), "255,165,0");    // the image: its own <style>
+        CHECK_EQ(pixel(svgShot, 100, 25), "255,255,255");  // 40 x 20 from its viewBox
+        // The gradient: red at the left end, blue at the right end.
+        auto channel = [&](int x, int y, int c) { return int(svgShot.pixels[(std::size_t(y) * 200 + std::size_t(x)) * 4 + std::size_t(c)]); };
+        CHECK(channel(2, 60, 0) > 240 && channel(2, 60, 2) < 15);
+        CHECK(channel(97, 60, 0) < 15 && channel(97, 60, 2) > 240);
+        CHECK(channel(50, 60, 0) > 100 && channel(50, 60, 0) < 155 && channel(50, 60, 1) == 0);
+        CHECK_EQ(pixel(svgShot, 140, 62), "0,0,0");        // in the half disk
+        CHECK_EQ(pixel(svgShot, 140, 80), "255,255,255");  // below its flat side
+        CHECK_EQ(pixel(svgShot, 140, 51), "0,128,0");      // its stroke at the top
+    }
     return check::finish("mac");
 }

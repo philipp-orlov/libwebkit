@@ -24,6 +24,12 @@ using css::Token;
 using css::TokenType;
 using css::Unit;
 
+const SvgStyle& SvgStyle::initial()
+{
+    static const SvgStyle s;
+    return s;
+}
+
 namespace {
 
 // ------------------------------------------------------------------------------------------------- helpers ---
@@ -220,6 +226,48 @@ bool isUrl(const Token* t, std::size_t n)
 {
     return n >= 1 && (t->type == TokenType::Url ||
                       (t->type == TokenType::Function && (equalsIgnoringCase(t->text, "url") || equalsIgnoringCase(t->text, "src"))));
+}
+
+/// The SVG properties of the style, its own copy (made on the first change).
+SvgStyle& ownSvg(Ctx& c)
+{
+    if (c.s.svg == c.parent.svg || c.s.svg == &SvgStyle::initial())
+        c.s.svg = c.arena.create<SvgStyle>(*c.s.svg);
+    return const_cast<SvgStyle&>(*c.s.svg);
+}
+
+/// fill and stroke: none, a color, currentColor, or url(#id) with a fallback.
+bool svgPaint(Ctx& c, const Token* t, std::size_t n, SvgPaint& out)
+{
+    if (keyword(t, n, {"none"}) == 0) {
+        out = SvgPaint();
+        return true;
+    }
+    if (isUrl(t, n)) {
+        const std::string text = urlText(t, n);
+        const std::size_t hash = text.find('#');
+        if (hash == std::string::npos)
+            return false;
+        out = SvgPaint{SvgPaint::Url, Color(), arenaString(c.arena, text.substr(hash + 1))};
+        return true;
+    }
+    bool current = false;
+    Color col;
+    if (!css::parseColor(t, n, col, &current))
+        return false;
+    out = current ? SvgPaint{SvgPaint::CurrentColor, Color(), nullptr} : SvgPaint{SvgPaint::Solid, col, nullptr};
+    return true;
+}
+
+bool unitFraction(const Token* t, std::size_t n, float& out)
+{
+    double v;
+    if (n == 1 && t->type == TokenType::Percentage)
+        v = t->number / 100;
+    else if (!css::parseNumber(t, n, v))
+        return false;
+    out = float(std::clamp(v, 0.0, 1.0));
+    return true;
 }
 
 const char* absoluteUrl(Ctx& c, const std::string& text)
@@ -1655,6 +1703,56 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     case P::CaretColor:
     case P::Hyphens:
         return true;  // accepted, not used
+    case P::Fill:
+    case P::Stroke:
+    case P::StopColor: {
+        SvgPaint paint;
+        if (!svgPaint(c, t, n, paint) || (id == P::StopColor && paint.kind == SvgPaint::Url))
+            return false;
+        SvgStyle& svg = ownSvg(c);
+        (id == P::Fill ? svg.fill : id == P::Stroke ? svg.stroke : svg.stopColor) = paint;
+        return true;
+    }
+    case P::StrokeWidth: {
+        double v;
+        Length l;
+        if (css::parseNumber(t, n, v) && v >= 0) {
+            ownSvg(c).strokeWidth = float(v);
+            return true;
+        }
+        if (!length(c, t, n, l, false) || l.kind != Length::Fixed)
+            return false;
+        ownSvg(c).strokeWidth = l.px;
+        return true;
+    }
+    case P::FillOpacity:
+    case P::StrokeOpacity:
+    case P::StopOpacity: {
+        float v;
+        if (!unitFraction(t, n, v))
+            return false;
+        SvgStyle& svg = ownSvg(c);
+        (id == P::FillOpacity ? svg.fillOpacity : id == P::StrokeOpacity ? svg.strokeOpacity : svg.stopOpacity) = v;
+        return true;
+    }
+    case P::FillRule:
+        k = keyword(t, n, {"nonzero", "evenodd"});
+        if (k < 0)
+            return false;
+        ownSvg(c).fillEvenOdd = k == 1;
+        return true;
+    case P::StrokeLinecap:
+        k = keyword(t, n, {"butt", "round", "square"});
+        if (k < 0)
+            return false;
+        ownSvg(c).lineCap = std::uint8_t(k);
+        return true;
+    case P::StrokeLinejoin:
+        k = keyword(t, n, {"miter", "round", "bevel", "miter-clip", "arcs"});
+        if (k < 0)
+            return false;
+        ownSvg(c).lineJoin = std::uint8_t(k > 2 ? 0 : k);
+        return true;
     default:
         return false;
     }
@@ -1782,6 +1880,16 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s)
     case P::Cursor: d.cursor = s.cursor; break;
     case P::PointerEvents: d.pointerEventsNone = s.pointerEventsNone; break;
     case P::MaskImage: d.masked = s.masked; break;
+    case P::Fill:
+    case P::Stroke:
+    case P::StrokeWidth:
+    case P::FillOpacity:
+    case P::StrokeOpacity:
+    case P::FillRule:
+    case P::StrokeLinecap:
+    case P::StrokeLinejoin:
+    case P::StopColor:
+    case P::StopOpacity: d.svg = s.svg; break;  // (all of them: an approximation for inherit and initial)
     case P::BoxShadow: d.boxShadow = s.boxShadow; break;
     case P::TextShadow: d.textShadow = s.textShadow; break;
     case P::Transform: d.transform = s.transform; break;
@@ -1839,6 +1947,7 @@ void inheritFrom(ComputedStyle& d, const ComputedStyle& p)
     d.decorationColorInEffect = p.decorationColorInEffect;
     d.isLink = p.isLink;
     d.font = p.font;
+    d.svg = p.svg;
 }
 
 ComputedStyle makeInitial()
@@ -1892,8 +2001,44 @@ std::string legacyColor(std::string_view v)
     return std::string(v);
 }
 
+/// The presentation attributes of an SVG element, as declarations.
+std::string svgHintsFor(const Element& e)
+{
+    static const char* const kNames[] = {"fill", "stroke", "stroke-width", "fill-opacity", "stroke-opacity", "fill-rule",
+                                         "stroke-linecap", "stroke-linejoin", "stop-color", "stop-opacity", "opacity",
+                                         "color", "display", "visibility", "font-size", "font-family", "font-weight"};
+    std::string out;
+    const bool sized = e.localName() == names::svg;
+    for (const Attribute& a : e.attributes()) {
+        if (sized && (a.name == names::width || a.name == names::height)) {
+            // A number is in px. (This engine sizes only the outer <svg> from them.)
+            const std::string_view value = trimSpace(a.value.view());
+            const bool number = !value.empty() && value.find_first_not_of("0123456789.") == std::string_view::npos;
+            if (number || (!value.empty() && value.back() == '%')) {
+                out += a.name.view();
+                out += ':';
+                out += value;
+                out += number ? "px;" : ";";
+            }
+            continue;
+        }
+        for (const char* name : kNames) {
+            if (a.name.view() == name) {
+                out += name;
+                out += ':';
+                out += a.value.view();
+                out += ';';
+                break;
+            }
+        }
+    }
+    return out;
+}
+
 std::string hintsFor(const Element& e)
 {
+    if (e.ns() == Namespace::Svg && e.attributes().size() != 0)
+        return svgHintsFor(e);
     if (!e.isHtml() || e.attributes().size() == 0)
         return std::string();
     std::string out;

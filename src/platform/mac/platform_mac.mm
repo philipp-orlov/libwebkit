@@ -679,6 +679,75 @@ void drawGradient(CGContextRef context, const DisplayList& list, const DisplayIt
     CGContextRestoreGState(context);
 }
 
+void drawPath(CGContextRef context, const DisplayList& list, const DisplayItem& it)
+{
+    if (it.index >= list.paths.size())
+        return;
+    const DisplayPath& p = list.paths[it.index];
+    if (p.verbBegin + p.verbCount > list.pathVerbs.size())
+        return;
+    CF<CGMutablePathRef> path(CGPathCreateMutable());
+    std::size_t k = p.pointBegin;
+    const std::size_t end = list.pathPoints.size();
+    const float* pt = list.pathPoints.data();
+    for (std::uint32_t i = 0; i < p.verbCount; ++i) {
+        switch (list.pathVerbs[p.verbBegin + i]) {
+        case DisplayPath::Move:
+            if (k + 2 > end)
+                return;
+            CGPathMoveToPoint(path, nullptr, pt[k], pt[k + 1]);
+            k += 2;
+            break;
+        case DisplayPath::Line:
+            if (k + 2 > end)
+                return;
+            CGPathAddLineToPoint(path, nullptr, pt[k], pt[k + 1]);
+            k += 2;
+            break;
+        case DisplayPath::Cubic:
+            if (k + 6 > end)
+                return;
+            CGPathAddCurveToPoint(path, nullptr, pt[k], pt[k + 1], pt[k + 2], pt[k + 3], pt[k + 4], pt[k + 5]);
+            k += 6;
+            break;
+        case DisplayPath::Close: CGPathCloseSubpath(path); break;
+        }
+    }
+    if (p.fillGradient >= 0) {
+        CGContextSaveGState(context);
+        CGContextAddPath(context, path);
+        if (p.evenOdd)
+            CGContextEOClip(context);
+        else
+            CGContextClip(context);
+        DisplayItem g = it;
+        g.kind = DisplayItem::Kind::Gradient;
+        g.index = std::uint32_t(p.fillGradient);
+        std::fill(std::begin(g.radii), std::end(g.radii), 0.f);
+        drawGradient(context, list, g);
+        CGContextRestoreGState(context);
+    } else if (p.fill.a) {
+        setFill(context, p.fill);
+        CGContextAddPath(context, path);
+        if (p.evenOdd)
+            CGContextEOFillPath(context);
+        else
+            CGContextFillPath(context);
+    }
+    if (p.stroke.a && p.strokeWidth > 0) {
+        static const CGLineCap caps[] = {kCGLineCapButt, kCGLineCapRound, kCGLineCapSquare};
+        static const CGLineJoin joins[] = {kCGLineJoinMiter, kCGLineJoinRound, kCGLineJoinBevel};
+        CGContextSaveGState(context);
+        setStroke(context, p.stroke);
+        CGContextSetLineWidth(context, p.strokeWidth);
+        CGContextSetLineCap(context, caps[std::min<int>(p.lineCap, 2)]);
+        CGContextSetLineJoin(context, joins[std::min<int>(p.lineJoin, 2)]);
+        CGContextAddPath(context, path);
+        CGContextStrokePath(context);
+        CGContextRestoreGState(context);
+    }
+}
+
 void drawShadow(CGContextRef context, const DisplayItem& it)
 {
     // The shape goes far off to one side; only its shadow lands here.
@@ -788,6 +857,7 @@ void drawDisplayList(CGContextRef context, const DisplayList& list)
         case DisplayItem::Kind::Image: drawImage(context, list, it); break;
         case DisplayItem::Kind::Gradient: drawGradient(context, list, it); break;
         case DisplayItem::Kind::Shadow: drawShadow(context, it); break;
+        case DisplayItem::Kind::Path: drawPath(context, list, it); break;
         case DisplayItem::Kind::Line: drawLine(context, it); break;
         case DisplayItem::Kind::Clip: {
             CGContextSaveGState(context);

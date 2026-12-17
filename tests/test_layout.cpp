@@ -179,6 +179,15 @@ int main()
                "<div id=a>ab cd</div><div id=b>x</div></div>");
         CHECK_EQ(r.rect("#a"), "0,0 40x16");
         CHECK_EQ(r.rect("#b"), "40,0 260x16");
+        // A scroll container asks for no width of its own (its min-width): a wide strip in it does not widen the grid.
+        Page s("<style>body{margin:0}</style><div style='width:200px'><div id=w style='display:inline-block'>"
+               "<div style='display:grid'><div id=s style='overflow-x:auto'><div style='width:500px;height:5px'></div>"
+               "</div></div></div></div>"
+               "<div style='display:grid;width:300px'><div id=t style='overflow-x:scroll'><div style='width:500px;height:5px'>"
+               "</div></div></div>");
+        CHECK_EQ(s.rect("#w").substr(s.rect("#w").find(' ')), " 200x5");
+        CHECK_EQ(s.rect("#s").substr(s.rect("#s").find(' ')), " 200x5");
+        CHECK_EQ(s.rect("#t").substr(s.rect("#t").find(' ')), " 300x5");
     }
     {
         // Named lines: "name-start" and "name-end", the nth line of a name, names in repeat(), and areas.

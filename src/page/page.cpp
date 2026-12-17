@@ -15,6 +15,7 @@
 #include "net/cookies.hpp"
 #include "paint/painter.hpp"
 #include "style/resolver.hpp"
+#include "svg/svg.hpp"
 
 namespace webkit {
 
@@ -1018,8 +1019,11 @@ std::shared_ptr<ImageResource> Page::image(const std::string& url, bool counts)
         if (!res)
             return;
         res->loading = false;
-        if (r.ok())
-            res->image = platform_.decodeImage(r.body);
+        if (r.ok()) {
+            res->image = svg::decodeImage(r.body, Url::parse(res->url));
+            if (!res->image)
+                res->image = platform_.decodeImage(r.body);
+        }
         res->failed = !res->image;
         imageArrived(res);
     }, counts);

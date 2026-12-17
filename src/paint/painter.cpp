@@ -11,6 +11,7 @@
 #include "dom/document.hpp"
 #include "dom/rare.hpp"
 #include "page/image_resource.hpp"
+#include "svg/svg.hpp"
 
 namespace webkit {
 
@@ -456,6 +457,19 @@ private:
         item.originY = oy;
         const bool rx = s.backgroundRepeat == BackgroundRepeat::Repeat || s.backgroundRepeat == BackgroundRepeat::RepeatX;
         const bool ry = s.backgroundRepeat == BackgroundRepeat::Repeat || s.backgroundRepeat == BackgroundRepeat::RepeatY;
+        if (const Element* root = svg::imageRoot(*image)) {
+            // Each tile draws the shapes again: a limit keeps small tiles over a large box cheap enough.
+            const float x0 = rx ? ox - std::ceil((ox - x) / tw) * tw : ox, y0 = ry ? oy - std::ceil((oy - y) / th) * th : oy;
+            const int cols = rx ? int(std::ceil((x + w - x0) / tw)) : 1, rows = ry ? int(std::ceil((y + h - y0) / th)) : 1;
+            if (cols > 0 && rows > 0 && cols * rows <= 64)
+                for (int j = 0; j < rows; ++j)
+                    for (int i = 0; i < cols; ++i)
+                        svg::paint(*root, x0 + float(i) * tw, y0 + float(j) * th, tw, th, out_);
+            DisplayItem restore;
+            restore.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(restore);
+            return;
+        }
         item.tiled = rx || ry;
         item.x = rx ? x : ox;
         item.y = ry ? y : oy;
@@ -648,6 +662,10 @@ private:
         default:
             break;
         }
+        if (b->element && b->element->ns() == Namespace::Svg && b->element->localName() == names::svg) {
+            svg::paint(*b->element, cx, cy, cw, ch, out_);
+            return;
+        }
         if (b->element && (b->element->hasTag(names::progress) || b->element->hasTag(names::meter))) {
             DisplayItem track;
             track.kind = DisplayItem::Kind::Rect;
@@ -704,18 +722,23 @@ private:
             clip.h = ch;
             out_.items.push_back(clip);
         }
-        out_.images.push_back(image);
-        DisplayItem item;
-        item.kind = DisplayItem::Kind::Image;
-        item.index = std::uint32_t(out_.images.size() - 1);
-        item.x = dx;
-        item.y = dy;
-        item.w = dw;
-        item.h = dh;
-        float r[4];
-        radii(b, item.radii);
-        (void)r;
-        out_.items.push_back(item);
+        if (const Element* root = svg::imageRoot(*image)) {
+            svg::paint(*root, dx, dy, dw, dh, out_);
+            out_.images.push_back(image);  // the list keeps the image's document while it is drawn
+        } else {
+            out_.images.push_back(image);
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Image;
+            item.index = std::uint32_t(out_.images.size() - 1);
+            item.x = dx;
+            item.y = dy;
+            item.w = dw;
+            item.h = dh;
+            float r[4];
+            radii(b, item.radii);
+            (void)r;
+            out_.items.push_back(item);
+        }
         if (clipNeeded) {
             DisplayItem restore;
             restore.kind = DisplayItem::Kind::Restore;

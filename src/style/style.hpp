@@ -174,6 +174,33 @@ struct GridLine
     std::int16_t span = 0;  ///< "span n"
 };
 
+/// The paint of SVG fill and stroke.
+struct SvgPaint
+{
+    enum Kind : std::uint8_t { None, Solid, CurrentColor, Url };
+    Kind kind = None;
+    Color color;
+    const char* url = nullptr;  ///< the id of a gradient (url(#id))
+};
+
+/// The SVG properties. Styles share one (the parent's, or the initial one) until a declaration sets one of them.
+struct SvgStyle
+{
+    SvgPaint fill{SvgPaint::Solid, Color::rgb(0, 0, 0), nullptr};
+    SvgPaint stroke;
+    float strokeWidth = 1;
+    float fillOpacity = 1;
+    float strokeOpacity = 1;
+    bool fillEvenOdd = false;
+    std::uint8_t lineCap = 0;   ///< butt, round, square
+    std::uint8_t lineJoin = 0;  ///< miter, round, bevel
+    // stop-color and stop-opacity: not inherited in CSS, but only <stop> elements use them.
+    SvgPaint stopColor{SvgPaint::Solid, Color::rgb(0, 0, 0), nullptr};
+    float stopOpacity = 1;
+
+    static const SvgStyle& initial();
+};
+
 struct CustomProperty
 {
     Atom name;
@@ -239,6 +266,7 @@ struct ComputedStyle
     Cursor cursor = Cursor::Auto;
     bool pointerEventsNone = false;
     bool masked = false;  ///< mask-image is not none: the engine draws no masks, so it leaves out the background
+    const SvgStyle* svg = &SvgStyle::initial();
     WordBreak wordBreak = WordBreak::Normal;
     bool overflowWrapAnywhere = false;
     bool borderCollapse = false;

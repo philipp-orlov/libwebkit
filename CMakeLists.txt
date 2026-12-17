@@ -99,6 +99,7 @@ set(WEBKIT_SOURCES
     src/layout/table.cpp
     src/layout/layout.cpp
     src/paint/painter.cpp
+    src/svg/svg.cpp
     src/net/loader.cpp
     src/net/cookies.cpp
     src/js/bindings.cpp
