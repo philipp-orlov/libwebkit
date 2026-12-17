@@ -359,6 +359,16 @@ private:
             }
             return;
         }
+        if (e.hasTag(names::video)) {
+            // Its poster: no frames of the video are drawn.
+            if (const ElementRare* r = e.rareIfExists(); r && r->image && r->image->image) {
+                b->image = r->image->image.get();
+                b->intrinsicWidth = float(b->image->width);
+                b->intrinsicHeight = float(b->image->height);
+                b->hasIntrinsicSize = true;
+                return;
+            }
+        }
         float w = 300, h = 150;
         if (e.ns() == Namespace::Svg && e.localName() == names::svg) {
             // The viewBox gives the ratio when the size is not set.

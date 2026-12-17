@@ -1046,8 +1046,10 @@ std::shared_ptr<ImageResource> Page::image(const std::string& url, bool counts)
 
 void Page::loadImage(Element& img)
 {
-    std::string src(trimSpace(img.attribute(names::src)));
-    if (img.hasAttribute(names::srcset)) {
+    // (Also a video's poster, which has no events.)
+    const bool poster = img.hasTag(names::video);
+    std::string src(trimSpace(img.attribute(poster ? names::poster : names::src)));
+    if (!poster && img.hasAttribute(names::srcset)) {
         const std::string picked = pickSrcset(img.attribute(names::srcset), deviceScale * zoom, viewportWidth());
         if (!picked.empty())
             src = picked;
@@ -1067,6 +1069,8 @@ void Page::loadImage(Element& img)
     Ref<Element> keep(&img);
     if (!url.valid) {
         rare.image.reset();
+        if (poster)
+            return;
         auto alive = alive_;
         const std::uint64_t gen = generation_;
         platform_.runLoop().post([this, alive, gen, keep] {
@@ -1077,6 +1081,11 @@ void Page::loadImage(Element& img)
     }
     auto resource = image(url.href(), true);
     rare.image = resource;
+    if (poster) {
+        ++layoutEpoch_;
+        invalidate();
+        return;
+    }
     if (resource->loading) {
         imageWaiters_.push_back(ImageWaiter{keep, resource});
     } else {
@@ -1153,7 +1162,7 @@ void Page::watchSubtree(Node& node)
         Element* e = toElement(n);
         if (!e || !e->isHtml())
             continue;
-        if (e->hasTag(names::img)) {
+        if (e->hasTag(names::img) || e->hasTag(names::video)) {
             loadImage(*e);
         } else if (e->hasTag(names::link)) {
             loadStyleSheet(*e);
@@ -1267,7 +1276,8 @@ void Page::attributeChanged(Element& element, Atom name, const std::string* oldV
         bindings_->attributeChanged(element, name, oldValue);
     if (gen != generation_)
         return;
-    if (element.isHtml() && element.hasTag(names::img) && (name == names::src || name == names::srcset) &&
+    if (element.isHtml() && ((element.hasTag(names::img) && (name == names::src || name == names::srcset)) ||
+                             (element.hasTag(names::video) && name == names::poster)) &&
         &element.document() == doc_.get()) {
         // An image loads out of the tree as well (new Image() preloads it).
         loadImage(element);

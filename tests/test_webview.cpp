@@ -311,6 +311,14 @@ int main()
                    " b.addEventListener('load', () => seen.push('b ' + b.naturalHeight)); }; a.src = svg; 0");
         runUntil([&] { return eval(view, "seen.length") == "3"; }, 2000);
         CHECK_EQ(eval(view, "seen.join()"), std::string("\"a 7,b set,b 3\""));
+        // A video shows its poster, at the poster's size; with none it is 300 x 150.
+        eval(view, "window.vp = document.body.appendChild(document.createElement('video'));"
+                   " window.vn = document.body.appendChild(document.createElement('video'));"
+                   " vp.poster = \"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>\"; 0");
+        runUntil([&] { return eval(view, "vp.getBoundingClientRect().width") == "40"; }, 2000);
+        CHECK_EQ(eval(view, "[vp.getBoundingClientRect().width, vp.getBoundingClientRect().height, vn.getBoundingClientRect().width,"
+                            " vn.getBoundingClientRect().height].join()"),
+                 std::string("\"40,20,300,150\""));
         // An intersection observer with the document as its root sees the viewport.
         eval(view, "window.ios = []; const io = new IntersectionObserver((es) => es.forEach((e) => ios.push(e.isIntersecting)), { root: document });"
                    " const iot = document.body.appendChild(document.createElement('p')); iot.textContent = 'x'; io.observe(iot); 0");
