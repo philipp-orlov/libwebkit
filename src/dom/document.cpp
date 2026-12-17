@@ -70,7 +70,9 @@ std::string Document::title() const
 {
     for (Node* n = firstChild(); n; n = n->traverseNext(this)) {
         Element* e = toElement(n);
-        if (e && e->localName() == names::title && (e->isHtml() || e->ns() == Namespace::Svg)) {
+        // An SVG <title> names the document only as a child of an <svg> root; in a page it describes its shape.
+        if (e && e->localName() == names::title &&
+            (e->isHtml() || (e->ns() == Namespace::Svg && e->parent() == documentElement() && documentElement()->ns() == Namespace::Svg))) {
             // Strip and collapse ASCII white space.
             std::string text = e->textContent(), out;
             forEachToken(text, [&](std::string_view t) {

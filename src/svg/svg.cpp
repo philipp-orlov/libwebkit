@@ -15,6 +15,7 @@
 #include "css/values.hpp"
 #include "dom/document.hpp"
 #include "html/parser.hpp"
+#include "layout/layout.hpp"
 #include "style/resolver.hpp"
 
 namespace webkit::svg {
@@ -340,12 +341,43 @@ public:
         w = std::max(0.f, maxX_ - minX_);
         h = std::max(0.f, maxY_ - minY_);
     }
+    /// Take the path's points back.
+    void discard()
+    {
+        out_.pathVerbs.resize(path_.verbBegin);
+        out_.pathPoints.resize(path_.pointBegin);
+    }
+    /// True when the point (CSS px) is in the fill of the path.
+    bool contains(float px, float py, bool evenOdd) const
+    {
+        int winding = 0, crossings = 0;
+        lines(true, [&](float x0, float y0, float x1, float y1) {
+            if ((y0 <= py) == (y1 <= py))
+                return;
+            if (x0 + (py - y0) / (y1 - y0) * (x1 - x0) > px) {
+                winding += y1 > y0 ? 1 : -1;
+                ++crossings;
+            }
+        });
+        return evenOdd ? (crossings & 1) != 0 : winding != 0;
+    }
+    /// True when the point is at most `half` away from the line of the path.
+    bool onStroke(float px, float py, float half) const
+    {
+        bool on = false;
+        lines(false, [&](float x0, float y0, float x1, float y1) {
+            const float dx = x1 - x0, dy = y1 - y0, len = dx * dx + dy * dy;
+            const float t = len > 0 ? std::clamp(((px - x0) * dx + (py - y0) * dy) / len, 0.f, 1.f) : 0;
+            const float ex = px - (x0 + t * dx), ey = py - (y0 + t * dy);
+            on = on || ex * ex + ey * ey <= half * half;
+        });
+        return on;
+    }
     /// Add the path with its paint to the list (or take its points back when nothing paints).
     void finish(DisplayPath path)
     {
         if (empty() || (path.fill.a == 0 && path.fillGradient < 0 && (path.stroke.a == 0 || path.strokeWidth <= 0))) {
-            out_.pathVerbs.resize(path_.verbBegin);
-            out_.pathPoints.resize(path_.pointBegin);
+            discard();
             return;
         }
         path.verbBegin = path_.verbBegin;
@@ -360,6 +392,53 @@ public:
     }
 
 private:
+    /// The path as straight lines: fn(x0, y0, x1, y1). With `closeOpen`, an open subpath gets its closing line.
+    template <class F>
+    void lines(bool closeOpen, F&& fn) const
+    {
+        const float* pt = out_.pathPoints.data() + path_.pointBegin;
+        float sx = 0, sy = 0, x = 0, y = 0;
+        bool open = false;
+        for (std::uint32_t i = 0; i < path_.verbCount; ++i) {
+            switch (out_.pathVerbs[path_.verbBegin + i]) {
+            case DisplayPath::Move:
+                if (open && closeOpen)
+                    fn(x, y, sx, sy);
+                sx = x = pt[0];
+                sy = y = pt[1];
+                pt += 2;
+                open = true;
+                break;
+            case DisplayPath::Line:
+                fn(x, y, pt[0], pt[1]);
+                x = pt[0];
+                y = pt[1];
+                pt += 2;
+                break;
+            case DisplayPath::Cubic: {
+                const float x0 = x, y0 = y;
+                for (int k = 1; k <= 16; ++k) {
+                    const float t = float(k) / 16, u = 1 - t;
+                    const float nx = u * u * u * x0 + 3 * u * u * t * pt[0] + 3 * u * t * t * pt[2] + t * t * t * pt[4];
+                    const float ny = u * u * u * y0 + 3 * u * u * t * pt[1] + 3 * u * t * t * pt[3] + t * t * t * pt[5];
+                    fn(x, y, nx, ny);
+                    x = nx;
+                    y = ny;
+                }
+                pt += 6;
+                break;
+            }
+            case DisplayPath::Close:
+                fn(x, y, sx, sy);
+                x = sx;
+                y = sy;
+                open = false;
+                break;
+            }
+        }
+        if (open && closeOpen)
+            fn(x, y, sx, sy);
+    }
     bool started() const { return path_.verbCount != 0; }
     void verb(DisplayPath::Verb v)
     {
@@ -495,7 +574,20 @@ struct State
 class Painter
 {
 public:
-    Painter(const Element& root, DisplayList& out, const RGBA* color) : root_(root), out_(out), color_(color) {}
+    Painter(const Element& root, DisplayList& out, const RGBA* color, platform::Platform* platform)
+        : root_(root), out_(out), color_(color), platform_(platform)
+    {
+    }
+
+    /// The shape or text at the point (CSS px), the last painted first; null for none. `out` takes no items to keep.
+    const Element* hitRoot(float x, float y, float w, float h, float px, float py)
+    {
+        point_[0] = px;
+        point_[1] = py;
+        hitTesting_ = true;
+        paintRoot(x, y, w, h);
+        return hit_;
+    }
 
     void paintRoot(float x, float y, float w, float h)
     {
@@ -623,18 +715,23 @@ private:
         // Elements that are not drawn where they stand.
         if (tag == "defs" || tag == "symbol" || tag == "linearGradient" || tag == "radialGradient" || tag == "clipPath" ||
             tag == "mask" || tag == "pattern" || tag == "marker" || tag == "filter" || tag == "style" || tag == "script" ||
-            tag == "title" || tag == "desc" || tag == "metadata" || tag == "text" || tag == "foreignObject" ||
-            tag == "image")
+            tag == "title" || tag == "desc" || tag == "metadata" || tag == "foreignObject" || tag == "image")
             return;
         State state;
         float opacity;
         if (!stateOf(e, parentState, instance, state, opacity))
             return;
-        if (opacity <= 0)
+        if (opacity <= 0 && !hitTesting_)
             return;
         Matrix m = parentMatrix;
-        if (const std::string_view t = attr(e, "transform"); !t.empty())
+        if (e.style && e.style->transformed()) {
+            // The CSS transform (it wins over the attribute), about the origin of the user space.
+            float t[6];
+            e.style->transformMatrix(0, 0, t);
+            m = m * Matrix{t[0], t[1], t[2], t[3], t[4], t[5]};
+        } else if (const std::string_view t = attr(e, "transform"); !t.empty()) {
             m = m * parseTransform(t);
+        }
         const bool layer = opacity < 1;
         if (layer) {
             DisplayItem item;
@@ -648,6 +745,8 @@ private:
             nested(e, e, m, state, instance, depth, attr(e, "width"), attr(e, "height"));
         } else if (tag == "use") {
             use(e, m, state, depth);
+        } else if (tag == "text") {
+            text(e, m, state);
         } else {
             shape(e, tag, m, state);
         }
@@ -710,15 +809,205 @@ private:
         const Element* target = byId(href.substr(1));
         if (!target || target == &e)
             return;
+        // A point in the copy is on the <use> element.
+        const Element* const outer = owner_;
+        if (!owner_)
+            owner_ = &e;
         if (isSvg(*target, "symbol")) {
             std::string_view w = attr(e, "width"), h = attr(e, "height");
             nested(*target, e, m, state, true, depth, w.empty() ? attr(*target, "width") : w,
                    h.empty() ? attr(*target, "height") : h);
-            return;
+        } else {
+            const Matrix moved =
+                m * translate(length(attr(e, "x"), viewportW_, 0), length(attr(e, "y"), viewportH_, 0));
+            element(*target, moved, state, true, depth);
         }
-        const Matrix moved =
-            m * translate(length(attr(e, "x"), viewportW_, 0), length(attr(e, "y"), viewportH_, 0));
-        element(*target, moved, state, true, depth);
+        owner_ = outer;
+    }
+
+    // ---------------------------------------------------------------------------------------------- text ---
+
+    /// A piece of text in one font: `size` bytes of Text::chars from `begin`, at x (start) and y (baseline).
+    struct Run
+    {
+        std::size_t begin = 0, size = 0;
+        platform::Font* font = nullptr;
+        const ComputedStyle* style = nullptr;
+        RGBA color;
+        float x = 0, y = 0, width = 0;
+        const Element* element = nullptr;  // the <text> or <tspan> that has the text
+    };
+
+    /// A <text> element while it is laid out. A chunk is the text from one absolute position to the next:
+    /// text-anchor moves a chunk as a whole.
+    struct Text
+    {
+        Matrix m;
+        bool direct = true;  // the matrix only moves: the items take the offset, without a Transform item
+        float x = 0, y = 0;  // the pen
+        float chunkX = 0;
+        std::uint8_t anchor = 0;
+        bool space = true;  // the last character was a space, or there is none yet: a space here collapses
+        std::string chars;
+        std::vector<Run> runs;  // of the chunk
+        float px = 0, py = 0;   // the hit test point in user space
+        const Element* hit = nullptr;
+    };
+
+    void text(const Element& e, const Matrix& m, const State& state)
+    {
+        if (!platform_ || !e.style)
+            return;
+        Text t;
+        t.m = m;
+        t.direct = m.a == 1 && m.b == 0 && m.c == 0 && m.d == 1;
+        if (hitTesting_) {
+            const float det = m.a * m.d - m.b * m.c;
+            if (det == 0)
+                return;
+            const float dx = point_[0] - m.e, dy = point_[1] - m.f;
+            t.px = (m.d * dx - m.c * dy) / det;
+            t.py = (m.a * dy - m.b * dx) / det;
+        } else if (!t.direct) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Transform;
+            const float values[6] = {m.a, m.b, m.c, m.d, m.e, m.f};
+            std::copy(values, values + 6, item.m);
+            out_.items.push_back(item);
+        }
+        span(e, state, t, 0);
+        flush(t, true);
+        if (t.hit)
+            hit_ = owner_ ? owner_ : t.hit;
+        if (!hitTesting_ && !t.direct) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(item);
+        }
+    }
+
+    /// The text of a <text>, <tspan> or <a> element and of the elements in it.
+    void span(const Element& e, const State& state, Text& t, int depth)
+    {
+        if (!e.style || depth > kMaxDepth)
+            return;
+        // The first value of x, y, dx and dy (a list gives one for each character: the others are left out).
+        auto len = [&](const char* name, float reference) {
+            Scanner s(trimSpace(attr(e, name)));
+            float v;
+            if (!s.number(v))
+                return 0.f;
+            const std::string_view unit(s.p, std::size_t(s.end - s.p));
+            if (unit.substr(0, 2) == "em")
+                return v * e.style->fontSize;
+            return unit.substr(0, 1) == "%" ? v * reference / 100 : v;
+        };
+        const bool hasX = !attr(e, "x").empty(), hasY = !attr(e, "y").empty();
+        const bool chunk = depth == 0 || hasX || hasY;
+        if (chunk) {
+            flush(t, false);
+            if (depth == 0 || hasX)
+                t.x = len("x", viewportW_);
+            if (depth == 0 || hasY)
+                t.y = len("y", viewportH_);
+            t.anchor = state.svg.textAnchor;
+        }
+        t.x += len("dx", viewportW_);
+        t.y += len("dy", viewportH_);
+        if (chunk)
+            t.chunkX = t.x;
+        platform::Font* font = fontFor(*e.style, *platform_);
+        if (!font)
+            return;
+        for (Node* n = e.firstChild(); n; n = n->nextSibling()) {
+            if (const Element* c = toElement(n)) {
+                if (!isSvg(*c, "tspan") && !isSvg(*c, "a"))
+                    continue;
+                State inner;
+                float opacity;
+                if (stateOf(*c, state, false, inner, opacity))
+                    span(*c, inner, t, depth + 1);
+                continue;
+            }
+            if (!n->isText())
+                continue;
+            Run r;
+            r.begin = t.chars.size();
+            for (const char ch : static_cast<const CharacterData*>(n)->data()) {
+                if (ch == ' ' || ch == '\n' || ch == '\t' || ch == '\r' || ch == '\f') {
+                    if (!t.space)
+                        t.chars += ' ';
+                    t.space = true;
+                } else {
+                    t.chars += ch;
+                    t.space = false;
+                }
+            }
+            r.size = t.chars.size() - r.begin;
+            if (r.size == 0)
+                continue;
+            r.font = font;
+            r.style = e.style;
+            r.element = &e;
+            r.width = measureText(*font, std::string_view(t.chars).substr(r.begin, r.size), *e.style);
+            r.x = t.x;
+            const platform::FontMetrics& metrics = font->metrics;
+            const float shifts[] = {0, metrics.xHeight / 2, (metrics.ascent - metrics.descent) / 2, metrics.ascent * 0.8f,
+                                    metrics.ascent, -metrics.descent};
+            r.y = t.y + shifts[std::min<int>(state.svg.dominantBaseline, 5)];
+            if (e.style->visibility == Visibility::Visible) {
+                r.color = paintColor(state.svg.fill, state, state.svg.fillOpacity);
+                RGBA first;
+                if (state.svg.fill.kind == SvgPaint::Url && stops(state.svg.fill.url, state, first, nullptr))
+                    r.color = alpha(first, state.svg.fillOpacity);  // a gradient fill: the first stop's color
+                if (color_)
+                    r.color = alpha(*color_, r.color.a / 255.f);
+            }
+            t.x += r.width;
+            t.runs.push_back(r);
+        }
+    }
+
+    /// Place the chunk as its text-anchor says, and draw it (or test the point against it).
+    void flush(Text& t, bool last)
+    {
+        if (t.runs.empty())
+            return;
+        if (Run& r = t.runs.back(); last && t.space && r.begin + r.size == t.chars.size()) {
+            // The space at the end of the text does not count.
+            --r.size;
+            const float width = r.size ? measureText(*r.font, std::string_view(t.chars).substr(r.begin, r.size), *r.style) : 0;
+            t.x -= r.width - width;
+            r.width = width;
+        }
+        const float width = t.x - t.chunkX;
+        const float shift = t.anchor == 1 ? -width / 2 : t.anchor == 2 ? -width : 0;
+        for (const Run& r : t.runs) {
+            const float x = r.x + shift;
+            if (hitTesting_) {
+                if (!r.style->pointerEventsNone && t.px >= x && t.px < x + r.width && t.py >= r.y - r.font->metrics.ascent &&
+                    t.py < r.y + r.font->metrics.descent)
+                    t.hit = r.element;
+                continue;
+            }
+            if (r.color.a == 0 || r.size == 0)
+                continue;
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Text;
+            item.font = r.font;
+            item.x = t.direct ? t.m.e + x : x;
+            item.y = t.direct ? t.m.f + r.y : r.y;
+            item.color = r.color;
+            item.letterSpacing = r.style->letterSpacing;
+            item.wordSpacing = r.style->wordSpacing;
+            item.textOffset = std::uint32_t(out_.text.size());
+            item.textLength = std::uint32_t(r.size);
+            out_.text.append(t.chars, r.begin, r.size);
+            out_.items.push_back(item);
+        }
+        t.runs.clear();
+        t.chars.clear();
+        t.chunkX = t.x;
     }
 
     /// An element of the svg's tree (or of the document) by id.
@@ -806,6 +1095,19 @@ private:
         } else {
             return;
         }
+        // vector-effect: non-scaling-stroke keeps the stroke's width in CSS px.
+        const bool fixed = (e.style && e.style->nonScalingStroke) || trimSpace(attr(e, "vector-effect")) == "non-scaling-stroke";
+        const float strokeScale = fixed ? 1 : m.scale();
+        if (hitTesting_) {
+            // pointer-events: visiblePainted: the fill and the stroke that have a paint, a transparent one too.
+            const float half = std::max(state.svg.strokeWidth * strokeScale / 2, 1.f);
+            if (!(e.style && e.style->pointerEventsNone) &&
+                ((state.svg.fill.kind != SvgPaint::None && p.contains(point_[0], point_[1], state.svg.fillEvenOdd)) ||
+                 (state.svg.stroke.kind != SvgPaint::None && state.svg.strokeWidth > 0 && p.onStroke(point_[0], point_[1], half))))
+                hit_ = owner_ ? owner_ : &e;
+            p.discard();
+            return;
+        }
         DisplayPath path;
         float bx, by, bw, bh;
         p.bounds(bx, by, bw, bh);
@@ -828,7 +1130,11 @@ private:
             path.fillGradient = -1;
             path.stroke = coverage(state.svg.stroke, path.stroke, state.svg.strokeOpacity);
         }
-        path.strokeWidth = state.svg.strokeWidth * m.scale();
+        path.strokeWidth = state.svg.strokeWidth * strokeScale;
+        path.dashCount = state.svg.dashCount;
+        for (int i = 0; i < path.dashCount; ++i)
+            path.dashes[i] = state.svg.dashes[i] * strokeScale;
+        path.dashOffset = state.svg.dashOffset * strokeScale;
         path.evenOdd = state.svg.fillEvenOdd;
         path.lineCap = state.svg.lineCap;
         path.lineJoin = state.svg.lineJoin;
@@ -992,6 +1298,11 @@ private:
     const Element& root_;
     DisplayList& out_;
     const RGBA* color_;  // the one color of a mask
+    platform::Platform* platform_;  // for the fonts of text; without one, text is not drawn
+    bool hitTesting_ = false;
+    float point_[2] = {0, 0};
+    const Element* hit_ = nullptr;
+    const Element* owner_ = nullptr;  // the outermost <use> whose copy is being drawn
     float viewportW_ = 300, viewportH_ = 150;
     int uses_ = 0;
     std::deque<std::string> urls_;  // url(#id) of presentation attributes
@@ -1011,9 +1322,17 @@ public:
 
 }  // namespace
 
-void paint(const Element& root, float x, float y, float w, float h, DisplayList& out, const RGBA* color)
+void paint(const Element& root, float x, float y, float w, float h, DisplayList& out, const RGBA* color,
+           platform::Platform* platform)
 {
-    Painter(root, out, color).paintRoot(x, y, w, h);
+    Painter(root, out, color, platform).paintRoot(x, y, w, h);
+}
+
+const Element* hitTest(const Element& root, float x, float y, float w, float h, float px, float py,
+                       platform::Platform& platform)
+{
+    DisplayList scratch;
+    return Painter(root, scratch, nullptr, &platform).hitRoot(x, y, w, h, px, py);
 }
 
 std::shared_ptr<platform::Image> decodeImage(const std::string& data, const Url& base)

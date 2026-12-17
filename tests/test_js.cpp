@@ -158,6 +158,11 @@ public:
 int main()
 {
     {
+        // The <title> of an SVG shape in a page is not the title of the document.
+        Host h("<!doctype html><body><svg><rect width=1 height=1><title>shape</title></rect></svg>");
+        CHECK_EQ(h.run("console.log('[' + document.title + ']')"), "[]");
+    }
+    {
         Host h("<!doctype html><title>T</title><body><div id=a class='x y'>one<span>two</span></div><ul><li>1<li>2</ul>");
         CHECK_EQ(h.run("console.log(document.title, document.getElementById('a').textContent)"), "T onetwo");
         CHECK_EQ(h.run("console.log(document.querySelectorAll('li').length, document.body.children.length)"), "2 2");

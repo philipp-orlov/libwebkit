@@ -645,7 +645,7 @@ private:
             if (cols > 0 && rows > 0 && cols * rows <= 64)
                 for (int j = 0; j < rows; ++j)
                     for (int i = 0; i < cols; ++i)
-                        svg::paint(*root, x0 + float(i) * tw, y0 + float(j) * th, tw, th, out_, maskColor);
+                        svg::paint(*root, x0 + float(i) * tw, y0 + float(j) * th, tw, th, out_, maskColor, &platform_);
             DisplayItem restore;
             restore.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(restore);
@@ -872,7 +872,7 @@ private:
             break;
         }
         if (b->element && b->element->ns() == Namespace::Svg && b->element->localName() == names::svg) {
-            svg::paint(*b->element, cx, cy, cw, ch, out_);
+            svg::paint(*b->element, cx, cy, cw, ch, out_, nullptr, &platform_);
             return;
         }
         if (b->element && (b->element->hasTag(names::progress) || b->element->hasTag(names::meter))) {
@@ -939,7 +939,7 @@ private:
             out_.items.push_back(clip);
         }
         if (const Element* root = svg::imageRoot(*image)) {
-            svg::paint(*root, dx, dy, dw, dh, out_);
+            svg::paint(*root, dx, dy, dw, dh, out_, nullptr, &platform_);
             out_.images.push_back(image);  // the list keeps the image's document while it is drawn
         } else {
             out_.images.push_back(image);

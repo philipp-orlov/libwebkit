@@ -10,6 +10,7 @@
 #include "base/string.hpp"
 #include "dom/document.hpp"
 #include "dom/rare.hpp"
+#include "svg/svg.hpp"
 
 namespace webkit {
 
@@ -899,6 +900,13 @@ HitResult hitTest(LayoutBox* root, float x, float y, platform::Platform& platfor
             result.element = b->element;
             break;
         }
+    }
+    // In an <svg>: the shape or the text at the point.
+    if (const LayoutBox* b = result.box; b && b->element && b->element == result.element && b->element->ns() == Namespace::Svg &&
+                                         b->element->localName() == names::svg) {
+        const float cx = x - result.localX + b->contentX(), cy = y - result.localY + b->contentY();
+        if (const Element* shape = svg::hitTest(*b->element, cx, cy, b->contentWidth(), b->contentHeight(), x, y, platform))
+            result.element = const_cast<Element*>(shape);
     }
     return result;
 }

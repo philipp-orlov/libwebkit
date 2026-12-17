@@ -1176,6 +1176,12 @@ void drawPath(CGContextRef context, const DisplayList& list, const DisplayItem& 
         CGContextSetLineWidth(context, p.strokeWidth);
         CGContextSetLineCap(context, caps[std::min<int>(p.lineCap, 2)]);
         CGContextSetLineJoin(context, joins[std::min<int>(p.lineJoin, 2)]);
+        if (p.dashCount) {
+            CGFloat lengths[6];
+            for (int i = 0; i < p.dashCount; ++i)
+                lengths[i] = p.dashes[i];
+            CGContextSetLineDash(context, p.dashOffset, lengths, p.dashCount);
+        }
         CGContextAddPath(context, path);
         CGContextStrokePath(context);
         CGContextRestoreGState(context);

@@ -2052,6 +2052,67 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
             return false;
         ownSvg(c).lineJoin = std::uint8_t(k > 2 ? 0 : k);
         return true;
+    case P::StrokeDasharray: {
+        // Lengths (numbers are px) with commas or spaces between them. More than six: the stroke stays solid.
+        float list[6];
+        std::size_t count = 0;
+        float sum = 0;
+        if (keyword(t, n, {"none"}) != 0) {
+            for (std::size_t i = 0; i < n; ++i) {
+                if (t[i].type == TokenType::Whitespace || t[i].type == TokenType::Comma)
+                    continue;
+                Length l;
+                double v;
+                if (css::parseNumber(t + i, 1, v))
+                    l = Length::fixed(float(v));
+                else if (!length(c, t + i, 1, l, false) || l.kind != Length::Fixed)
+                    return false;
+                if (l.px < 0)
+                    return false;
+                if (count < 6)
+                    list[count] = l.px;
+                ++count;
+                sum += l.px;
+            }
+            if (count == 0)
+                return false;
+        }
+        SvgStyle& svg = ownSvg(c);
+        svg.dashCount = count > 6 || sum <= 0 ? 0 : std::uint8_t(count);
+        std::copy(list, list + svg.dashCount, svg.dashes);
+        return true;
+    }
+    case P::StrokeDashoffset: {
+        double v;
+        Length l;
+        if (css::parseNumber(t, n, v))
+            l = Length::fixed(float(v));
+        else if (!length(c, t, n, l) || l.kind != Length::Fixed)
+            return false;
+        ownSvg(c).dashOffset = l.px;
+        return true;
+    }
+    case P::TextAnchor:
+        k = keyword(t, n, {"start", "middle", "end"});
+        if (k < 0)
+            return false;
+        ownSvg(c).textAnchor = std::uint8_t(k);
+        return true;
+    case P::DominantBaseline: {
+        k = keyword(t, n, {"auto", "middle", "central", "hanging", "text-before-edge", "text-after-edge", "alphabetic",
+                           "ideographic", "mathematical", "text-top", "text-bottom"});
+        if (k < 0)
+            return false;
+        static const std::uint8_t kind[] = {0, 1, 2, 3, 4, 5, 0, 5, 2, 4, 5};
+        ownSvg(c).dominantBaseline = kind[k];
+        return true;
+    }
+    case P::VectorEffect:
+        k = keyword(t, n, {"none", "non-scaling-stroke"});
+        if (k < 0)
+            return false;
+        s.nonScalingStroke = k == 1;
+        return true;
     default:
         return false;
     }
@@ -2196,6 +2257,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::Content: d.content = s.content, d.contentImage = s.contentImage; break;
     case P::Cursor: d.cursor = s.cursor; break;
     case P::PointerEvents: d.pointerEventsNone = s.pointerEventsNone; break;
+    case P::VectorEffect: d.nonScalingStroke = s.nonScalingStroke; break;
     case P::Fill:
     case P::Stroke:
     case P::StrokeWidth:
@@ -2205,6 +2267,10 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::StrokeLinecap:
     case P::StrokeLinejoin:
     case P::StopColor:
+    case P::StrokeDasharray:
+    case P::StrokeDashoffset:
+    case P::TextAnchor:
+    case P::DominantBaseline:
     case P::StopOpacity: d.svg = s.svg; break;  // (all of them: an approximation for inherit and initial)
     case P::BoxShadow: d.boxShadow = s.boxShadow; break;
     case P::TextShadow: d.textShadow = s.textShadow; break;
@@ -2332,7 +2398,9 @@ std::string svgHintsFor(const Element& e)
 {
     static const char* const kNames[] = {"fill", "stroke", "stroke-width", "fill-opacity", "stroke-opacity", "fill-rule",
                                          "stroke-linecap", "stroke-linejoin", "stop-color", "stop-opacity", "opacity",
-                                         "color", "display", "visibility", "font-size", "font-family", "font-weight"};
+                                         "color", "display", "visibility", "font-size", "font-family", "font-weight",
+                                         "font-style", "letter-spacing", "stroke-dasharray", "stroke-dashoffset",
+                                         "text-anchor", "dominant-baseline", "vector-effect", "pointer-events", "cursor"};
     std::string out;
     const bool sized = e.localName() == names::svg;
     for (const Attribute& a : e.attributes()) {
@@ -2354,6 +2422,10 @@ std::string svgHintsFor(const Element& e)
                 out += name;
                 out += ':';
                 out += a.value.view();
+                // A font size without a unit is in px.
+                const std::string_view size = trimSpace(a.value.view());
+                if (a.name.view() == "font-size" && !size.empty() && size.find_first_not_of("0123456789.") == std::string_view::npos)
+                    out += "px";
                 out += ';';
                 break;
             }

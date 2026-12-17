@@ -51,6 +51,9 @@ struct DisplayPath
     bool evenOdd = false;
     std::uint8_t lineCap = 0;   ///< butt, round, square
     std::uint8_t lineJoin = 0;  ///< miter, round, bevel
+    std::uint8_t dashCount = 0;  ///< 0: a solid stroke; else the lengths of the dashes and gaps in turn
+    float dashes[6] = {0, 0, 0, 0, 0, 0};
+    float dashOffset = 0;
     std::int32_t fillGradient = -1;  ///< else an index into DisplayList::gradients: it fills the item's rect, in the path
 };
 

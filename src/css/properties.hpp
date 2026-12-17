@@ -74,6 +74,9 @@ namespace webkit::css {
     X(StrokeWidth, "stroke-width", true) X(FillOpacity, "fill-opacity", true) X(StrokeOpacity, "stroke-opacity", true) \
     X(FillRule, "fill-rule", true) X(StrokeLinecap, "stroke-linecap", true) X(StrokeLinejoin, "stroke-linejoin", true) \
     X(StopColor, "stop-color", false) X(StopOpacity, "stop-opacity", false) X(MaskRepeat, "mask-repeat", false)      \
+    X(StrokeDasharray, "stroke-dasharray", true) X(StrokeDashoffset, "stroke-dashoffset", true)                      \
+    X(TextAnchor, "text-anchor", true) X(DominantBaseline, "dominant-baseline", true)                                \
+    X(VectorEffect, "vector-effect", false)                                                                          \
     X(MaskPositionX, "mask-position-x", false) X(MaskPositionY, "mask-position-y", false) X(MaskSize, "mask-size", false) \
     X(ContainerType, "container-type", false) X(ContainerName, "container-name", false)                           \
     X(AnimationName, "animation-name", false) X(AnimationFillMode, "animation-fill-mode", false)                     \

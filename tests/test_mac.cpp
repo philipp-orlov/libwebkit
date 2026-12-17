@@ -193,6 +193,55 @@ int main()
         CHECK_EQ(pixel(svgShot, 190, 8), "255,255,255");   // the right half does not
         CHECK_EQ(pixel(svgShot, 180, 28), "0,0,255");      // a gradient mask is left out: the background shows
     }
+    // SVG text (its anchor and baseline), a dashed stroke, and the shape at a point.
+    WebView textView(cfg);
+    Done textDone;
+    textView.navigationDelegate = &textDone;
+    textView.setFrame(200, 100);
+    textView.loadHTMLString(
+        "<body style='margin:0;background:#fff'><svg id='s' width='200' height='100' style='display:block'>"
+        "<text id='t' x='100' y='50' font-size='40' font-family='Helvetica' text-anchor='middle' dominant-baseline='central' "
+        "fill='rgb(255,0,0)'>HH<tspan id='n' fill='rgb(0,128,0)'>H</tspan></text>"
+        "<line x1='0' x2='200' y1='90' y2='90' stroke='rgb(0,0,255)' stroke-width='4' stroke-dasharray='20 20'/>"
+        "<rect id='z' x='150' y='0' width='40' height='20' fill='transparent'/>"
+        "<circle id='c' cx='20' cy='20' r='10' fill='rgb(0,128,0)' style='pointer-events:none'/>"
+        "<path id='p' d='M60 5h20v10h-20z' fill='none' stroke='rgb(0,0,0)' stroke-width='4'/></svg>",
+        "about:blank");
+    runUntil(mac.runLoop(), [&] { return textDone.finished; });
+    platform::Bitmap textShot;
+    textView.takeSnapshot(one, [&](const platform::Bitmap* bitmap, const Error*) {
+        if (bitmap)
+            textShot = *bitmap;
+    });
+    CHECK(textShot.width == 200 && textShot.height == 100);
+    if (textShot.width == 200 && textShot.height == 100) {
+        // The pixels of one color in a rectangle.
+        auto count = [&](int x0, int x1, int y0, int y1, const char* color) {
+            int n = 0;
+            for (int y = y0; y < y1; ++y)
+                for (int x = x0; x < x1; ++x)
+                    n += pixel(textShot, x, y) == color;
+            return n;
+        };
+        CHECK(count(50, 100, 30, 66, "255,0,0") > 100);    // text-anchor: middle: the red letters are left of x
+        CHECK(count(118, 150, 30, 66, "0,128,0") > 50);    // the <tspan>, in its own fill, ends the text
+        CHECK(count(150, 200, 22, 86, "0,128,0") == 0);    // nothing right of the centered text
+        CHECK(count(0, 200, 68, 86, "255,0,0") == 0);      // dominant-baseline: central: no letter hangs below y
+        CHECK(count(50, 100, 34, 50, "255,0,0") > 20);     // letters above y
+        CHECK(count(50, 100, 50, 66, "255,0,0") > 20);     // and below
+        CHECK_EQ(pixel(textShot, 10, 90), "0,0,255");      // a dash
+        CHECK_EQ(pixel(textShot, 30, 90), "255,255,255");  // a gap
+        CHECK_EQ(pixel(textShot, 50, 90), "0,0,255");
+    }
+    std::string hits;
+    textView.evaluateJavaScript("[[160, 10], [20, 20], [100, 50], [130, 50], [5, 60], [61, 10], [70, 10]].map(p => document.elementFromPoint(p[0], p[1]).id).join()",
+                                [&](const std::string& result, const Error* error) {
+                                    hits = error ? "error: " + error->description : result;
+                                });
+    runUntil(mac.runLoop(), [&] { return !hits.empty(); });
+    // A transparent fill takes the point; pointer-events: none does not; the text and its <tspan>; the <svg> itself;
+    // a stroke; and the inside of a shape without a fill does not.
+    CHECK_EQ(hits, "\"z,s,t,n,s,p,s\"");
     // An image that arrives after a layout: the next layout has its size (the styles stay).
     WebView imgView(cfg);
     Done imgDone;

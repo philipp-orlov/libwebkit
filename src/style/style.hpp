@@ -215,6 +215,11 @@ struct SvgStyle
     bool fillEvenOdd = false;
     std::uint8_t lineCap = 0;   ///< butt, round, square
     std::uint8_t lineJoin = 0;  ///< miter, round, bevel
+    std::uint8_t textAnchor = 0;        ///< start, middle, end
+    std::uint8_t dominantBaseline = 0;  ///< auto, middle, central, hanging, text-before-edge, text-after-edge
+    std::uint8_t dashCount = 0;         ///< 0: a solid stroke
+    float dashes[6] = {0, 0, 0, 0, 0, 0};
+    float dashOffset = 0;
     // stop-color and stop-opacity: not inherited in CSS, but only <stop> elements use them.
     SvgPaint stopColor{SvgPaint::Solid, Color::rgb(0, 0, 0), nullptr};
     float stopOpacity = 1;
@@ -287,6 +292,7 @@ struct ComputedStyle
     const char* listStyleImage = nullptr;
     Cursor cursor = Cursor::Auto;
     bool pointerEventsNone = false;
+    bool nonScalingStroke = false;  ///< vector-effect: non-scaling-stroke
     bool masked = false;  ///< mask-image is not none
     const MaskStyle* mask = nullptr;  ///< the mask layer, when a mask property is set
     const SvgStyle* svg = &SvgStyle::initial();

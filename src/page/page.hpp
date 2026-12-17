@@ -342,6 +342,7 @@ private:
     bool userGesture_ = false;
     float lastX_ = -1, lastY_ = -1;
     std::string hoverLink_;
+    std::string toolTip_;
     int cursor_ = -1;
     std::string focusedValueAtFocus_;
 };

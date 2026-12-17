@@ -532,6 +532,27 @@ void Page::mouseMove(float x, float y, int modifiers)
         hoverLink_ = url;
         view_.host->hoverLink(view_, url);
     }
+    // The tooltip: the title attribute of the nearest HTML element that has one, or the <title> of an SVG element.
+    std::string tip;
+    for (Element* p = e; p; p = p->parentElement()) {
+        if (p->isHtml() && p->hasAttribute(names::title)) {
+            tip = std::string(p->attribute(names::title));
+            break;
+        }
+        const Element* title = nullptr;
+        if (p->ns() == Namespace::Svg)
+            for (Node* n = p->firstChild(); n && !title; n = n->nextSibling())
+                if (const Element* c = toElement(n); c && c->ns() == Namespace::Svg && c->localName() == names::title)
+                    title = c;
+        if (title) {
+            tip = std::string(trimSpace(title->textContent()));
+            break;
+        }
+    }
+    if (tip != toolTip_) {
+        toolTip_ = tip;
+        view_.host->setToolTip(view_, tip);
+    }
 }
 
 void Page::mouseExit()
@@ -547,6 +568,10 @@ void Page::mouseExit()
     if (view_.host && !hoverLink_.empty()) {
         hoverLink_.clear();
         view_.host->hoverLink(view_, std::string());
+    }
+    if (view_.host && !toolTip_.empty()) {
+        toolTip_.clear();
+        view_.host->setToolTip(view_, std::string());
     }
 }
 

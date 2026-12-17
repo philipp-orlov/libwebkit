@@ -20,9 +20,15 @@ struct Url;
 namespace svg {
 
 /// Draw the <svg> element `root` into the box x, y, w, h (CSS px): its viewBox fits the box as preserveAspectRatio
-/// says. Gradients fill; text, clip paths, masks, filters and markers are not drawn. With `color`, every fill and
-/// stroke has that color, with its own opacity (the SVG is a mask over the color).
-void paint(const Element& root, float x, float y, float w, float h, DisplayList& out, const RGBA* color = nullptr);
+/// says. Gradients fill; clip paths, masks, filters and markers are not drawn. With `color`, every fill and
+/// stroke has that color, with its own opacity (the SVG is a mask over the color). Text needs the fonts of `platform`.
+void paint(const Element& root, float x, float y, float w, float h, DisplayList& out, const RGBA* color = nullptr,
+           platform::Platform* platform = nullptr);
+
+/// The shape or text of the <svg> element `root` (drawn as paint draws it) at the point px, py: the topmost one that
+/// takes pointer events. Null when the point is on none.
+const Element* hitTest(const Element& root, float x, float y, float w, float h, float px, float py,
+                       platform::Platform& platform);
 
 /// An SVG file as an image. Null when the data is not SVG.
 std::shared_ptr<platform::Image> decodeImage(const std::string& data, const Url& base);
