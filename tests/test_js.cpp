@@ -417,6 +417,16 @@ int main()
                        " sh.insertRule('.a{display:grid}', 1); sh.insertRule('.b{}', 0);"
                        " console.log([...sh.cssRules].map((r) => r.selectorText || r.cssText.slice(0, 6)).join(), sh.cssRules.length)"),
                  ".b,@media,.a 3");
+        // One list for a sheet: deleteRule takes a rule of the text too, out of the list a script holds; an index past
+        // its end throws. A loop that deletes the rules it holds ends.
+        Host hd("<style id=s>@import url(x.css); .a { color: red } .b { color: blue } .c { }</style>");
+        CHECK_EQ(hd.run("const sd = document.getElementById('s').sheet, l = sd.cssRules, out = [l.length, l === sd.cssRules];"
+                        " for (let i = 0; i < l.length; i++) if (l[i].selectorText === '.a' || l[i].selectorText === '.b') sd.deleteRule(i--);"
+                        " out.push(l.length, [...l].map((r) => r.selectorText || r.cssText).join());"
+                        " try { sd.deleteRule(2); } catch (e) { out.push(e.name); }"
+                        " try { sd.insertRule('.d {}', 3); } catch (e) { out.push(e.name); }"
+                        " console.log(out.join(' '), document.getElementById('s').textContent.length)"),
+                 "4 true 2 @import url(x.css);,.c IndexSizeError IndexSizeError 63");
         // The rules of a <style>'s text: no comments, and a brace in a string or a comment splits nothing.
         Host hc("<style id=s>/* a { } */ .x { content: \"}\" } /* b */ .y,\n /* c */ .z { color: red }</style>");
         CHECK_EQ(hc.run("console.log(JSON.stringify([...document.getElementById('s').sheet.cssRules].map((r) => [r.selectorText, r.cssText])))"),

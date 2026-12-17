@@ -296,18 +296,51 @@ class CSSRuleList extends Array {
     get [Symbol.toStringTag]() { return 'CSSRuleList'; }
 }
 const newConstructedSheet = global.__newConstructedSheet, setConstructedSheet = global.__setConstructedSheet;
-const adoptSheets = global.__adoptSheets;
+const adoptSheets = global.__adoptSheets, setSheetText = global.__setSheetText;
+delete global.__setSheetText;
 delete global.__newConstructedSheet;
 delete global.__setConstructedSheet;
 delete global.__adoptSheets;
 const sheetOwnerKey = {};
+// A rule of a sheet, from its text.
+const cssRuleOf = (cssText) => cssText[0] === '@' ? { cssText, type: 1 }
+    : { cssText, type: 1, selectorText: cssText.slice(0, cssText.indexOf('{')).trim().replace(/\s+/g, ' ') };
+// The rules of a sheet's text, split at the top level: no comments, and no braces of strings. A statement (@import)
+// ends at its semicolon.
+const cssRulesOf = (text) => {
+    const list = [];
+    let depth = 0, from = 0, kept = '';
+    for (let i = 0; i < text.length; ++i) {
+        const c = text.charCodeAt(i);
+        if (c === 47 && text.charCodeAt(i + 1) === 42) {
+            kept += text.slice(from, i);
+            const end = text.indexOf('*/', i + 2);
+            i = end < 0 ? text.length : end + 1;
+            from = i + 1;
+        } else if (c === 34 || c === 39) {
+            let j = i + 1;
+            while (j < text.length && text.charCodeAt(j) !== c) j += text.charCodeAt(j) === 92 ? 2 : 1;
+            i = j;
+        } else if (c === 123) {
+            depth++;
+        } else if ((c === 125 && --depth === 0) || (c === 59 && depth === 0)) {
+            const cssText = (kept + text.slice(from, i + 1)).trim();
+            if (c === 125 || cssText[0] === '@') list.push(cssRuleOf(cssText));
+            kept = '';
+            from = i + 1;
+        }
+    }
+    return list;
+};
 class CSSStyleSheet {
     constructor(owner) {
         // new CSSStyleSheet(): a constructed sheet, which documents and shadow roots adopt.
         if (owner !== undefined && (typeof owner !== 'object' || owner === null || owner.key !== sheetOwnerKey)) owner = undefined;
         else if (owner) owner = owner.element;
         hidden(this, '__owner', owner || null);
-        hidden(this, '__rules', []);
+        // The rules (one list, which insertRule and deleteRule change) and the text they are of.
+        hidden(this, '__list', null);
+        hidden(this, '__base', '');
         if (!owner) {
             hidden(this, '__text', '');
             hidden(this, '__box', newConstructedSheet());
@@ -320,76 +353,53 @@ class CSSStyleSheet {
     get ownerNode() { return this.__owner; }
     get media() { return { mediaText: this.__owner ? this.__owner.media || '' : '', length: 0 }; }
     get cssRules() {
-        const list = new CSSRuleList();
-        // A <link>'s sheet as loaded (rules inserted into it do not change it), a <style>'s text.
+        // A <link>'s sheet as loaded, a <style>'s text. A new text (the element's text changed) gives new rules.
         const owner = this.__owner;
-        const text = !owner ? this.__text : owner.localName === 'link' ? owner.__sheetText() || ''
-            : owner.firstChild && !this.__rules.length ? owner.textContent : '';
-        // The rules of the text, split at the top level: no comments, and no braces of strings.
-        let depth = 0, from = 0, kept = '';
-        for (let i = 0; i < text.length; ++i) {
-            const c = text.charCodeAt(i);
-            if (c === 47 && text.charCodeAt(i + 1) === 42) {
-                kept += text.slice(from, i);
-                const end = text.indexOf('*/', i + 2);
-                i = end < 0 ? text.length : end + 1;
-                from = i + 1;
-            } else if (c === 34 || c === 39) {
-                let j = i + 1;
-                while (j < text.length && text.charCodeAt(j) !== c) j += text.charCodeAt(j) === 92 ? 2 : 1;
-                i = j;
-            } else if (c === 123) {
-                depth++;
-            } else if (c === 125 && --depth === 0) {
-                const cssText = (kept + text.slice(from, i + 1)).trim();
-                list.push(cssText[0] === '@' ? { cssText, type: 1 }
-                    : { cssText, type: 1, selectorText: cssText.slice(0, cssText.indexOf('{')).trim().replace(/\s+/g, ' ') });
-                kept = '';
-                from = i + 1;
-            }
-        }
-        // The inserted rules are kept last first.
-        for (let i = this.__rules.length - 1; i >= 0; --i) {
-            const cssText = this.__rules[i].trim();
-            list.push(cssText[0] === '@' ? { cssText, type: 1 }
-                : { cssText, type: 1, selectorText: cssText.slice(0, cssText.indexOf('{')).trim() });
-        }
+        const text = !owner ? this.__text : owner.localName === 'link' ? owner.__sheetText() || '' : owner.textContent;
+        if (this.__list && this.__base === text) return this.__list;
+        const list = this.__list ?? new CSSRuleList();
+        list.length = 0;
+        list.push(...cssRulesOf(text));
+        this.__list = list;
+        this.__base = text;
         return list;
     }
     get rules() { return this.cssRules; }
     insertRule(rule, index = 0) {
-        index = Math.min(index, this.__rules.length);
-        this.__rules.splice(this.__rules.length - index, 0, String(rule));
+        const list = this.cssRules;
+        index = Number(index) >>> 0;
+        if (index > list.length) throw new DOMException(`Failed to execute 'insertRule' on 'CSSStyleSheet': The index provided (${index}) is larger than the maximum index (${list.length}).`, 'IndexSizeError');
+        list.splice(index, 0, cssRuleOf(String(rule).trim()));
         this.__sync();
         return index;
     }
-    addRule(selector, style, index) { return this.insertRule(selector + '{' + style + '}', index ?? this.__rules.length); }
+    addRule(selector, style, index) {
+        this.insertRule(selector + '{' + style + '}', index ?? this.cssRules.length);
+        return -1;
+    }
     deleteRule(index) {
-        this.__rules.splice(this.__rules.length - 1 - index, 1);
+        const list = this.cssRules;
+        index = Number(index) >>> 0;
+        if (index >= list.length) throw new DOMException(`Failed to execute 'deleteRule' on 'CSSStyleSheet': The index provided (${index}) is outside the range [0, ${list.length}).`, 'IndexSizeError');
+        list.splice(index, 1);
         this.__sync();
     }
     removeRule(index) { this.deleteRule(index ?? 0); }
     replaceSync(text) {
         if (this.__owner) throw new DOMException("Failed to execute 'replaceSync' on 'CSSStyleSheet': Can't call replaceSync on non-constructed CSSStyleSheets.", 'NotAllowedError');
-        this.__rules.length = 0;
         this.__text = String(text);
-        this.__sync();
+        setConstructedSheet(this.__box, this.__text);
     }
     replace(text) { this.replaceSync(text); return Promise.resolve(this); }
     __sync() {
+        const text = this.__list.map((rule) => rule.cssText).join('\n');
         if (!this.__owner) {
-            setConstructedSheet(this.__box, this.__text + '\n' + this.__rules.slice().reverse().join('\n'));
+            setConstructedSheet(this.__box, text);
             return;
         }
-        // The rules go into a text node of the element of their own: the page's style pass reads them from there.
+        // The rules go with the element, out of the DOM: the page's style pass reads them while its text is the same.
         if (this.__owner.localName === 'link') return;
-        let node = this.__owner.__rulesNode;
-        if (!node || node.parentNode !== this.__owner) {
-            node = document.createTextNode('');
-            hidden(this.__owner, '__rulesNode', node);
-            this.__owner.appendChild(node);
-        }
-        node.data = '\n' + this.__rules.slice().reverse().join('\n');
+        setSheetText(this.__owner, text, this.__base);
     }
 }
 define('CSSStyleSheet', CSSStyleSheet);

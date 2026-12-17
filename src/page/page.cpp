@@ -1172,6 +1172,8 @@ void Page::collectSheets(std::vector<std::shared_ptr<css::StyleSheet>>& out)
         if (e->hasTag(names::style)) {
             std::string text = e->textContent();
             ElementRare& r = e->rare();
+            if (r.sheetEdited && r.editedFrom == text)
+                text = r.editedSheet;
             if (!r.sheet || r.sheet->source != text) {
                 r.sheet = css::parseStyleSheet(std::move(text), doc_->baseUrl(), doc_->atoms());
                 if (e->hasAttribute(names::media))

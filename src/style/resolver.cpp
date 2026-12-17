@@ -2935,6 +2935,8 @@ struct StyleResolver::Impl
             if (e->hasTag(names::style)) {
                 std::string text = e->textContent();
                 ElementRare& r = e->rare();
+                if (r.sheetEdited && r.editedFrom == text)
+                    text = r.editedSheet;
                 if (!r.sheet || r.sheet->source != text)
                     r.sheet = shadowSheet(std::move(text), doc.baseUrl(), doc.atoms());
                 if (!e->hasAttribute(names::media) || css::evaluate(css::parseMediaQueryList(e->attribute(names::media)), env.media))

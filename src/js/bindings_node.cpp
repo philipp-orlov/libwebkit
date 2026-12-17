@@ -1702,6 +1702,21 @@ void Bindings::Impl::installNodes()
                 d.client->styleSheetsChanged(d);
             return Value::undefined();
         }, 2);
+        method(global, "__setSheetText", [this](CallInfo& c) {
+            // (element, rules, text) The rules of a <style> as a script changed them, for as long as its text is `text`:
+            // no DOM change, no mutation record.
+            Element* e = elementOf(c.arg(0));
+            if (!e)
+                return Value::undefined();
+            ElementRare& r = e->rare();
+            r.sheetEdited = true;
+            r.editedSheet = c.arg(1).toString();
+            r.editedFrom = c.arg(2).toString();
+            Document& d = e->document();
+            if (d.client)
+                d.client->styleSheetsChanged(*e->root());
+            return Value::undefined();
+        }, 3);
         method(global, "__adoptSheets", [this](CallInfo& c) {
             Node* n = nodeOf(c.arg(0));
             AdoptedSheets* into = !n ? nullptr

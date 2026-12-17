@@ -44,6 +44,10 @@ struct ElementRare
 
     // <style> and <link rel=stylesheet>: the sheet. <img>: the picture. Owned by the page's loaders as well.
     std::shared_ptr<css::StyleSheet> sheet;
+    /// <style>: its rules as a script changed them (insertRule, deleteRule), out of the DOM, and the text they come
+    /// from: the style pass reads them while the element's text is still that one.
+    bool sheetEdited = false;
+    std::string editedSheet, editedFrom;
     std::shared_ptr<ImageResource> image;
 
     // <script>

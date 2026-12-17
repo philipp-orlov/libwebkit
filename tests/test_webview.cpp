@@ -534,6 +534,16 @@ int main()
                             " let bad = ''; try { document.adoptedStyleSheets = [document.styleSheets[0]]; } catch (e) { bad = e.name; }"
                             " r.concat(bad, sr.adoptedStyleSheets.length).join(' ')"),
                  std::string("\"41,42 43,42 inline NotAllowedError 1\""));
+        // insertRule and deleteRule on the sheet of a <style> change the style, not the DOM: no mutation record.
+        eval(view, "window.ir = []; window.ist = document.createElement('style'); ist.textContent = '#ad1 { width: 44px; display: block }';"
+                   " document.head.append(ist); new MutationObserver((l) => ir.push(l.length)).observe(ist, { subtree: true,"
+                   " childList: true, characterData: true }); 0");
+        CHECK_EQ(eval(view, "const iw = () => document.getElementById('ad1').getBoundingClientRect().width; const r2 = [iw()];"
+                            " ist.sheet.insertRule('#ad1 { width: 45px }', 1); r2.push(iw()); ist.sheet.deleteRule(1); r2.push(iw());"
+                            " r2.concat(ist.childNodes.length, ist.textContent).join(' ')"),
+                 std::string("\"44 45 44 1 #ad1 { width: 44px; display: block }\""));
+        runUntil([] { return false; }, 100);
+        CHECK_EQ(eval(view, "ir.length"), std::string("0"));
         // A rejection that nothing handles fires unhandledrejection at window.
         eval(view, "window.ur = null; addEventListener('unhandledrejection', e => { ur = [e.reason.message, e instanceof PromiseRejectionEvent,"
                    " e.cancelable].join(); e.preventDefault(); }); Promise.reject(new Error('boom')); 0");
