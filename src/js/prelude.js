@@ -1694,6 +1694,48 @@ function enNumberToLocale(n, options) {
     } }.normalize);
 }
 
+// ------------------------------------------------------------------------------------------- cookieStore ---
+// The Cookie Store API on document.cookie: the names and values of the cookies that the page can read.
+{
+    const key = {};
+    const options = (name, value) => (typeof name === 'object' && name !== null ? name : { name, value });
+    class CookieStore extends EventTarget {
+        constructor(k) {
+            if (k !== key) throw new TypeError('Illegal constructor');
+            super();
+        }
+        async get(name) {
+            const list = await this.getAll(name);
+            return list.length ? list[0] : null;
+        }
+        async getAll(name) {
+            const wanted = name === undefined ? undefined : String(options(name).name);
+            const out = [];
+            for (const part of document.cookie.split(';')) {
+                const s = part.trim();
+                if (!s) continue;
+                const eq = s.indexOf('=');
+                const item = eq < 0 ? { name: '', value: s } : { name: s.slice(0, eq), value: s.slice(eq + 1) };
+                if (wanted === undefined || item.name === wanted) out.push(item);
+            }
+            return out;
+        }
+        async set(name, value) {
+            const o = options(name, value);
+            let text = String(o.name) + '=' + String(o.value) + '; path=' + (o.path == null ? '/' : String(o.path));
+            if (o.domain != null) text += '; domain=' + o.domain;
+            if (o.expires != null) text += '; expires=' + new Date(o.expires).toUTCString();
+            if (o.sameSite) text += '; samesite=' + o.sameSite;
+            document.cookie = text;
+        }
+        async delete(name) {
+            await this.set({ ...options(name), value: '', expires: 0 });
+        }
+    }
+    define('CookieStore', CookieStore);
+    define('cookieStore', new CookieStore(key));
+}
+
 // -------------------------------------------------------------------------------------- the rest, small ---
 define('BroadcastChannel', class BroadcastChannel extends EventTarget {
     constructor(name) { super(); this.name = name; this.onmessage = null; }

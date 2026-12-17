@@ -295,6 +295,12 @@ int main()
                       "const cs = getComputedStyle(document.querySelector('.s'));"
                       "[box('x1'), box('x2'), box('y'), cs.containerType, cs.containerName].join(' ')"),
                  std::string("\"20x7 10x5 30x0 size card\""));
+        // cookieStore reads and writes the cookies of document.cookie.
+        eval(view, "window.cs2 = null; (async () => { await cookieStore.set('k', 'v1'); await cookieStore.set({ name: 'm', value: '2' });"
+                   " const a = (await cookieStore.get('k')).value, b = (await cookieStore.getAll()).length >= 2;"
+                   " await cookieStore.delete('k'); cs2 = [a, b, await cookieStore.get('k'), document.cookie.includes('m=2')].join(); })(); 0");
+        runUntil([&] { return eval(view, "cs2 !== null") == "true"; }, 2000);
+        CHECK_EQ(eval(view, "cs2"), std::string("\"v1,true,,true\""));
         // A change of inline styles computes the element and the ones below it again: inherited values, custom
         // properties, display none and back, and rem after a change of the root.
         CHECK_EQ(eval(view,
