@@ -159,6 +159,16 @@ int main()
         CHECK_EQ(p.rect("#e"), "260,60 140x50");
     }
     {
+        // Long text across three auto tracks: the tracks grow to its max-content width only into free space, so the
+        // text wraps in the width of the grid.
+        Page p("<style>body{margin:0} #g{display:grid;width:300px;gap:16px;grid-template-areas:'t t t' 'i i i'}"
+               " #t{grid-area:t;width:100%} #i{grid-area:i;height:10px}</style>"
+               "<div id=g><div id=t>a long title that is much wider than the grid when it is on one line of text</div>"
+               "<div id=i></div></div>");
+        CHECK_EQ(p.rect("#t"), "0,0 300x48");
+        CHECK_EQ(p.rect("#i"), "0,64 300x10");
+    }
+    {
         // Tracks of calc(), min() and max() of a length and a percent.
         Page p("<style>body{margin:0;--s:20px} .g{display:grid;width:1000px;column-gap:20px} .g>*{height:10px}"
                "#a{grid-template-columns:minmax(0,1fr)max(340px,calc(33.33% - (var(--s)/2)))}"
