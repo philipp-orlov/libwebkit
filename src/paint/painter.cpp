@@ -103,6 +103,51 @@ private:
 
     static int zOf(const LayoutBox* b) { return b->style->zIndexAuto ? 0 : b->style->zIndex; }
 
+    // A positioned box with z-index auto makes no stacking context: its descendants with a z-index other than 0 go in
+    // the order of the context that holds it (they are painted from there, not from the box).
+    static bool flatContext(const LayoutBox* b)
+    {
+        const ComputedStyle& s = *b->style;
+        return b->parent && s.zIndexAuto && (s.position == Position::Absolute || s.position == Position::Relative) &&
+               !(s.opacity < 1 || s.transform || s.hasFilterOrClip);
+    }
+
+    // The scroll offset of a box's children.
+    static void scrollOf(const LayoutBox* b, float& sx, float& sy)
+    {
+        sx = sy = 0;
+        if ((b->scrolls() || b->style->overflowX == Overflow::Clip) && b->parent && b->element)
+            if (const ElementRare* r = b->element->rareIfExists()) {
+                sx = r->scrollLeft;
+                sy = r->scrollTop;
+            }
+    }
+
+    // Puts in deferred_ the descendants of the flat context b (at ox, oy) that have a z-index other than 0.
+    void hoist(LayoutBox* b, float ox, float oy)
+    {
+        float sx, sy;
+        scrollOf(b, sx, sy);
+        const float bx = ox + b->x - sx, by = oy + b->y - sy;
+        for (LayoutBox* c = b->first; c; c = c->next) {
+            if (!c->style)
+                continue;
+            float cx = bx, cy = by;
+            if (!c->anonymous && c->style->position == Position::Fixed) {
+                cx += options_.scrollX;
+                cy += options_.scrollY;
+            }
+            if (!c->anonymous && c->kind != BoxKind::Text && createsContext(c)) {
+                if (zOf(c) != 0)
+                    deferred_->push_back(Deferred{c, cx, cy, zOf(c), order_++});
+                else if (flatContext(c))
+                    hoist(c, cx, cy);
+            } else {
+                hoist(c, cx, cy);
+            }
+        }
+    }
+
     // A stacking context (or a positioned box): its flow, then its positioned descendants by z-index.
     void paintContext(LayoutBox* b, float ox, float oy)
     {
@@ -110,6 +155,8 @@ private:
         std::vector<Deferred> deferred;
         std::vector<Deferred>* saved = deferred_;
         deferred_ = &deferred;
+        const bool flat = flatContext(b), savedFlat = inFlat_;
+        inFlat_ = flat;
         int restores = 0;
         const float bx = ox + b->x, by = oy + b->y;
         if (s.opacity < 1) {
@@ -143,6 +190,11 @@ private:
         const std::size_t afterBackground = out_.items.size();
         paintContents(b, bx, by);
         deferred_ = saved;
+        inFlat_ = savedFlat;
+        // (Those with a z-index other than 0 in a flat context were put in the order of the context that holds it.)
+        if (flat)
+            deferred.erase(std::remove_if(deferred.begin(), deferred.end(), [](const Deferred& d) { return d.z != 0; }),
+                           deferred.end());
         std::stable_sort(deferred.begin(), deferred.end(), [](const Deferred& x, const Deferred& y) {
             return x.z != y.z ? x.z < y.z : x.order < y.order;
         });
@@ -178,6 +230,8 @@ private:
         }
         if (!c->anonymous && c->kind != BoxKind::Text && createsContext(c) && deferred_) {
             deferred_->push_back(Deferred{c, ox, oy, zOf(c), order_++});
+            if (!inFlat_ && zOf(c) == 0 && flatContext(c))
+                hoist(c, ox, oy);
             return;
         }
         if (c->kind == BoxKind::Inline || c->kind == BoxKind::Text || c->kind == BoxKind::LineBreak) {
@@ -826,6 +880,7 @@ private:
     DisplayList& out_;
     std::vector<Deferred>* deferred_ = nullptr;
     std::size_t order_ = 0;
+    bool inFlat_ = false;  // painting the flow of a flat context
     const ComputedStyle* canvasStyle_ = nullptr;
     const LayoutBox* canvasOwner_ = nullptr;
 };

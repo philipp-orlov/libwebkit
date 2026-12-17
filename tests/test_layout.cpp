@@ -8,6 +8,7 @@
 #include "dom/selector_query.hpp"
 #include "html/parser.hpp"
 #include "layout/layout.hpp"
+#include "paint/painter.hpp"
 #include "style/resolver.hpp"
 
 #include "check.hpp"
@@ -283,6 +284,22 @@ int main()
         Page p("<style>body{margin:0} span{display:inline-block;width:20px;height:30px}</style><div>ab<span id=s></span></div>");
         CHECK_EQ(p.rect("#s"), "16,0 20x30");
         CHECK_EQ(p.rect("div"), "0,0 800x33.2");
+    }
+    {
+        // Paint order: a positioned box with z-index auto makes no stacking context, so the z-index 2 box in it goes
+        // over the z-index 1 box that comes later.
+        Page p("<style>body{margin:0} div{position:absolute;left:0;top:0;width:10px;height:10px}</style>"
+               "<div style='position:relative'><div style='z-index:2;background:rgb(0,0,2)'></div></div>"
+               "<div><div style='z-index:1;background:rgb(0,0,1)'></div><div style='background:rgb(0,0,3)'></div></div>"
+               "<div style='z-index:0'><div style='z-index:5;background:rgb(0,0,4)'></div></div>"
+               "<div style='z-index:-1;background:rgb(0,0,5)'></div>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string order;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Rect && item.color.r == 0 && item.color.g == 0 && item.color.b > 0)
+                order += std::to_string(item.color.b);
+        CHECK_EQ(order, "53412");
     }
     return check::finish("layout");
 }
