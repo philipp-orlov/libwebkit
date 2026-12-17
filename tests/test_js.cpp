@@ -174,6 +174,14 @@ int main()
         CHECK_EQ(h.run("document.getElementById('b').foo = 42; globalThis.gc?.(); console.log(document.getElementById('b').foo)"), "42");
     }
     {
+        // The old Navigation Timing interfaces.
+        Host h("<p></p>");
+        CHECK_EQ(h.run("console.log(performance.navigation.type === PerformanceNavigation.TYPE_NAVIGATE, PerformanceNavigation.TYPE_RELOAD,"
+                       " performance.navigation instanceof PerformanceNavigation, performance.timing instanceof PerformanceTiming,"
+                       " performance.timing.navigationStart === performance.timeOrigin)"),
+                 "true 1 true true true");
+    }
+    {
         // DOMMatrix: from CSS text (as getComputedStyle gives it), the operations, a point through it.
         Host h("<p></p>");
         CHECK_EQ(h.run("const r = (p) => [Math.round(p.x * 1000) / 1000, Math.round(p.y * 1000) / 1000].join(',');"

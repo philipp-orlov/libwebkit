@@ -1061,8 +1061,17 @@ performance.getEntriesByType = (type) => marks.filter((m) => m.entryType === typ
 performance.getEntriesByName = (name, type) => marks.filter((m) => m.name === name && (!type || m.entryType === type));
 performance.clearMarks = (name) => { for (let i = marks.length - 1; i >= 0; --i) if (marks[i].entryType === 'mark' && (!name || marks[i].name === name)) marks.splice(i, 1); };
 performance.clearMeasures = (name) => { for (let i = marks.length - 1; i >= 0; --i) if (marks[i].entryType === 'measure' && (!name || marks[i].name === name)) marks.splice(i, 1); };
-performance.timing = { navigationStart: performance.timeOrigin };
-performance.navigation = { type: 0, redirectCount: 0 };
+// The old Navigation Timing interfaces: scripts read the type of navigation and compare it with the constants.
+class PerformanceTiming { toJSON() { return { navigationStart: this.navigationStart }; } }
+class PerformanceNavigation { toJSON() { return { type: this.type, redirectCount: this.redirectCount }; } }
+for (const [name, value] of [['TYPE_NAVIGATE', 0], ['TYPE_RELOAD', 1], ['TYPE_BACK_FORWARD', 2], ['TYPE_RESERVED', 255]]) {
+    Object.defineProperty(PerformanceNavigation, name, { value, enumerable: true });
+    Object.defineProperty(PerformanceNavigation.prototype, name, { value, enumerable: true });
+}
+define('PerformanceTiming', PerformanceTiming);
+define('PerformanceNavigation', PerformanceNavigation);
+performance.timing = Object.assign(Object.create(PerformanceTiming.prototype), { navigationStart: performance.timeOrigin });
+performance.navigation = Object.assign(Object.create(PerformanceNavigation.prototype), { type: 0, redirectCount: 0 });
 performance.toJSON = () => ({ timeOrigin: performance.timeOrigin });
 const viewport = new EventTarget();
 for (const [name, get] of [['width', () => innerWidth], ['height', () => innerHeight], ['scale', () => 1],
