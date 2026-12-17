@@ -208,6 +208,15 @@ int main()
         }
     }
     {
+        // Auto columns of a column-flow grid keep the width of items that set one, also scroll containers: the grid
+        // overflows. With no width of its own, a scroll container may shrink to its min-width.
+        Page p("<style>body{margin:0} .g{display:grid;grid-auto-flow:column;width:300px} .g i{display:block;height:10px;"
+               "overflow:hidden} #a i{width:200px} #b i{width:auto}</style>"
+               "<div class=g id=a><i></i><i id=a2></i></div><div class=g id=b><i></i><i id=b2></i></div>");
+        CHECK_EQ(p.rect("#a2"), "200,0 200x10");
+        CHECK_EQ(p.rect("#b2"), "150,10 150x10");
+    }
+    {
         // Tracks of calc(), min() and max() of a length and a percent.
         Page p("<style>body{margin:0;--s:20px} .g{display:grid;width:1000px;column-gap:20px} .g>*{height:10px}"
                "#a{grid-template-columns:minmax(0,1fr)max(340px,calc(33.33% - (var(--s)/2)))}"
