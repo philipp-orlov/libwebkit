@@ -136,12 +136,21 @@ int main()
         "<stop offset='0' stop-color='rgb(255,0,0)'/><stop offset='1' stop-color='rgb(0,0,255)'/></linearGradient></defs>"
         "<rect width='100' height='20' fill='url(#g)'/></svg>"
         "<svg style='position:absolute;left:120px;top:50px' width='40' height='40'>"
-        "<path d='M0 20 A20 20 0 0 1 40 20 Z' fill='rgb(0,0,0)' stroke='rgb(0,128,0)' stroke-width='4'/></svg>",
+        "<path d='M0 20 A20 20 0 0 1 40 20 Z' fill='rgb(0,0,0)' stroke='rgb(0,128,0)' stroke-width='4'/></svg>"
+        "<i style='position:absolute;left:164px;top:0;width:32px;height:16px;background:rgb(255,0,0);"
+        "-webkit-mask:url(\"data:image/svg+xml,<svg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 2 1%27>"
+        "<rect width=%271%27 height=%271%27/></svg>\") no-repeat center / contain'></i>"
+        "<i style='position:absolute;left:164px;top:20px;width:32px;height:16px;background:rgb(0,0,255);"
+        "mask-image:linear-gradient(black, transparent)'></i>",
         "about:blank");
     runUntil(mac.runLoop(), [&] { return svgDone.finished; });
     platform::Bitmap svgShot;
     SnapshotConfiguration one;
     one.snapshotWidth = 200;
+    // The first paint starts the loads of mask and background images.
+    svgView.takeSnapshot(one, [](const platform::Bitmap*, const Error*) {});
+    const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    runUntil(mac.runLoop(), [&] { return std::chrono::steady_clock::now() > settle; });
     svgView.takeSnapshot(one, [&](const platform::Bitmap* bitmap, const Error*) {
         if (bitmap)
             svgShot = *bitmap;
@@ -162,6 +171,9 @@ int main()
         CHECK_EQ(pixel(svgShot, 140, 62), "0,0,0");        // in the half disk
         CHECK_EQ(pixel(svgShot, 140, 80), "255,255,255");  // below its flat side
         CHECK_EQ(pixel(svgShot, 140, 51), "0,128,0");      // its stroke at the top
+        CHECK_EQ(pixel(svgShot, 170, 8), "255,0,0");       // a color under an SVG mask: the left half has the shape
+        CHECK_EQ(pixel(svgShot, 190, 8), "255,255,255");   // the right half does not
+        CHECK_EQ(pixel(svgShot, 180, 28), "0,0,255");      // a gradient mask is left out: the background shows
     }
     return check::finish("mac");
 }

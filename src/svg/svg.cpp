@@ -495,7 +495,7 @@ struct State
 class Painter
 {
 public:
-    Painter(const Element& root, DisplayList& out) : root_(root), out_(out) {}
+    Painter(const Element& root, DisplayList& out, const RGBA* color) : root_(root), out_(out), color_(color) {}
 
     void paintRoot(float x, float y, float w, float h)
     {
@@ -802,6 +802,15 @@ private:
             if (stops(state.svg.stroke.url, state, first, nullptr))
                 path.stroke = alpha(first, state.svg.strokeOpacity);
         }
+        if (color_) {
+            // A mask: the shapes' coverage in the one color.
+            auto coverage = [&](const SvgPaint& paint, RGBA painted, float opacity) {
+                return paint.kind == SvgPaint::None ? RGBA() : alpha(*color_, paint.kind == SvgPaint::Url ? opacity : painted.a / 255.f);
+            };
+            path.fill = coverage(state.svg.fill, path.fill, state.svg.fillOpacity);
+            path.fillGradient = -1;
+            path.stroke = coverage(state.svg.stroke, path.stroke, state.svg.strokeOpacity);
+        }
         path.strokeWidth = state.svg.strokeWidth * m.scale();
         path.evenOdd = state.svg.fillEvenOdd;
         path.lineCap = state.svg.lineCap;
@@ -965,6 +974,7 @@ private:
 
     const Element& root_;
     DisplayList& out_;
+    const RGBA* color_;  // the one color of a mask
     float viewportW_ = 300, viewportH_ = 150;
     int uses_ = 0;
     std::deque<std::string> urls_;  // url(#id) of presentation attributes
@@ -984,9 +994,9 @@ public:
 
 }  // namespace
 
-void paint(const Element& root, float x, float y, float w, float h, DisplayList& out)
+void paint(const Element& root, float x, float y, float w, float h, DisplayList& out, const RGBA* color)
 {
-    Painter(root, out).paintRoot(x, y, w, h);
+    Painter(root, out, color).paintRoot(x, y, w, h);
 }
 
 std::shared_ptr<platform::Image> decodeImage(const std::string& data, const Url& base)

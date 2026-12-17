@@ -72,7 +72,8 @@ namespace webkit::css {
     X(MaskImage, "mask-image", false) X(Fill, "fill", true) X(Stroke, "stroke", true)                               \
     X(StrokeWidth, "stroke-width", true) X(FillOpacity, "fill-opacity", true) X(StrokeOpacity, "stroke-opacity", true) \
     X(FillRule, "fill-rule", true) X(StrokeLinecap, "stroke-linecap", true) X(StrokeLinejoin, "stroke-linejoin", true) \
-    X(StopColor, "stop-color", false) X(StopOpacity, "stop-opacity", false)
+    X(StopColor, "stop-color", false) X(StopOpacity, "stop-opacity", false) X(MaskRepeat, "mask-repeat", false)      \
+    X(MaskPositionX, "mask-position-x", false) X(MaskPositionY, "mask-position-y", false) X(MaskSize, "mask-size", false)
 
 // Shorthands: X(Id, "name")
 #define WEBKIT_SHORTHANDS(X)                                                                                           \
@@ -80,6 +81,7 @@ namespace webkit::css {
     X(BorderRight, "border-right") X(BorderBottom, "border-bottom") X(BorderLeft, "border-left")                     \
     X(BorderWidth, "border-width") X(BorderStyle, "border-style") X(BorderColor, "border-color")                    \
     X(BorderRadius, "border-radius") X(Background, "background") X(BackgroundPosition, "background-position")       \
+    X(Mask, "mask") X(MaskPosition, "mask-position")                                                                \
     X(Font, "font") X(Flex, "flex") X(FlexFlow, "flex-flow") X(Gap, "gap") X(ListStyle, "list-style")               \
     X(Overflow, "overflow") X(Outline, "outline") X(TextDecoration, "text-decoration") X(Inset, "inset")            \
     X(PlaceItems, "place-items") X(PlaceContent, "place-content") X(PlaceSelf, "place-self")                        \

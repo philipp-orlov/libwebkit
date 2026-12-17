@@ -228,6 +228,80 @@ bool isUrl(const Token* t, std::size_t n)
                       (t->type == TokenType::Function && (equalsIgnoringCase(t->text, "url") || equalsIgnoringCase(t->text, "src"))));
 }
 
+/// background-repeat and mask-repeat (the first layer).
+bool repeatValue(const Token* t, std::size_t n, BackgroundRepeat& out)
+{
+    Part parts[2];
+    std::size_t count = 0, k2 = 0;
+    while (k2 < n && count < 2) {
+        if (isWs(t[k2])) {
+            ++k2;
+            continue;
+        }
+        if (t[k2].type == TokenType::Comma)
+            break;
+        parts[count++] = Part{t + k2, 1};
+        ++k2;
+    }
+    if (count == 0)
+        return false;
+    int a = keyword(parts[0].t, 1, {"repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"});
+    if (a < 0)
+        return false;
+    if (count == 1) {
+        out = a >= 4 ? BackgroundRepeat::Repeat : BackgroundRepeat(a);
+        return true;
+    }
+    int b = keyword(parts[1].t, 1, {"repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"});
+    if (b < 0 || a == 1 || a == 2 || b == 1 || b == 2)
+        return false;
+    const bool rx = a != 3, ry = b != 3;
+    out = rx && ry ? BackgroundRepeat::Repeat : rx ? BackgroundRepeat::RepeatX : ry ? BackgroundRepeat::RepeatY : BackgroundRepeat::NoRepeat;
+    return true;
+}
+
+/// background-size and mask-size (the first layer).
+bool sizeValue(Ctx& c, const Token* t, std::size_t n, BackgroundSizeKind& kind, Length& outW, Length& outH)
+{
+    const int k = keyword(t, n, {"cover", "contain"});
+    if (k >= 0) {
+        kind = k == 0 ? BackgroundSizeKind::Cover : BackgroundSizeKind::Contain;
+        return true;
+    }
+    Part parts[3];
+    std::size_t count = 0, k2 = 0;
+    while (k2 < n && count < 3) {
+        if (isWs(t[k2])) {
+            ++k2;
+            continue;
+        }
+        if (t[k2].type == TokenType::Comma)
+            break;
+        std::size_t e = css::valueEnd(t, k2, n);
+        parts[count++] = Part{t + k2, e - k2};
+        k2 = e;
+    }
+    if (count == 0 || count > 2)
+        return false;
+    Length w, h;
+    if (keyword(parts[0].t, parts[0].n, {"auto"}) != 0 && !length(c, parts[0].t, parts[0].n, w, false))
+        return false;
+    if (count == 2 && keyword(parts[1].t, parts[1].n, {"auto"}) != 0 && !length(c, parts[1].t, parts[1].n, h, false))
+        return false;
+    kind = BackgroundSizeKind::Lengths;
+    outW = w;
+    outH = h;
+    return true;
+}
+
+/// The mask of the style, its own copy (made on the first change).
+MaskStyle& ownMask(Ctx& c)
+{
+    if (!c.s.mask || c.s.mask == c.parent.mask)
+        c.s.mask = c.s.mask ? c.arena.create<MaskStyle>(*c.s.mask) : c.arena.create<MaskStyle>();
+    return const_cast<MaskStyle&>(*c.s.mask);
+}
+
 /// The SVG properties of the style, its own copy (made on the first change).
 SvgStyle& ownSvg(Ctx& c)
 {
@@ -1218,71 +1292,14 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         return color(c, t, n, s.backgroundColor);
     case P::BackgroundImage:
         return backgroundImage(c, t, n, s.backgroundImage);
-    case P::BackgroundRepeat: {
-        Part parts[2];
-        std::size_t count = 0, k2 = 0;
-        while (k2 < n && count < 2) {
-            if (isWs(t[k2])) {
-                ++k2;
-                continue;
-            }
-            if (t[k2].type == TokenType::Comma)
-                break;
-            parts[count++] = Part{t + k2, 1};
-            ++k2;
-        }
-        if (count == 0)
-            return false;
-        int a = keyword(parts[0].t, 1, {"repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"});
-        if (a < 0)
-            return false;
-        if (count == 1) {
-            s.backgroundRepeat = a >= 4 ? BackgroundRepeat::Repeat : BackgroundRepeat(a);
-            return true;
-        }
-        int b = keyword(parts[1].t, 1, {"repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"});
-        if (b < 0 || a == 1 || a == 2 || b == 1 || b == 2)
-            return false;
-        const bool rx = a != 3, ry = b != 3;
-        s.backgroundRepeat = rx && ry ? BackgroundRepeat::Repeat : rx ? BackgroundRepeat::RepeatX
-                             : ry ? BackgroundRepeat::RepeatY : BackgroundRepeat::NoRepeat;
-        return true;
-    }
+    case P::BackgroundRepeat:
+        return repeatValue(t, n, s.backgroundRepeat);
     case P::BackgroundPositionX:
         return position(c, t, n, s.backgroundPositionX, false);
     case P::BackgroundPositionY:
         return position(c, t, n, s.backgroundPositionY, true);
-    case P::BackgroundSize: {
-        k = keyword(t, n, {"cover", "contain"});
-        if (k >= 0) {
-            s.backgroundSizeKind = k == 0 ? BackgroundSizeKind::Cover : BackgroundSizeKind::Contain;
-            return true;
-        }
-        Part parts[3];
-        std::size_t count = 0, k2 = 0;
-        while (k2 < n && count < 3) {
-            if (isWs(t[k2])) {
-                ++k2;
-                continue;
-            }
-            if (t[k2].type == TokenType::Comma)
-                break;
-            std::size_t e = css::valueEnd(t, k2, n);
-            parts[count++] = Part{t + k2, e - k2};
-            k2 = e;
-        }
-        if (count == 0 || count > 2)
-            return false;
-        Length w, h;
-        if (keyword(parts[0].t, parts[0].n, {"auto"}) != 0 && !length(c, parts[0].t, parts[0].n, w, false))
-            return false;
-        if (count == 2 && keyword(parts[1].t, parts[1].n, {"auto"}) != 0 && !length(c, parts[1].t, parts[1].n, h, false))
-            return false;
-        s.backgroundSizeKind = BackgroundSizeKind::Lengths;
-        s.backgroundSizeW = w;
-        s.backgroundSizeH = h;
-        return true;
-    }
+    case P::BackgroundSize:
+        return sizeValue(c, t, n, s.backgroundSizeKind, s.backgroundSizeW, s.backgroundSizeH);
     case P::BackgroundClip:
         k = keyword(t, n, {"border-box", "padding-box", "content-box", "text"});
         if (k < 0)
@@ -1584,9 +1601,42 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
             return false;
         s.pointerEventsNone = isIdent(*t, "none");
         return true;
-    case P::MaskImage:
-        s.masked = !(n == 1 && t->type == TokenType::Ident && isIdent(*t, "none"));
+    case P::MaskImage: {
+        // An image this engine cannot read still masks: nothing of the background shows.
+        BackgroundImage image;
+        s.masked = keyword(t, n, {"none"}) != 0;
+        if (s.masked)
+            backgroundImage(c, t, n, image);
+        if (s.masked || s.mask)
+            ownMask(c).image = image;
         return true;
+    }
+    case P::MaskRepeat: {
+        BackgroundRepeat r;
+        if (!repeatValue(t, n, r))
+            return false;
+        ownMask(c).repeat = r;
+        return true;
+    }
+    case P::MaskSize: {
+        BackgroundSizeKind kind;
+        Length w, h;
+        if (!sizeValue(c, t, n, kind, w, h))
+            return false;
+        MaskStyle& m = ownMask(c);
+        m.sizeKind = kind;
+        m.sizeW = w;
+        m.sizeH = h;
+        return true;
+    }
+    case P::MaskPositionX:
+    case P::MaskPositionY: {
+        Length l;
+        if (!position(c, t, n, l, id == P::MaskPositionY))
+            return false;
+        (id == P::MaskPositionX ? ownMask(c).positionX : ownMask(c).positionY) = l;
+        return true;
+    }
     case P::BoxShadow:
         return shadow(c, t, n, s.boxShadow, true);
     case P::TextShadow:
@@ -1758,10 +1808,25 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     }
 }
 
-/// Copy one property's computed value (for inherit and initial).
-void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s)
+/// Copy one property's computed value (for inherit and initial). The arena holds a mask that changes.
+void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::Arena& arena)
 {
     using P = PropertyId;
+    if (id == P::MaskImage || id == P::MaskRepeat || id == P::MaskSize || id == P::MaskPositionX || id == P::MaskPositionY) {
+        // One field of the mask (a shorthand sets some of them to initial and others to values).
+        static const MaskStyle none;
+        const MaskStyle& from = s.mask ? *s.mask : none;
+        auto* m = arena.create<MaskStyle>(d.mask ? *d.mask : none);
+        switch (id) {
+        case P::MaskImage: m->image = from.image, d.masked = s.masked; break;
+        case P::MaskRepeat: m->repeat = from.repeat; break;
+        case P::MaskSize: m->sizeKind = from.sizeKind, m->sizeW = from.sizeW, m->sizeH = from.sizeH; break;
+        case P::MaskPositionX: m->positionX = from.positionX; break;
+        default: m->positionY = from.positionY; break;
+        }
+        d.mask = m;
+        return;
+    }
     switch (id) {
     case P::Display: d.display = s.display; break;
     case P::Position: d.position = s.position; break;
@@ -1879,7 +1944,6 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s)
     case P::Content: d.content = s.content, d.contentImage = s.contentImage; break;
     case P::Cursor: d.cursor = s.cursor; break;
     case P::PointerEvents: d.pointerEventsNone = s.pointerEventsNone; break;
-    case P::MaskImage: d.masked = s.masked; break;
     case P::Fill:
     case P::Stroke:
     case P::StrokeWidth:
@@ -2887,9 +2951,9 @@ struct StyleResolver::Impl
                 return;
             const bool inherit = wide == 0 || ((wide == 2 || wide >= 3) && css::isInherited(id));
             if (inherit) {
-                copyProperty(id, *s, parent);
+                copyProperty(id, *s, parent, arena);
             } else {
-                copyProperty(id, *s, initial);
+                copyProperty(id, *s, initial, arena);
                 // The colors whose initial value is currentcolor.
                 if (id >= PropertyId::BorderTopColor && id <= PropertyId::BorderLeftColor)
                     s->borderColor[int(id) - int(PropertyId::BorderTopColor)] = s->color;

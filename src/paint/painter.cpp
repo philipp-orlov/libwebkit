@@ -85,7 +85,7 @@ public:
         canvasStyle_ = canvas;
         canvasOwner_ = bodyBox ? bodyBox : root;
         if (!canvas->backgroundImage.none())
-            backgroundImage(*canvas, -options_.scrollX, -options_.scrollY,
+            backgroundImage(backgroundLayer(*canvas), -options_.scrollX, -options_.scrollY,
                             std::max(options_.viewportWidth, root->x + root->w + root->margin[1]),
                             std::max(options_.viewportHeight, root->y + root->h + root->margin[2]), nullptr);
         paintContext(root, -options_.scrollX, -options_.scrollY);
@@ -264,8 +264,17 @@ private:
     {
         if (s.boxShadow && !s.boxShadow->inset)
             shadow(*s.boxShadow, x, y, w, h, r);
-        // A mask (not drawn) would show only parts of the background: icons are a background color under an image mask.
-        if (!canvasPainted && !s.masked) {
+        // A mask shows only parts of the background. A gradient mask (a fade) is left out; for an image mask only
+        // an SVG over a color can be drawn (icons are so), else the background is left out.
+        const bool gradientMask = s.masked && s.mask && s.mask->image.gradient;
+        if (!canvasPainted && s.masked && !gradientMask && s.mask && s.mask->image.url && s.backgroundImage.none() &&
+            !s.backgroundColor.transparent()) {
+            const MaskStyle& m = *s.mask;
+            const RGBA color = rgba(s.backgroundColor);
+            backgroundImage(Layer{m.image, m.repeat, m.positionX, m.positionY, m.sizeKind, m.sizeW, m.sizeH}, x, y, w, h, r,
+                            nullptr, &color);
+        }
+        if (!canvasPainted && (!s.masked || gradientMask)) {
             if (!s.backgroundColor.transparent()) {
                 DisplayItem item;
                 item.kind = DisplayItem::Kind::Rect;
@@ -284,7 +293,7 @@ private:
                 out_.items.push_back(item);
             }
             if (!s.backgroundImage.none())
-                backgroundImage(s, x, y, w, h, r, border);
+                backgroundImage(backgroundLayer(s), x, y, w, h, r, border);
         }
         if (s.boxShadow && s.boxShadow->inset)
             shadow(*s.boxShadow, x, y, w, h, r);
@@ -356,8 +365,26 @@ private:
         out_.items.push_back(item);
     }
 
-    void backgroundImage(const ComputedStyle& s, float x, float y, float w, float h, const float* r,
-                         const float* border = nullptr)
+    /// An image layer: the background's, or the mask's.
+    struct Layer
+    {
+        const BackgroundImage& image;
+        BackgroundRepeat repeat;
+        const Length& positionX;
+        const Length& positionY;
+        BackgroundSizeKind sizeKind;
+        const Length& sizeW;
+        const Length& sizeH;
+    };
+    static Layer backgroundLayer(const ComputedStyle& s)
+    {
+        return Layer{s.backgroundImage, s.backgroundRepeat, s.backgroundPositionX, s.backgroundPositionY,
+                     s.backgroundSizeKind, s.backgroundSizeW, s.backgroundSizeH};
+    }
+
+    /// `maskColor`: the layer is a mask over this color; only an SVG image can be drawn so (its shapes in the color).
+    void backgroundImage(const Layer& s, float x, float y, float w, float h, const float* r, const float* border = nullptr,
+                         const RGBA* maskColor = nullptr)
     {
         // The positioning area is the padding box.
         float px = x, py = y, pw = w, ph = h;
@@ -375,7 +402,7 @@ private:
         clip.h = h;
         if (r)
             std::copy(r, r + 4, clip.radii);
-        if (const Gradient* g = s.backgroundImage.gradient) {
+        if (const Gradient* g = maskColor ? nullptr : s.image.gradient) {
             DisplayGradient dg;
             dg.radial = g->radial;
             dg.repeating = g->repeating;
@@ -418,25 +445,25 @@ private:
             out_.items.push_back(item);
             return;
         }
-        if (!s.backgroundImage.url || !options_.image)
+        if (!s.image.url || !options_.image)
             return;
-        std::shared_ptr<platform::Image> image = options_.image(s.backgroundImage.url);
+        std::shared_ptr<platform::Image> image = options_.image(s.image.url);
         if (!image || image->width <= 0 || image->height <= 0)
             return;
         // The tile size.
         float iw = float(image->width), ih = float(image->height);
         float tw = iw, th = ih;
-        if (s.backgroundSizeKind == BackgroundSizeKind::Cover || s.backgroundSizeKind == BackgroundSizeKind::Contain) {
-            const float scale = s.backgroundSizeKind == BackgroundSizeKind::Cover ? std::max(pw / iw, ph / ih)
+        if (s.sizeKind == BackgroundSizeKind::Cover || s.sizeKind == BackgroundSizeKind::Contain) {
+            const float scale = s.sizeKind == BackgroundSizeKind::Cover ? std::max(pw / iw, ph / ih)
                                                                                     : std::min(pw / iw, ph / ih);
             tw = iw * scale;
             th = ih * scale;
         } else {
-            const bool wAuto = !s.backgroundSizeW.isSpecified(), hAuto = !s.backgroundSizeH.isSpecified();
+            const bool wAuto = !s.sizeW.isSpecified(), hAuto = !s.sizeH.isSpecified();
             if (!wAuto)
-                tw = s.backgroundSizeW.resolve(pw, iw);
+                tw = s.sizeW.resolve(pw, iw);
             if (!hAuto)
-                th = s.backgroundSizeH.resolve(ph, ih);
+                th = s.sizeH.resolve(ph, ih);
             if (!wAuto && hAuto)
                 th = ih * tw / iw;
             else if (wAuto && !hAuto)
@@ -444,8 +471,8 @@ private:
         }
         if (tw <= 0 || th <= 0)
             return;
-        const float ox = px + s.backgroundPositionX.resolve(pw - tw, 0);
-        const float oy = py + s.backgroundPositionY.resolve(ph - th, 0);
+        const float ox = px + s.positionX.resolve(pw - tw, 0);
+        const float oy = py + s.positionY.resolve(ph - th, 0);
         out_.images.push_back(image);
         out_.items.push_back(clip);
         DisplayItem item;
@@ -455,8 +482,8 @@ private:
         item.tileH = th;
         item.originX = ox;
         item.originY = oy;
-        const bool rx = s.backgroundRepeat == BackgroundRepeat::Repeat || s.backgroundRepeat == BackgroundRepeat::RepeatX;
-        const bool ry = s.backgroundRepeat == BackgroundRepeat::Repeat || s.backgroundRepeat == BackgroundRepeat::RepeatY;
+        const bool rx = s.repeat == BackgroundRepeat::Repeat || s.repeat == BackgroundRepeat::RepeatX;
+        const bool ry = s.repeat == BackgroundRepeat::Repeat || s.repeat == BackgroundRepeat::RepeatY;
         if (const Element* root = svg::imageRoot(*image)) {
             // Each tile draws the shapes again: a limit keeps small tiles over a large box cheap enough.
             const float x0 = rx ? ox - std::ceil((ox - x) / tw) * tw : ox, y0 = ry ? oy - std::ceil((oy - y) / th) * th : oy;
@@ -464,10 +491,15 @@ private:
             if (cols > 0 && rows > 0 && cols * rows <= 64)
                 for (int j = 0; j < rows; ++j)
                     for (int i = 0; i < cols; ++i)
-                        svg::paint(*root, x0 + float(i) * tw, y0 + float(j) * th, tw, th, out_);
+                        svg::paint(*root, x0 + float(i) * tw, y0 + float(j) * th, tw, th, out_, maskColor);
             DisplayItem restore;
             restore.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(restore);
+            return;
+        }
+        if (maskColor) {
+            out_.images.pop_back();
+            out_.items.pop_back();  // the clip
             return;
         }
         item.tiled = rx || ry;

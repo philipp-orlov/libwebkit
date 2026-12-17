@@ -70,8 +70,10 @@ const std::unordered_map<std::string_view, PropertyId>& nameMap()
             {"-webkit-box-sizing", PropertyId::BoxSizing}, {"-moz-box-sizing", PropertyId::BoxSizing},
             {"-webkit-order", PropertyId::Order}, {"-webkit-filter", PropertyId::Filter},
             {"-webkit-clip-path", PropertyId::ClipPath}, {"-webkit-hyphens", PropertyId::Hyphens},
-            // Only whether there is a mask matters (see ComputedStyle::masked): the shorthands stand for it.
-            {"-webkit-mask-image", PropertyId::MaskImage}, {"mask", PropertyId::MaskImage}, {"-webkit-mask", PropertyId::MaskImage},
+            {"-webkit-mask-image", PropertyId::MaskImage}, {"-webkit-mask", PropertyId::Mask},
+            {"-webkit-mask-repeat", PropertyId::MaskRepeat}, {"-webkit-mask-size", PropertyId::MaskSize},
+            {"-webkit-mask-position", PropertyId::MaskPosition}, {"-webkit-mask-position-x", PropertyId::MaskPositionX},
+            {"-webkit-mask-position-y", PropertyId::MaskPositionY},
             {"text-decoration-thickness", PropertyId::Unknown}, {"text-wrap", PropertyId::Unknown},
         };
         for (const auto& a : aliases)
@@ -310,13 +312,25 @@ bool font(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const
     return true;
 }
 
-bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const Emit& emit)
+/// The longhands of background, or of mask (which has no color).
+struct LayerProperties
 {
+    PropertyId color, image, repeat, positionX, positionY, size;
+};
+const LayerProperties kBackground{PropertyId::BackgroundColor, PropertyId::BackgroundImage, PropertyId::BackgroundRepeat,
+                                  PropertyId::BackgroundPositionX, PropertyId::BackgroundPositionY, PropertyId::BackgroundSize};
+const LayerProperties kMask{PropertyId::Unknown, PropertyId::MaskImage, PropertyId::MaskRepeat, PropertyId::MaskPositionX,
+                            PropertyId::MaskPositionY, PropertyId::MaskSize};
+
+bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const Emit& emit,
+                const LayerProperties& props = kBackground)
+{
+    const bool mask = props.color == PropertyId::Unknown;
     auto all = values(t, begin, count);
     if (isCssWideKeyword(t, all)) {
-        for (PropertyId p : {PropertyId::BackgroundColor, PropertyId::BackgroundImage, PropertyId::BackgroundRepeat,
-                             PropertyId::BackgroundPositionX, PropertyId::BackgroundPositionY, PropertyId::BackgroundSize})
-            emit(p, all[0].first, 1);
+        for (PropertyId p : {props.color, props.image, props.repeat, props.positionX, props.positionY, props.size})
+            if (p != PropertyId::Unknown)
+                emit(p, all[0].first, 1);
         return true;
     }
     // Layers: the image of the first, the color of the last.
@@ -373,6 +387,11 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
                     position.push_back(x);
             } else if (isKeyword(tok, {"fixed", "scroll", "local", "border-box", "padding-box", "content-box", "text"})) {
                 continue;
+            } else if (mask && isKeyword(tok, {"alpha", "luminance", "match-source", "add", "subtract", "intersect",
+                                               "exclude", "no-clip", "fill-box", "stroke-box", "view-box"})) {
+                continue;
+            } else if (mask) {
+                return false;
             } else if (li + 1 == layers.size() && isColorValue(t.data() + x.first, x.second - x.first)) {
                 color = x;
                 hasColor = true;
@@ -386,10 +405,11 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
         }
     }
     const std::uint32_t init = initialToken(t);
-    emit(PropertyId::BackgroundColor, hasColor ? color.first : init, hasColor ? color.second - color.first : 1);
-    emit(PropertyId::BackgroundImage, hasImage ? image.first : init, hasImage ? image.second - image.first : 1);
-    emit(PropertyId::BackgroundRepeat, hasRepeat ? repeat.first : init, hasRepeat ? repeat.second - repeat.first : 1);
-    emit(PropertyId::BackgroundSize, hasSize ? sizeRange.first : init, hasSize ? sizeRange.second - sizeRange.first : 1);
+    if (!mask)
+        emit(props.color, hasColor ? color.first : init, hasColor ? color.second - color.first : 1);
+    emit(props.image, hasImage ? image.first : init, hasImage ? image.second - image.first : 1);
+    emit(props.repeat, hasRepeat ? repeat.first : init, hasRepeat ? repeat.second - repeat.first : 1);
+    emit(props.size, hasSize ? sizeRange.first : init, hasSize ? sizeRange.second - sizeRange.first : 1);
     // Positions: "x y", or keywords in either order.
     std::uint32_t px = init, py = init, pxn = 1, pyn = 1;
     if (!position.empty()) {
@@ -416,8 +436,8 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
             }
         }
     }
-    emit(PropertyId::BackgroundPositionX, px, pxn);
-    emit(PropertyId::BackgroundPositionY, py, pyn);
+    emit(props.positionX, px, pxn);
+    emit(props.positionY, py, pyn);
     return true;
 }
 
@@ -657,7 +677,12 @@ bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, 
         return widthStyleColor(t, begin, count, {P::OutlineWidth}, {P::OutlineStyle}, {P::OutlineColor}, emit);
     case P::Background:
         return background(t, begin, count, emit);
-    case P::BackgroundPosition: {
+    case P::Mask:
+        return background(t, begin, count, emit, kMask);
+    case P::BackgroundPosition:
+    case P::MaskPosition: {
+        const PropertyId xId = sh == P::MaskPosition ? P::MaskPositionX : P::BackgroundPositionX;
+        const PropertyId yId = sh == P::MaskPosition ? P::MaskPositionY : P::BackgroundPositionY;
         auto v = values(t, begin, count);
         std::vector<std::pair<std::uint32_t, std::uint32_t>> first;
         for (const auto& x : v) {
@@ -669,19 +694,19 @@ bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, 
             return false;
         if (first.size() == 1) {
             if (isKeyword(t[first[0].first], {"top", "bottom"})) {
-                emit(P::BackgroundPositionX, identToken(t, "center"), 1);
-                emit(P::BackgroundPositionY, first[0].first, 1);
+                emit(xId, identToken(t, "center"), 1);
+                emit(yId, first[0].first, 1);
             } else {
-                emit(P::BackgroundPositionX, first[0].first, first[0].second - first[0].first);
-                emit(P::BackgroundPositionY, identToken(t, "center"), 1);
+                emit(xId, first[0].first, first[0].second - first[0].first);
+                emit(yId, identToken(t, "center"), 1);
             }
             return true;
         }
         const bool swap = isKeyword(t[first[0].first], {"top", "bottom"}) || isKeyword(t[first[1].first], {"left", "right"});
         const auto& x = swap ? first[1] : first[0];
         const auto& y = swap ? first[0] : first[1];
-        emit(P::BackgroundPositionX, x.first, x.second - x.first);
-        emit(P::BackgroundPositionY, y.first, y.second - y.first);
+        emit(xId, x.first, x.second - x.first);
+        emit(yId, y.first, y.second - y.first);
         return true;
     }
     case P::Font:

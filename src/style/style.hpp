@@ -174,6 +174,16 @@ struct GridLine
     std::int16_t span = 0;  ///< "span n"
 };
 
+/// mask-image with its size, position and repeat (the first layer). Not inherited.
+struct MaskStyle
+{
+    BackgroundImage image;
+    BackgroundRepeat repeat = BackgroundRepeat::Repeat;
+    Length positionX = Length::pct(0), positionY = Length::pct(0);
+    BackgroundSizeKind sizeKind = BackgroundSizeKind::Lengths;
+    Length sizeW, sizeH;
+};
+
 /// The paint of SVG fill and stroke.
 struct SvgPaint
 {
@@ -265,7 +275,8 @@ struct ComputedStyle
     const char* listStyleImage = nullptr;
     Cursor cursor = Cursor::Auto;
     bool pointerEventsNone = false;
-    bool masked = false;  ///< mask-image is not none: the engine draws no masks, so it leaves out the background
+    bool masked = false;  ///< mask-image is not none
+    const MaskStyle* mask = nullptr;  ///< the mask layer, when a mask property is set
     const SvgStyle* svg = &SvgStyle::initial();
     WordBreak wordBreak = WordBreak::Normal;
     bool overflowWrapAnywhere = false;
