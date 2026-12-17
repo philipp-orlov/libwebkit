@@ -317,6 +317,13 @@ int main()
         eval(view, "window.mc = null; const ch = new MessageChannel(); ch.port2.addEventListener('message', e => { mc = e.data; });"
                    " MessagePort.prototype.postMessage.call(ch.port1, 'hi'); 0");
         runUntil([&] { return eval(view, "mc !== null") == "true"; }, 2000);
+        // The navigation has an entry with the times of the document's events.
+        CHECK_EQ(eval(view, "const nv = performance.getEntriesByType('navigation')[0];"
+                            " [nv.type, nv.entryType, nv.name === location.href, nv instanceof PerformanceNavigationTiming, nv instanceof PerformanceResourceTiming,"
+                            " nv.domInteractive > 0, nv.domContentLoadedEventStart >= nv.domInteractive, nv.loadEventEnd >= nv.domContentLoadedEventStart,"
+                            " nv.duration === nv.loadEventEnd, nv.fetchStart, performance.getEntries()[0] === nv, JSON.parse(JSON.stringify(nv)).type,"
+                            " performance.getEntriesByName(location.href).length].join()"),
+                 std::string("\"navigate,navigation,true,true,true,true,true,true,true,0,true,navigate,1\""));
         // performance is an event target.
         CHECK_EQ(eval(view, "let pe = 0; performance.addEventListener('x', () => ++pe); performance.dispatchEvent(new Event('x'));"
                             " Performance.prototype.setResourceTimingBufferSize.call(performance, 10); performance.clearResourceTimings();"

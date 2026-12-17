@@ -1766,9 +1766,47 @@ class PerformanceMeasure extends PerformanceEntry {
     get detail() { return this.#detail; }
     toJSON() { return { ...super.toJSON(), detail: this.detail }; }
 }
+// The entry of the navigation to this document: the network times are not known (0); the document's are.
+const navTimes = { domInteractive: 0, domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0, domComplete: 0, loadEventStart: 0, loadEventEnd: 0 };
+document.addEventListener('readystatechange', () => {
+    navTimes[document.readyState === 'interactive' ? 'domInteractive' : 'domComplete'] = performance.now();
+});
+document.addEventListener('DOMContentLoaded', () => { navTimes.domContentLoadedEventStart = navTimes.domContentLoadedEventEnd = performance.now(); });
+addEventListener('load', () => { navTimes.loadEventStart = navTimes.loadEventEnd = performance.now(); });
+class PerformanceResourceTiming extends PerformanceEntry {
+    constructor(key, name, entryType) { super(key, name, entryType, 0, 0); }
+}
+const resourceFields = ['workerStart', 'redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart',
+    'connectEnd', 'secureConnectionStart', 'requestStart', 'responseStart', 'responseEnd', 'transferSize', 'encodedBodySize', 'decodedBodySize'];
+for (const name of resourceFields)
+    Object.defineProperty(PerformanceResourceTiming.prototype, name, { get() { return 0; }, enumerable: true, configurable: true });
+Object.defineProperties(PerformanceResourceTiming.prototype, {
+    initiatorType: { get() { return 'navigation'; }, enumerable: true, configurable: true },
+    nextHopProtocol: { get() { return ''; }, enumerable: true, configurable: true },
+    serverTiming: { get() { return []; }, enumerable: true, configurable: true },
+});
+class PerformanceNavigationTiming extends PerformanceResourceTiming {
+    constructor(key) { super(key, location.href, 'navigation'); }
+    get duration() { return navTimes.loadEventEnd; }
+    get type() { return ['navigate', 'reload', 'back_forward'][performance.navigation.type] ?? 'navigate'; }
+    get redirectCount() { return 0; }
+    get unloadEventStart() { return 0; }
+    get unloadEventEnd() { return 0; }
+    toJSON() {
+        const o = super.toJSON();
+        for (const name of [...resourceFields, 'initiatorType', 'nextHopProtocol', 'type', 'redirectCount', ...Object.keys(navTimes)]) o[name] = this[name];
+        return o;
+    }
+}
+for (const name of Object.keys(navTimes))
+    Object.defineProperty(PerformanceNavigationTiming.prototype, name, { get() { return navTimes[name]; }, enumerable: true, configurable: true });
+let navigationEntry = null;
+const navigationEntries = () => [navigationEntry ??= new PerformanceNavigationTiming(entryKey)];
 define('PerformanceEntry', PerformanceEntry);
 define('PerformanceMark', PerformanceMark);
 define('PerformanceMeasure', PerformanceMeasure);
+define('PerformanceResourceTiming', PerformanceResourceTiming);
+define('PerformanceNavigationTiming', PerformanceNavigationTiming);
 performance.mark = (name, options) => {
     const entry = new PerformanceMark(name, options);
     marks.push(entry);
@@ -1797,9 +1835,9 @@ performance.measure = (name, startOrOptions, endMark) => {
     marks.push(entry);
     return entry;
 };
-performance.getEntries = () => marks.slice();
-performance.getEntriesByType = (type) => marks.filter((m) => m.entryType === type);
-performance.getEntriesByName = (name, type) => marks.filter((m) => m.name === name && (!type || m.entryType === type));
+performance.getEntries = () => navigationEntries().concat(marks);
+performance.getEntriesByType = (type) => performance.getEntries().filter((m) => m.entryType === type);
+performance.getEntriesByName = (name, type) => performance.getEntries().filter((m) => m.name === name && (!type || m.entryType === type));
 performance.clearMarks = (name) => { for (let i = marks.length - 1; i >= 0; --i) if (marks[i].entryType === 'mark' && (!name || marks[i].name === name)) marks.splice(i, 1); };
 // No resource timing entries are kept.
 performance.setResourceTimingBufferSize = () => {};
