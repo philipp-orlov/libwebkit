@@ -1042,7 +1042,7 @@ void Page::loadImage(Element& img)
     if (src.empty()) {
         if (rare.image) {
             rare.image.reset();
-            ++epoch_;
+            ++layoutEpoch_;
             invalidate();
         }
         return;
@@ -1074,7 +1074,7 @@ void Page::loadImage(Element& img)
                 fireSimpleEvent(*keep, failed ? "error" : "load");
         });
     }
-    ++epoch_;
+    ++layoutEpoch_;
     invalidate();
 }
 

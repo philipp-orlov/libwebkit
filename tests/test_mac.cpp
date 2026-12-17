@@ -191,5 +191,18 @@ int main()
                                });
     runUntil(mac.runLoop(), [&] { return !sizes.empty(); });
     CHECK_EQ(sizes, "\"0 30x20\"");
+    // A new source: the next layout has the new size.
+    sizes.clear();
+    imgView.evaluateJavaScript("document.getElementById('i').src = \"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' "
+                               "width='50' height='10'></svg>\"; 0",
+                               [&](const std::string&, const Error*) {});
+    const auto later = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    runUntil(mac.runLoop(), [&] { return std::chrono::steady_clock::now() > later; });
+    imgView.evaluateJavaScript("const j = document.getElementById('i'); j.offsetWidth + 'x' + j.offsetHeight",
+                               [&](const std::string& result, const Error* error) {
+                                   sizes = error ? "error: " + error->description : result;
+                               });
+    runUntil(mac.runLoop(), [&] { return !sizes.empty(); });
+    CHECK_EQ(sizes, "\"50x10\"");
     return check::finish("mac");
 }
