@@ -314,6 +314,7 @@ private:
         if (rule && s_.decls.size() > declStart) {
             rule->layer = layer_;
             rule->container = container_;
+            rule->scope = scope_;
             rule->declBegin = std::uint32_t(declStart);
             rule->declCount = std::uint32_t(s_.decls.size() - declStart);
             s_.rules.push_back(std::move(*rule));
@@ -389,7 +390,41 @@ private:
             layer_ = layer(names.empty() ? std::string_view() : std::string_view(names[0]));
             inner(condition);
             layer_ = outer;
-        } else if (name == "scope" || name == "-moz-document") {
+        } else if (name == "scope") {
+            // [(<root>)] [to (<limit>)]. With no root (the parent of a <style>), the rules apply everywhere.
+            ScopeRule scope;
+            bool ok = true, any = false;
+            std::size_t c = skipSpace(t(), preludeBegin, preludeEnd);
+            for (int part = 0; c < preludeEnd && ok; ++part) {
+                if (t()[c].type == TokenType::Ident && equalsIgnoringCase(t()[c].text, "to") && part < 2) {
+                    c = skipSpace(t(), c + 1, preludeEnd);
+                    part = 1;
+                } else if (part > 0) {
+                    ok = false;
+                    break;
+                }
+                if (c >= preludeEnd || t()[c].type != TokenType::LeftParen) {
+                    ok = false;
+                    break;
+                }
+                const std::size_t close = matching(t(), c, preludeEnd);
+                ok = parseSelectorList(t().data() + c + 1, close - c - 1, atoms_, part ? scope.limit : scope.root);
+                any = any || !part;
+                c = skipSpace(t(), close + 1, preludeEnd);
+                if (part)
+                    break;
+            }
+            if (ok && c >= preludeEnd) {
+                const std::uint32_t outer = scope_;
+                if (any) {
+                    scope.parent = scope_;
+                    s_.scopes.push_back(std::move(scope));
+                    scope_ = std::uint32_t(s_.scopes.size() - 1);
+                }
+                inner(condition);
+                scope_ = outer;
+            }
+        } else if (name == "-moz-document") {
             inner(condition);
         } else if (name == "font-face") {
             fontFace(k + 1, close);
@@ -671,6 +706,7 @@ private:
     std::uint32_t layer_ = 0;  ///< the layer of the rules being read: an index into StyleSheet::layers
     std::uint32_t anonymousLayers_ = 0;
     std::uint32_t container_ = 0;  ///< the @container of the rules being read: an index into containerQueries
+    std::uint32_t scope_ = 0;      ///< the @scope of the rules being read: an index into scopes
 };
 
 // --------------------------------------------------------------------------------------------------- media ---

@@ -139,6 +139,16 @@ struct StyleRule
     std::uint32_t condition = 0;  ///< index into StyleSheet::conditions; 0: none
     std::uint32_t layer = 0;      ///< index into StyleSheet::layers; 0: no layer
     std::uint32_t container = 0;  ///< index into StyleSheet::containerQueries; 0: none
+    std::uint32_t scope = 0;      ///< index into StyleSheet::scopes; 0: none
+};
+
+/// An @scope rule: the rules in it apply to the elements in a scope root (an element that matches `root`, with its
+/// descendants), and not to a limit (a descendant of the root that matches `limit`) or what it holds.
+struct ScopeRule
+{
+    SelectorList root;
+    SelectorList limit;
+    std::uint32_t parent = 0;  ///< an @scope around this one, which must hold too
 };
 
 /// An @container rule: the rules in it apply when the nearest container of the name (any, when empty) has a size
@@ -195,6 +205,7 @@ struct StyleSheet
     /// The cascade layers by their full names ("a.b"), in the order they first come; entry 0 is "", no layer.
     std::vector<std::string> layers{1};
     std::vector<ContainerQuery> containerQueries{1};  ///< entry 0: none
+    std::vector<ScopeRule> scopes{1};                 ///< entry 0: none
     std::vector<KeyframesRule> keyframes;
     std::vector<PropertyRule> properties;
     std::vector<ImportRule> imports;

@@ -258,6 +258,16 @@ int main()
         CHECK_EQ(p.value("#d", "width") + " " + p.value("#e", "width"), "4px 2px");
     }
     {
+        // The rules of @scope apply to a root and what it holds, not to a limit below it or what the limit holds, and
+        // not outside; an @scope without a root applies everywhere.
+        Page p("<h1 id=out></h1><div class=nds id=root><h1 id=in></h1><div class=lim><h1 id=past></h1></div></div>",
+               "h1 { font-size: 30px } @scope (.nds) to (.lim) { h1 { font-size: 10px } }"
+               " @scope (.nds) { .lim { width: 5px } } @scope { #out { width: 7px } } @scope (.nds) (.x) { h1 { width: 9px } }");
+        CHECK_EQ(p.value("#out", "font-size") + " " + p.value("#in", "font-size") + " " + p.value("#past", "font-size"),
+                 "30px 10px 30px");
+        CHECK_EQ(p.value(".lim", "width") + " " + p.value("#out", "width") + " " + p.value("#in", "width"), "5px 7px auto");
+    }
+    {
         // lab(), lch() (CIE, D50) and color() go through XYZ; the lab values are from CSS Color 4 (#7D2329).
         Page p("<i id=a></i><i id=b></i><i id=c></i><i id=d></i><i id=e></i><i id=f></i>",
                "#a { color: lab(29.2345% 39.3825 20.0664) } #b { color: lch(29.2345% 44.2 27) }"

@@ -2636,6 +2636,10 @@ struct StyleResolver::Impl
         std::vector<BucketKey> keys;
         sheets.push_back(SheetEntry{&sheet, std::vector<std::int8_t>(sheet.conditions.size(), -1)});
         sheets.back().conditions[0] = 1;
+        for (const css::ScopeRule& scope : sheet.scopes)
+            for (const css::SelectorList* list : {&scope.root, &scope.limit})
+                for (const css::Selector& sel : *list)
+                    noteAttributes(sel, testedAttributes);
         for (const css::StyleRule& rule : sheet.rules) {
             for (const css::Selector& sel : rule.selectors) {
                 noteAttributes(sel, testedAttributes);
@@ -2695,6 +2699,24 @@ struct StyleResolver::Impl
                 return a;
             n = a;
         }
+    }
+
+    /// Is `e` in the scope of an @scope rule (and of those around it): in a root, and not in a limit below that root?
+    static bool inScope(const css::StyleSheet& sheet, std::uint32_t index, const Element& e, const css::MatchContext& context)
+    {
+        for (; index; index = sheet.scopes[index].parent) {
+            const css::ScopeRule& scope = sheet.scopes[index];
+            bool found = false;
+            for (const Element* x = &e; x && !found; x = x->parentElement()) {
+                if (std::any_of(scope.root.begin(), scope.root.end(), [&](const css::Selector& s) { return css::matches(s, *x, context); }))
+                    found = true;
+                else if (std::any_of(scope.limit.begin(), scope.limit.end(), [&](const css::Selector& s) { return css::matches(s, *x, context); }))
+                    return false;  // a limit, below any root above it
+            }
+            if (!found)
+                return false;
+        }
+        return true;
     }
 
     /// Does an @container rule (and those around it) hold for `e`?
@@ -2784,7 +2806,8 @@ struct StyleResolver::Impl
                 if (filter && !filter->mayMatch(*r.selector))
                     continue;
                 if (!conditionHolds(r) || (r.rule->container && !containerHolds(*sheets[r.sheet].sheet, r.rule->container, e)) ||
-                    !css::matches(*r.selector, e, context))
+                    !css::matches(*r.selector, e, context) ||
+                    (r.rule->scope && !inScope(*sheets[r.sheet].sheet, r.rule->scope, e, context)))
                     continue;
                 std::vector<const RuleRef*>* into = nullptr;
                 switch (r.selector->pseudoElement) {
