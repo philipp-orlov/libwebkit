@@ -198,6 +198,18 @@ int main()
                  "true a b a b [object SVGAnimatedString] true|svg http://www.w3.org/2000/svg 0 0 4 4 path true");
     }
     {
+        // crypto.subtle.digest: SHA-1 and SHA-2.
+        Host h("<p>x</p>");
+        CHECK_EQ(h.run("const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');"
+                       " const abc = new TextEncoder().encode('abc');"
+                       " Promise.all([crypto.subtle.digest('SHA-256', abc), crypto.subtle.digest({ name: 'sha-1' }, abc.buffer),"
+                       " crypto.subtle.digest('SHA-384', new DataView(abc.buffer)), crypto.subtle.digest('SHA-512', new Uint8Array(0))])"
+                       ".then((r) => console.log(r.map((b) => hex(b).slice(0, 16) + ':' + b.byteLength).join(' ')));"
+                       " crypto.subtle.digest('MD5', abc).catch((e) => console.log(e.name));"
+                       " crypto.subtle.importKey('raw', abc, 'AES-GCM', false, []).catch((e) => console.log(e.name))"),
+                 "NotSupportedError|NotSupportedError|ba7816bf8f01cfea:32 a9993e364706816a:20 cb00753f45a35e8b:48 cf83e1357eefb8bd:64");
+    }
+    {
         // window.name holds a string.
         Host h("<p>x</p>");
         CHECK_EQ(h.run("window.name = 45; const a = typeof name + ' ' + name.match(/4/)[0]; name = null;"

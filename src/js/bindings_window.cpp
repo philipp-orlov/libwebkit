@@ -14,6 +14,7 @@
 
 #include "base/string.hpp"
 #include "css/parser.hpp"
+#include "hash/digests.hpp"
 #include "js/bindings_internal.hpp"
 #include "net/loader.hpp"
 #include "webkit/platform.hpp"
@@ -457,6 +458,37 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             return str(out);
         });
         g.defineProperty("crypto", crypto, script::PropertyFlags::Hidden);
+        // The digest of crypto.subtle.digest (the prelude makes its promise).
+        method(g, "__digest", [this](CallInfo& c) {
+            const std::string name = asciiUpper(c.arg(0).toString());
+            const Value& data = c.arg(1);
+            if (!data.isArrayBuffer() && !data.isTypedArray() && !data.isDataView())
+                throwType("digest: the data is not an ArrayBuffer or a view of one");
+            const Value::Bytes b = data.bytes();
+            std::uint8_t out[64];
+            std::size_t n;
+            if (name == "SHA-1") {
+                hash::Sha1 h;
+                h.update(b.data, b.size);
+                h.finish(out);
+                n = 20;
+            } else if (name == "SHA-256") {
+                hash::Sha256 h;
+                h.update(b.data, b.size);
+                h.finish(out);
+                n = 32;
+            } else if (name == "SHA-384" || name == "SHA-512") {
+                n = name == "SHA-384" ? 48 : 64;
+                hash::Sha512 h(n);
+                h.update(b.data, b.size);
+                h.finish(out);
+            } else {
+                throwDom("NotSupportedError", "digest: the algorithm is not supported.");
+            }
+            Value buffer = ctx.newArrayBuffer(n);
+            std::memcpy(buffer.bytes().data, out, n);
+            return buffer;
+        }, 2);
     }
 
     // performance

@@ -1359,6 +1359,20 @@ define('structuredClone', function structuredClone(value) {
     }
 });
 
+// --------------------------------------------------------------------------------------------- SubtleCrypto ---
+// digest only: the other operations reject.
+const notSupported = () => Promise.reject(new DOMException('The operation is not supported.', 'NotSupportedError'));
+class SubtleCrypto {
+    digest(algorithm, data) {
+        return new Promise((resolve) => resolve(global.__digest(typeof algorithm === 'object' ? algorithm?.name : algorithm, data)));
+    }
+}
+for (const name of ['encrypt', 'decrypt', 'sign', 'verify', 'generateKey', 'deriveKey', 'deriveBits', 'importKey',
+                    'exportKey', 'wrapKey', 'unwrapKey'])
+    hidden(SubtleCrypto.prototype, name, notSupported);
+define('SubtleCrypto', SubtleCrypto);
+hidden(global.crypto, 'subtle', new SubtleCrypto());
+
 // ------------------------------------------------------------------------------------------------- geometry ---
 // DOMPoint and DOMMatrix. A matrix is 16 numbers by column (m11 m12 m13 m14 m21 ...), as matrix3d() writes them: a
 // point (x, y, z, w) goes to x' = m11 x + m21 y + m31 z + m41 w, and so on.
