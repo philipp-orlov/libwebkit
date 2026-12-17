@@ -103,6 +103,34 @@ hidden(global, '__makeDataset', (element) => new Proxy({}, {
     },
 }));
 
+// ------------------------------------------------------------------------------------- SVGAnimatedString ---
+// The className of an SVG element: an object whose baseVal is the class attribute.
+const animatedToken = Symbol();
+class SVGAnimatedString {
+    #element;
+    constructor(token, element) {
+        if (token !== animatedToken)
+            throw new TypeError('Illegal constructor');
+        this.#element = element;
+    }
+    get baseVal() { return this.#element.getAttribute('class') ?? ''; }
+    set baseVal(value) { this.#element.setAttribute('class', String(value)); }
+    get animVal() { return this.baseVal; }
+    get [Symbol.toStringTag]() { return 'SVGAnimatedString'; }
+}
+define('SVGAnimatedString', SVGAnimatedString);
+const animatedClasses = new WeakMap();
+Object.defineProperty(global.SVGElement.prototype, 'className', {
+    get() {
+        let a = animatedClasses.get(this);
+        if (!a)
+            animatedClasses.set(this, a = new SVGAnimatedString(animatedToken, this));
+        return a;
+    },
+    configurable: true,
+    enumerable: true,
+});
+
 // ------------------------------------------------------------------------------------- style sheets, fonts ---
 class CSSRuleList extends Array {
     item(i) { return this[i] ?? null; }
@@ -746,6 +774,14 @@ define('XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);
 class DOMParser {
     parseFromString(text, type) {
         const doc = document.implementation.createHTMLDocument('');
+        if (type === 'image/svg+xml') {
+            // The HTML parser reads <svg> as SVG content: its first element becomes the document element.
+            doc.body.innerHTML = String(text);
+            const root = doc.body.firstElementChild;
+            if (root)
+                doc.replaceChild(root, doc.documentElement);
+            return doc;
+        }
         doc.documentElement.innerHTML = String(text).replace(/^\s*<!DOCTYPE[^>]*>/i, '');
         return doc;
     }

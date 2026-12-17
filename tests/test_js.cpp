@@ -186,6 +186,18 @@ int main()
                  "true true true true 1 red|true true null true");
     }
     {
+        // The className of an SVG element is an SVGAnimatedString; DOMParser gives an SVG document for SVG.
+        Host h("<p>x</p>");
+        CHECK_EQ(h.run("const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); const c = s.className;"
+                       " c.baseVal = 'a b'; console.log(c === s.className, s.getAttribute('class'), c.animVal, String(c),"
+                       " document.createElement('p').className === '');"
+                       " const d = new DOMParser().parseFromString('<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"'"
+                       " + ' viewBox=\"0 0 4 4\" class=\"k\"><path d=\"M0 0\"/></svg>', 'image/svg+xml'); const r = d.documentElement;"
+                       " document.body.appendChild(r);"
+                       " console.log(r.localName, r.namespaceURI, r.getAttribute('viewBox'), r.firstChild.localName, document.querySelector('svg.k') === r)"),
+                 "true a b a b [object SVGAnimatedString] true|svg http://www.w3.org/2000/svg 0 0 4 4 path true");
+    }
+    {
         // window.name holds a string.
         Host h("<p>x</p>");
         CHECK_EQ(h.run("window.name = 45; const a = typeof name + ' ' + name.match(/4/)[0]; name = null;"
