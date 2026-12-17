@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The loader against a local server: redirects, cookies, content encoding; data: and file: URLs; text decoding.
+
+#include <cstdio>
+#include <fstream>
+#include <thread>
+
+#include <http/server.hpp>
+#ifdef WEBKIT_WITH_ZIP
+#include <zip/zip.hpp>
+#endif
+
+#include "net/cookies.hpp"
+#include "net/loader.hpp"
+#include "webkit/platform.hpp"
+
+#include "check.hpp"
+
+using namespace webkit;
+
+int main()
+{
+    http::ServerConfig config;
+    config.host = "127.0.0.1";
+    config.port = 0;
+    config.ioThreads = 1;
+    http::Server server(config);
+    server.onGet("/page", [](http::HttpContext& c) { c.text("<p>hello</p>", "text/html; charset=utf-8"); });
+    server.onGet("/redirect", [](http::HttpContext& c) { c.status(302).header("Location", "/page").text(""); });
+    server.onGet("/loop", [](http::HttpContext& c) { c.status(302).header("Location", "/loop").text(""); });
+    server.onGet("/set", [](http::HttpContext& c) {
+        http::CookieOptions a;
+        a.name = "a";
+        a.value = "1";
+        a.httpOnly = false;
+        http::CookieOptions h;
+        h.name = "h";
+        h.value = "2";
+        c.setCookie(a).setCookie(h).text("ok");
+    });
+    server.onGet("/echo", [](http::HttpContext& c) { c.text(std::string(c.request().headers.get("cookie"))); });
+    server.onGet("/latin", [](http::HttpContext& c) { c.text("caf\xE9", "text/plain; charset=iso-8859-1"); });
+#ifdef WEBKIT_WITH_ZIP
+    server.onGet("/gzip", [](http::HttpContext& c) {
+        std::string z;
+        zip::deflate(zip::Format::Gzip, std::string(1000, 'x'), z);
+        c.header("Content-Encoding", "gzip").text(z);
+    });
+#endif
+    std::thread serverThread([&] { server.run(); });
+    for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const std::string base = "http://127.0.0.1:" + std::to_string(server.boundPort());
+
+    platform::RunLoop& loop = platform::headlessPlatform().runLoop();
+    CookieJar cookies;
+    std::vector<std::string> results(9);
+    int pending = 0;
+    {
+        Loader loader(loop, cookies);
+        auto get = [&](std::size_t slot, const std::string& url, std::function<void(ResourceResponse&)> then = {}) {
+            ++pending;
+            ResourceRequest rq;
+            rq.url = Url::parse(url);
+            loader.load(std::move(rq), [&, slot, then](ResourceResponse&& r) {
+                results[slot] = std::to_string(r.status) + " " + r.mimeType + " " + r.body;
+                if (r.status == 0)
+                    results[slot] = "error " + r.error;
+                if (then)
+                    then(r);
+                if (--pending == 0)
+                    loop.stop();
+            });
+        };
+        get(0, base + "/redirect", [&](ResourceResponse& r) {
+            CHECK(r.redirected);
+            CHECK_EQ(r.url.path, "/page");
+        });
+        get(1, base + "/set", [&](ResourceResponse&) { get(2, base + "/echo"); });
+        get(3, "data:text/plain;base64,aGVsbG8=");
+        get(4, "data:,a%20b");
+        std::string path = "/tmp/webkit_test_net.html";
+        std::ofstream(path) << "<b>file</b>";
+        get(5, "file://" + path);
+#ifdef WEBKIT_WITH_ZIP
+        get(6, base + "/gzip");
+#endif
+        get(7, base + "/loop");
+        get(8, base + "/latin", [&](ResourceResponse& r) { CHECK_EQ(decodeText(r.body, r.charset, false), "caf\xC3\xA9"); });
+        // A canceled load does not report.
+        ResourceRequest rq;
+        rq.url = Url::parse(base + "/page");
+        const auto id = loader.load(std::move(rq), [&](ResourceResponse&&) { CHECK(false); });
+        loader.cancel(id);
+        loop.run();
+        std::remove(path.c_str());
+    }
+    server.stop();
+    serverThread.join();
+
+    CHECK_EQ(results[0], "200 text/html <p>hello</p>");
+    CHECK_EQ(results[1], "200 text/plain ok");
+    CHECK_EQ(results[2], "200 text/plain a=1; h=2");
+    CHECK_EQ(results[3], "200 text/plain hello");
+    CHECK_EQ(results[4], "200 text/plain a b");
+    CHECK_EQ(results[5], "200 text/html <b>file</b>");
+#ifdef WEBKIT_WITH_ZIP
+    CHECK_EQ(results[6], "200 text/plain " + std::string(1000, 'x'));
+#endif
+    CHECK_EQ(results[7], "302 text/plain ");  // too many redirects: the last response
+    CHECK_EQ(cookies.get(Url::parse(base + "/"), true), "a=1");
+    CHECK_EQ(decodeText("<meta charset=windows-1252>\x93q\x94", "", true), "<meta charset=windows-1252>\xE2\x80\x9Cq\xE2\x80\x9D");
+    CHECK_EQ(decodeText(std::string_view("\xFF\xFEh\0i\0", 6), "", false), "hi");
+    return check::finish("net");
+}

@@ -1,0 +1,486 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+#include "net/loader.hpp"
+
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+
+#include <http/client.hpp>
+#include <net/io_loop.hpp>
+
+#ifdef WEBKIT_WITH_ZIP
+#include <zip/zip.hpp>
+#endif
+
+#include "base/string.hpp"
+#include "net/cookies.hpp"
+#include "webkit/platform.hpp"
+
+namespace webkit {
+
+namespace {
+
+constexpr std::size_t kMaxBody = std::size_t(512) << 20;
+constexpr int kMaxRedirects = 20;
+
+void splitContentType(std::string_view value, std::string& mime, std::string& charset)
+{
+    const std::size_t semi = value.find(';');
+    mime = asciiLower(trimSpace(value.substr(0, semi)));
+    if (semi == std::string_view::npos)
+        return;
+    std::string_view params = value.substr(semi + 1);
+    std::size_t at = 0;
+    while (at < params.size()) {
+        std::size_t next = params.find(';', at);
+        std::string_view p = trimSpace(params.substr(at, next == std::string_view::npos ? std::string_view::npos : next - at));
+        if (startsWithIgnoringCase(p, "charset=")) {
+            std::string_view v = trimSpace(p.substr(8));
+            if (v.size() >= 2 && (v.front() == '"' || v.front() == '\''))
+                v = v.substr(1, v.size() - 2);
+            charset = asciiLower(v);
+        }
+        if (next == std::string_view::npos)
+            break;
+        at = next + 1;
+    }
+}
+
+std::string decodeBase64(std::string_view s)
+{
+    std::string out;
+    std::uint32_t acc = 0;
+    int bits = 0;
+    for (char c : s) {
+        int v;
+        if (c >= 'A' && c <= 'Z')
+            v = c - 'A';
+        else if (c >= 'a' && c <= 'z')
+            v = c - 'a' + 26;
+        else if (c >= '0' && c <= '9')
+            v = c - '0' + 52;
+        else if (c == '+' || c == '-')
+            v = 62;
+        else if (c == '/' || c == '_')
+            v = 63;
+        else
+            continue;
+        acc = (acc << 6) | std::uint32_t(v);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out += char((acc >> bits) & 0xFF);
+        }
+    }
+    return out;
+}
+
+ResourceResponse dataUrl(const Url& url)
+{
+    ResourceResponse r;
+    r.url = url;
+    std::string all = url.path + (url.hasQuery ? "?" + url.query : "");
+    const std::size_t comma = all.find(',');
+    if (comma == std::string::npos) {
+        r.error = "bad data: URL";
+        return r;
+    }
+    std::string meta = all.substr(0, comma);
+    const bool base64 = meta.size() >= 7 && equalsIgnoringCase(std::string_view(meta).substr(meta.size() - 7), ";base64");
+    if (base64)
+        meta.resize(meta.size() - 7);
+    splitContentType(meta.empty() ? "text/plain;charset=US-ASCII" : meta, r.mimeType, r.charset);
+    if (r.mimeType.empty())
+        r.mimeType = "text/plain";
+    std::string data = percentDecode(std::string_view(all).substr(comma + 1));
+    r.body = base64 ? decodeBase64(data) : std::move(data);
+    r.status = 200;
+    r.statusText = "OK";
+    return r;
+}
+
+ResourceResponse fileUrl(const Url& url)
+{
+    ResourceResponse r;
+    r.url = url;
+    const std::string path = percentDecode(url.path);
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        r.error = "cannot open " + path;
+        return r;
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    r.body = ss.str();
+    r.mimeType = mimeTypeForPath(path);
+    r.status = 200;
+    r.statusText = "OK";
+    return r;
+}
+
+bool decodeBody(std::string_view encoding, std::string& body, std::string& error)
+{
+    const std::string e = asciiLower(trimSpace(encoding));
+    if (e.empty() || e == "identity")
+        return true;
+#ifdef WEBKIT_WITH_ZIP
+    zip::Format format;
+    if (e == "gzip" || e == "x-gzip")
+        format = zip::Format::Gzip;
+    else if (e == "deflate")
+        format = zip::Format::Auto;
+    else if (e == "br" && zip::brotliAvailable())
+        format = zip::Format::Brotli;
+    else if (e == "zstd" && zip::zstdAvailable())
+        format = zip::Format::Zstd;
+    else {
+        error = "unknown content encoding " + e;
+        return false;
+    }
+    zip::Options options;
+    options.maxOutput = kMaxBody;
+    std::string out;
+    if (zip::inflate(format, body, out, options) == zip::Status::Error) {
+        // deflate is zlib by the standard, raw by some servers.
+        out.clear();
+        if (e != "deflate" || zip::inflate(zip::Format::Raw, body, out, options) == zip::Status::Error) {
+            error = "bad " + e + " data";
+            return false;
+        }
+    }
+    body = std::move(out);
+    return true;
+#else
+    error = "no decoder for " + e;
+    return false;
+#endif
+}
+
+std::string acceptEncoding()
+{
+#ifdef WEBKIT_WITH_ZIP
+    std::string s = "gzip, deflate";
+    if (zip::brotliAvailable())
+        s += ", br";
+    return s;
+#else
+    return "identity";
+#endif
+}
+
+}  // namespace
+
+std::string ResourceResponse::header(std::string_view name) const
+{
+    for (const auto& h : headers)
+        if (equalsIgnoringCase(h.first, name))
+            return h.second;
+    return {};
+}
+
+std::string mimeTypeForPath(std::string_view path)
+{
+    static const std::pair<const char*, const char*> types[] = {
+        {".html", "text/html"},       {".htm", "text/html"},        {".xhtml", "application/xhtml+xml"},
+        {".css", "text/css"},         {".js", "text/javascript"},   {".mjs", "text/javascript"},
+        {".json", "application/json"}, {".txt", "text/plain"},      {".xml", "text/xml"},
+        {".svg", "image/svg+xml"},    {".png", "image/png"},        {".jpg", "image/jpeg"},
+        {".jpeg", "image/jpeg"},      {".gif", "image/gif"},        {".webp", "image/webp"},
+        {".ico", "image/x-icon"},     {".bmp", "image/bmp"},        {".avif", "image/avif"},
+        {".woff", "font/woff"},       {".woff2", "font/woff2"},     {".ttf", "font/ttf"},
+        {".otf", "font/otf"},         {".pdf", "application/pdf"},
+    };
+    const std::size_t dot = path.rfind('.');
+    if (dot != std::string_view::npos) {
+        const std::string ext = asciiLower(path.substr(dot));
+        for (const auto& t : types)
+            if (ext == t.first)
+                return t.second;
+    }
+    return "application/octet-stream";
+}
+
+std::string decodeText(std::string_view bytes, std::string_view charset, bool html)
+{
+    auto utf16 = [&](std::string_view b, bool little) {
+        std::string out;
+        for (std::size_t i = 0; i + 1 < b.size(); i += 2) {
+            std::uint32_t u = little ? std::uint8_t(b[i]) | std::uint8_t(b[i + 1]) << 8 : std::uint8_t(b[i]) << 8 | std::uint8_t(b[i + 1]);
+            if (u >= 0xD800 && u < 0xDC00 && i + 3 < b.size()) {
+                const std::uint32_t lo = little ? std::uint8_t(b[i + 2]) | std::uint8_t(b[i + 3]) << 8
+                                                : std::uint8_t(b[i + 2]) << 8 | std::uint8_t(b[i + 3]);
+                if (lo >= 0xDC00 && lo < 0xE000) {
+                    u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+                    i += 2;
+                }
+            }
+            appendUtf8(out, u >= 0xD800 && u < 0xE000 ? 0xFFFD : u);
+        }
+        return out;
+    };
+    if (bytes.size() >= 3 && bytes.substr(0, 3) == "\xEF\xBB\xBF")
+        return sanitizeUtf8(bytes.substr(3));
+    if (bytes.size() >= 2 && bytes.substr(0, 2) == "\xFF\xFE")
+        return utf16(bytes.substr(2), true);
+    if (bytes.size() >= 2 && bytes.substr(0, 2) == "\xFE\xFF")
+        return utf16(bytes.substr(2), false);
+    std::string cs = asciiLower(charset);
+    if (cs.empty() && html) {
+        // <meta charset=x> or <meta http-equiv content="...; charset=x"> in the first 1024 bytes.
+        const std::string head = asciiLower(bytes.substr(0, 1024));
+        std::size_t at = head.find("charset=");
+        if (at != std::string::npos) {
+            at += 8;
+            while (at < head.size() && (head[at] == '"' || head[at] == '\'' || head[at] == ' '))
+                ++at;
+            std::size_t end = at;
+            while (end < head.size() && (isAsciiAlpha(head[end]) || isAsciiDigit(head[end]) || head[end] == '-' || head[end] == '_'))
+                ++end;
+            cs = head.substr(at, end - at);
+        }
+    }
+    if (cs == "utf-16le" || cs == "utf-16")
+        return utf16(bytes, true);
+    if (cs == "utf-16be")
+        return utf16(bytes, false);
+    if (cs == "iso-8859-1" || cs == "latin1" || cs == "windows-1252" || cs == "cp1252" || cs == "us-ascii" ||
+        cs == "ascii" || cs == "iso8859-1" || cs == "l1") {
+        // The web reads all of them as windows-1252.
+        static const std::uint16_t high[32] = {0x20AC, 0x81,   0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+                                               0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D,   0x017D, 0x8F,
+                                               0x90,   0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+                                               0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D,   0x017E, 0x0178};
+        std::string out;
+        out.reserve(bytes.size());
+        for (char ch : bytes) {
+            const std::uint8_t c = std::uint8_t(ch);
+            appendUtf8(out, c >= 0x80 && c < 0xA0 ? high[c - 0x80] : c);
+        }
+        return out;
+    }
+    return sanitizeUtf8(bytes);
+}
+
+// The network thread: an IoLoop with an http::Client.
+struct Loader::Network
+{
+    net::IoLoop loop;
+    std::unique_ptr<http::Client> client;
+    std::thread thread;
+    std::unordered_map<std::uint64_t, std::uint64_t> active;  ///< load id → http id; on the network thread only
+
+    Network() : loop(4096, 4096)
+    {
+        client = std::make_unique<http::Client>(loop);
+        thread = std::thread([this] { loop.run(); });
+    }
+
+    ~Network()
+    {
+        loop.post([this] {
+            client.reset();
+            loop.stop();
+        });
+        thread.join();
+    }
+};
+
+Loader::Loader(platform::RunLoop& mainLoop, CookieJar& cookies)
+    : main_(mainLoop), cookies_(cookies), alive_(std::make_shared<bool>(true)),
+      pending_(std::make_shared<std::unordered_set<std::uint64_t>>())
+{
+    userAgent_ = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+}
+
+Loader::~Loader()
+{
+    *alive_ = false;
+    net_.reset();
+}
+
+void Loader::setUserAgent(std::string userAgent) { userAgent_ = std::move(userAgent); }
+
+namespace {
+
+struct Exchange
+{
+    std::uint64_t id;
+    ResourceRequest request;
+    ResourceResponse response;
+    std::string encoding;
+    int redirects = 0;
+    std::function<void(ResourceResponse&&)> done;
+};
+
+}  // namespace
+
+std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceResponse&&)> done)
+{
+    const std::uint64_t id = ++nextId_;
+    auto alive = alive_;
+    auto pending = pending_;
+    pending->insert(id);
+    platform::RunLoop& mainLoop = main_;
+    // `finish` runs on the main loop: it drops canceled loads.
+    auto finish = [alive, pending, id, done = std::move(done)](ResourceResponse&& r) {
+        if (!*alive || pending->erase(id) == 0)
+            return;
+        done(std::move(r));
+    };
+    const Url& url = request.url;
+    if (url.scheme == "data" || url.scheme == "file" || url.scheme == "about" || !url.isHttp()) {
+        ResourceResponse r;
+        if (url.scheme == "data")
+            r = dataUrl(url);
+        else if (url.scheme == "file")
+            r = fileUrl(url);
+        else if (url.scheme == "about") {
+            r.url = url;
+            r.status = 200;
+            r.mimeType = "text/html";
+        } else {
+            r.url = url;
+            r.error = "unsupported URL scheme " + url.scheme;
+        }
+        mainLoop.post([finish, r = std::move(r)]() mutable { finish(std::move(r)); });
+        return id;
+    }
+    if (!net_)
+        net_ = std::make_shared<Network>();
+    auto ex = std::make_shared<Exchange>();
+    ex->id = id;
+    ex->request = std::move(request);
+    ex->done = [&mainLoop, finish](ResourceResponse&& r) {
+        mainLoop.post([finish, r = std::move(r)]() mutable { finish(std::move(r)); });
+    };
+    Network* network = net_.get();
+    CookieJar* cookies = &cookies_;
+    const std::string userAgent = userAgent_;
+    // One hop: send the request, then follow a redirect or finish.
+    auto send = std::make_shared<std::function<void()>>();
+    *send = [ex, network, cookies, userAgent, send]() {
+        const ResourceRequest& rq = ex->request;
+        const Url& u = rq.url;
+        http::ClientRequest req;
+        req.method = rq.method;
+        req.host = u.host.size() > 2 && u.host.front() == '[' ? u.host.substr(1, u.host.size() - 2) : u.host;
+        req.tls = u.scheme == "https";
+        req.port = std::uint16_t(u.effectivePort());
+        req.target = u.pathAndQuery();
+        req.body = rq.body;
+        req.timeout = std::chrono::milliseconds(rq.timeoutMs);
+        bool hasAccept = false, hasLanguage = false;
+        for (const auto& h : rq.headers) {
+            hasAccept |= equalsIgnoringCase(h.first, "accept");
+            hasLanguage |= equalsIgnoringCase(h.first, "accept-language");
+            req.headers.push_back(h);
+        }
+        if (!hasAccept)
+            req.headers.emplace_back("Accept", "*/*");
+        if (!hasLanguage)
+            req.headers.emplace_back("Accept-Language", "en-US,en;q=0.9");
+        req.headers.emplace_back("User-Agent", userAgent);
+        req.headers.emplace_back("Accept-Encoding", acceptEncoding());
+        if (!rq.referrer.empty())
+            req.headers.emplace_back("Referer", rq.referrer);
+        if (rq.credentials) {
+            const std::string c = cookies->get(u);
+            if (!c.empty())
+                req.headers.emplace_back("Cookie", c);
+        }
+        ex->response.body.clear();
+        ex->response.headers.clear();
+        http::ClientHandlers handlers;
+        handlers.onHead = [ex, cookies](http::ClientResponseHead&& head) {
+            ResourceResponse& r = ex->response;
+            r.status = head.status;
+            r.statusText = std::move(head.reason);
+            r.headers = std::move(head.headers);
+            r.url = ex->request.url;
+            ex->encoding.clear();
+            for (const auto& h : r.headers) {
+                if (ex->request.credentials && equalsIgnoringCase(h.first, "set-cookie"))
+                    cookies->set(ex->request.url, h.second);
+                else if (equalsIgnoringCase(h.first, "content-encoding"))
+                    ex->encoding = h.second;
+                else if (equalsIgnoringCase(h.first, "content-type"))
+                    splitContentType(h.second, r.mimeType, r.charset);
+            }
+        };
+        handlers.onBody = [ex](std::string_view chunk) {
+            if (ex->response.body.size() + chunk.size() <= kMaxBody)
+                ex->response.body.append(chunk);
+        };
+        handlers.onEnd = [ex, network, send]() {
+            network->active.erase(ex->id);
+            ResourceResponse& r = ex->response;
+            const int s = r.status;
+            const std::string location = r.header("location");
+            if ((s == 301 || s == 302 || s == 303 || s == 307 || s == 308) && !location.empty() &&
+                ex->redirects < kMaxRedirects) {
+                Url next = Url::parse(location, &ex->request.url);
+                if (next.valid && next.isHttp()) {
+                    ++ex->redirects;
+                    if (s == 303 || ((s == 301 || s == 302) && ex->request.method == "POST")) {
+                        ex->request.method = "GET";
+                        ex->request.body.clear();
+                        auto& hs = ex->request.headers;
+                        hs.erase(std::remove_if(hs.begin(), hs.end(),
+                                                [](const auto& h) { return equalsIgnoringCase(h.first, "content-type"); }),
+                                 hs.end());
+                    }
+                    if (next.origin() != ex->request.url.origin()) {
+                        auto& hs = ex->request.headers;
+                        hs.erase(std::remove_if(hs.begin(), hs.end(),
+                                                [](const auto& h) { return equalsIgnoringCase(h.first, "authorization"); }),
+                                 hs.end());
+                    }
+                    ex->request.url = std::move(next);
+                    r.redirected = true;
+                    (*send)();
+                    return;
+                }
+            }
+            std::string error;
+            if (!decodeBody(ex->encoding, r.body, error)) {
+                r.status = 0;
+                r.error = error;
+                r.body.clear();
+            }
+            *send = nullptr;  // breaks the cycle send → handlers → send
+            ex->done(std::move(r));
+        };
+        handlers.onError = [ex, network, send](int, std::string message) {
+            network->active.erase(ex->id);
+            ResourceResponse& r = ex->response;
+            r.url = ex->request.url;
+            r.status = 0;
+            r.error = std::move(message);
+            r.body.clear();
+            *send = nullptr;
+            ex->done(std::move(r));
+        };
+        network->active[ex->id] = network->client->request(std::move(req), std::move(handlers));
+    };
+    network->loop.post([send] { (*send)(); });
+    return id;
+}
+
+void Loader::cancel(std::uint64_t id)
+{
+    if (pending_->erase(id) == 0 || !net_)
+        return;
+    Network* network = net_.get();
+    network->loop.post([network, id] {
+        auto it = network->active.find(id);
+        if (it != network->active.end())
+            network->client->cancel(it->second);
+    });
+}
+
+}  // namespace webkit

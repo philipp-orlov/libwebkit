@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The resource loader: http and https through libhttp on a network thread of its own, with redirects, cookies and
+// content decoding (gzip, deflate, br); data:, file: and about: in place. Results come back on the main run loop.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "base/url.hpp"
+
+namespace webkit {
+
+namespace platform {
+class RunLoop;
+}
+class CookieJar;
+
+using HeaderList = std::vector<std::pair<std::string, std::string>>;
+
+struct ResourceRequest
+{
+    Url url;
+    std::string method = "GET";
+    HeaderList headers;
+    std::string body;
+    std::string referrer;
+    bool credentials = true;  ///< send and store cookies
+    int timeoutMs = 60000;
+};
+
+struct ResourceResponse
+{
+    Url url;                 ///< the last URL after redirects
+    int status = 0;          ///< 0 for a network error
+    std::string statusText;
+    HeaderList headers;
+    std::string mimeType;    ///< lower case, without parameters
+    std::string charset;     ///< lower case; empty when the response names none
+    std::string body;        ///< without its content encoding
+    std::string error;       ///< a network error, when status is 0
+    bool redirected = false;
+
+    std::string header(std::string_view name) const;
+    bool ok() const { return status >= 200 && status < 300; }
+};
+
+class Loader
+{
+public:
+    Loader(platform::RunLoop& mainLoop, CookieJar& cookies);
+    ~Loader();
+    Loader(const Loader&) = delete;
+    Loader& operator=(const Loader&) = delete;
+
+    void setUserAgent(std::string userAgent);
+    const std::string& userAgent() const { return userAgent_; }
+
+    /// Start a load; `done` runs later on the main run loop, never inside this call. An id for cancel.
+    std::uint64_t load(ResourceRequest request, std::function<void(ResourceResponse&&)> done);
+    /// `done` of the load does not run.
+    void cancel(std::uint64_t id);
+
+    struct Network;
+
+private:
+    platform::RunLoop& main_;
+    CookieJar& cookies_;
+    std::string userAgent_;
+    std::shared_ptr<Network> net_;
+    std::shared_ptr<bool> alive_;
+    std::shared_ptr<std::unordered_set<std::uint64_t>> pending_;  ///< loads whose `done` has not run
+    std::uint64_t nextId_ = 0;
+};
+
+/// The text of a resource as UTF-8: the byte order mark, then `charset`, then (for HTML) a <meta charset> in the first
+/// bytes; UTF-8, UTF-16, ISO-8859-1 and windows-1252 are known. Bad UTF-8 becomes U+FFFD.
+std::string decodeText(std::string_view bytes, std::string_view charset, bool html);
+
+/// The type of a file by its extension, for file: URLs.
+std::string mimeTypeForPath(std::string_view path);
+
+}  // namespace webkit
