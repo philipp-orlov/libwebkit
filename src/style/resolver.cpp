@@ -2489,6 +2489,12 @@ struct StyleResolver::Impl
     std::unordered_map<const AtomData*, Registered> registered;
     bool anyNonInherited = false;
     std::vector<Atom> resets_;
+    // The last result of computeVars: an element with the same custom declarations (in cascade order) and the same
+    // inherited table gets the same table. Most elements match the same rules and share their parent's table.
+    std::vector<std::pair<const css::Declaration*, const Token*>> varDecls_, lastVarDecls_;
+    const CustomProperties* lastVarsInherited_ = nullptr;
+    const CustomProperties* lastVars_ = nullptr;
+    bool lastVarsValid_ = false;
     float rootFontSize = 16;
     Url documentUrl;
 
@@ -3014,6 +3020,21 @@ struct StyleResolver::Impl
     }
 
     const CustomProperties* computeVars(const CustomProperties* inherited)
+    {
+        varDecls_.clear();
+        for (const Applied& a : applied)
+            if (a.decl->id == PropertyId::Custom)
+                varDecls_.emplace_back(a.decl, a.tokens);
+        if (lastVarsValid_ && inherited == lastVarsInherited_ && varDecls_ == lastVarDecls_)
+            return lastVars_;
+        lastVars_ = computeVarsUncached(inherited);
+        lastVarsInherited_ = inherited;
+        lastVarDecls_.swap(varDecls_);
+        lastVarsValid_ = true;
+        return lastVars_;
+    }
+
+    const CustomProperties* computeVarsUncached(const CustomProperties* inherited)
     {
         // The custom declarations that win, by name: the last in cascade order.
         auto& winners = pending_.winners;

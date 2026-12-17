@@ -250,6 +250,14 @@ int main()
         CHECK_EQ(wide.value("span", "color"), "rgb(0, 255, 0)");
     }
     {
+        // Elements with the same custom declarations take their values from their own parents.
+        Page p("<div id=p1 style='--a:1px'><i id=a></i><i id=b></i></div><div style='--a:2px'><i id=c></i>"
+               "<i id=d style='--a:4px'></i><i id=e></i></div>",
+               "* { --z: 0 } i { --b: var(--a); width: var(--b) }");
+        CHECK_EQ(p.value("#a", "width") + " " + p.value("#b", "width") + " " + p.value("#c", "width"), "1px 1px 2px");
+        CHECK_EQ(p.value("#d", "width") + " " + p.value("#e", "width"), "4px 2px");
+    }
+    {
         // lab(), lch() (CIE, D50) and color() go through XYZ; the lab values are from CSS Color 4 (#7D2329).
         Page p("<i id=a></i><i id=b></i><i id=c></i><i id=d></i><i id=e></i><i id=f></i>",
                "#a { color: lab(29.2345% 39.3825 20.0664) } #b { color: lch(29.2345% 44.2 27) }"
