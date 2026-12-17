@@ -325,16 +325,27 @@ class CSSStyleSheet {
         const owner = this.__owner;
         const text = !owner ? this.__text : owner.localName === 'link' ? owner.__sheetText() || ''
             : owner.firstChild && !this.__rules.length ? owner.textContent : '';
-        // The rules of the text, split at the top level.
-        let depth = 0, start = 0;
+        // The rules of the text, split at the top level: no comments, and no braces of strings.
+        let depth = 0, from = 0, kept = '';
         for (let i = 0; i < text.length; ++i) {
-            const c = text[i];
-            if (c === '{') depth++;
-            else if (c === '}' && --depth === 0) {
-                const cssText = text.slice(start, i + 1).trim();
+            const c = text.charCodeAt(i);
+            if (c === 47 && text.charCodeAt(i + 1) === 42) {
+                kept += text.slice(from, i);
+                const end = text.indexOf('*/', i + 2);
+                i = end < 0 ? text.length : end + 1;
+                from = i + 1;
+            } else if (c === 34 || c === 39) {
+                let j = i + 1;
+                while (j < text.length && text.charCodeAt(j) !== c) j += text.charCodeAt(j) === 92 ? 2 : 1;
+                i = j;
+            } else if (c === 123) {
+                depth++;
+            } else if (c === 125 && --depth === 0) {
+                const cssText = (kept + text.slice(from, i + 1)).trim();
                 list.push(cssText[0] === '@' ? { cssText, type: 1 }
-                    : { cssText, type: 1, selectorText: cssText.slice(0, cssText.indexOf('{')).trim() });
-                start = i + 1;
+                    : { cssText, type: 1, selectorText: cssText.slice(0, cssText.indexOf('{')).trim().replace(/\s+/g, ' ') });
+                kept = '';
+                from = i + 1;
             }
         }
         // The inserted rules are kept last first.

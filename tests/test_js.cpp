@@ -417,6 +417,10 @@ int main()
                        " sh.insertRule('.a{display:grid}', 1); sh.insertRule('.b{}', 0);"
                        " console.log([...sh.cssRules].map((r) => r.selectorText || r.cssText.slice(0, 6)).join(), sh.cssRules.length)"),
                  ".b,@media,.a 3");
+        // The rules of a <style>'s text: no comments, and a brace in a string or a comment splits nothing.
+        Host hc("<style id=s>/* a { } */ .x { content: \"}\" } /* b */ .y,\n /* c */ .z { color: red }</style>");
+        CHECK_EQ(hc.run("console.log(JSON.stringify([...document.getElementById('s').sheet.cssRules].map((r) => [r.selectorText, r.cssText])))"),
+                 "[[\".x\",\".x { content: \\\"}\\\" }\"],[\".y, .z\",\".y,\\n  .z { color: red }\"]]");
     }
     {
         // window.name holds a string.
