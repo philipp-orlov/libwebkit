@@ -1191,9 +1191,9 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
         hidden(this, '__responseHeaders', []);
         hidden(this, '__id', 0);
         hidden(this, '__send', false);
-        this.responseType = '';
+        hidden(this, '__responseType', '');
+        hidden(this, '__withCredentials', false);
         this.timeout = 0;
-        this.withCredentials = false;
         this.status = 0;
         this.statusText = '';
         this.responseURL = '';
@@ -1202,6 +1202,13 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
             this[h] = null;
     }
     get readyState() { return this.__state; }
+    get responseType() { return this.__responseType; }
+    set responseType(v) {
+        v = String(v);
+        if (['', 'arraybuffer', 'blob', 'document', 'json', 'text'].includes(v)) this.__responseType = v;
+    }
+    get withCredentials() { return this.__withCredentials; }
+    set withCredentials(v) { this.__withCredentials = !!v; }
     __fire(type, progress) {
         const e = progress ? new ProgressEvent(type, progress) : new Event(type);
         if (typeof this['on' + type] === 'function') this['on' + type].call(this, e);

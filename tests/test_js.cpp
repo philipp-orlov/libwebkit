@@ -267,6 +267,15 @@ int main()
         CHECK_EQ(h.run("const sv = document.createElementNS('http://www.w3.org/2000/svg', 'g'); sv.dataset.fooBar = 'z';"
                        " console.log(sv.getAttribute('data-foo-bar'), typeof Object.getOwnPropertyDescriptor(SVGElement.prototype, 'dataset').get)"),
                  "z function");
+        // Interface members are on the prototypes, where scripts that wrap them read them.
+        CHECK_EQ(h.run("const d = (C, p) => Object.getOwnPropertyDescriptor(C.prototype, p); const x = new XMLHttpRequest();"
+                       " d(XMLHttpRequest, 'responseType').set.call(x, 'json'); x.responseType = 'nope'; x.withCredentials = 1;"
+                       " const inp = document.createElement('input'); inp.required = true;"
+                       " console.log([x.responseType, x.withCredentials, d(HTMLCollection, 'length').get.call(document.body.children),"
+                       " typeof d(HTMLAnchorElement, 'ping').get, typeof d(HTMLMediaElement, 'currentSrc').get,"
+                       " inp.validity instanceof ValidityState, inp.validity.valid, inp.validity.valueMissing,"
+                       " d(ValidityState, 'valid').get.call(document.createElement('input').validity)].join())"),
+                 "json,true,1,function,function,true,false,true,true");
         // Media elements have empty track lists, one of each kind, that take listeners.
         CHECK_EQ(h.run("const v = document.createElement('video'), t = v.textTracks; t.addEventListener('change', () => {});"
                        " console.log([t === v.textTracks, t.length, t.getTrackById('x'), t instanceof TextTrackList, [...v.audioTracks].length,"

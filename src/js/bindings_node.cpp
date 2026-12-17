@@ -1375,6 +1375,8 @@ void Bindings::Impl::installNodes()
         };
         method(nodeListProto, "item", item, 1);
         method(collectionProto, "item", item, 1);
+        // (each collection has a length of its own: this one answers a call of the getter on a collection)
+        accessor(collectionProto, "length", [](CallInfo& c) { return Value(double(c.thisValue().length())); });
         method(collectionProto, "namedItem", [this](CallInfo& c) {
             const std::string name = c.arg(0).toString();
             const std::uint32_t n = c.thisValue().length();
@@ -1759,6 +1761,7 @@ void Bindings::Impl::installNodes()
             reflectString(a, "target", "target");
             reflectString(a, "rel", "rel");
             reflectString(a, "download", "download");
+            reflectString(a, "ping", "ping");
             reflectString(a, "hreflang", "hreflang");
             reflectString(a, "type", "type");
             reflectString(a, "referrerPolicy", "referrerpolicy");
@@ -1918,6 +1921,19 @@ void Bindings::Impl::installNodes()
             }
             e.document().stateChanged(e);
         };
+        // Two ValidityState objects: a value is valid, or a required value is missing.
+        Value validityProto;
+        makeClass("ValidityState", validityProto, Value());
+        for (const char* k : {"typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow",
+                              "stepMismatch", "badInput", "customError"})
+            accessor(validityProto, k, [](CallInfo&) { return Value(false); });
+        accessor(validityProto, "valueMissing", [](CallInfo& c) { return c.thisValue().get("__missing"); });
+        accessor(validityProto, "valid", [](CallInfo& c) { return Value(!c.thisValue().get("__missing").toBool()); });
+        Value valid = ctx.object(), missing = ctx.object();
+        for (Value* v : {&valid, &missing}) {
+            v->setPrototype(validityProto);
+            v->defineProperty("__missing", Value(v == &missing), script::PropertyFlags::Hidden);
+        }
         auto controlCommon = [&](Value& pr) {
             reflectString(pr, "name", "name");
             reflectBool(pr, "disabled", "disabled");
@@ -1939,20 +1955,9 @@ void Bindings::Impl::installNodes()
                 std::vector<Node*> nodes(out.begin(), out.end());
                 return nodeList(nodes);
             });
-            Value validity = ctx.object();
-            for (const char* k : {"valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow",
-                                  "rangeOverflow", "stepMismatch", "badInput", "customError"})
-                validity.set(k, Value(false));
-            validity.set("valid", Value(true));
-            accessor(pr, "validity", [validity, elementThis, valueOf, this](CallInfo& c) {
+            accessor(pr, "validity", [valid, missing, elementThis, valueOf](CallInfo& c) {
                 Element& e = elementThis(c);
-                const bool missing = e.hasAttribute(names::required) && valueOf(e).empty();
-                if (!missing)
-                    return validity;
-                Value v = ctx.object();
-                v.set("valueMissing", Value(true));
-                v.set("valid", Value(false));
-                return v;
+                return e.hasAttribute(names::required) && valueOf(e).empty() ? missing : valid;
             });
             accessor(pr, "validationMessage", [this](CallInfo&) { return str(""); });
             accessor(pr, "willValidate", [](CallInfo&) { return Value(true); });
@@ -2621,6 +2626,7 @@ void Bindings::Impl::installNodes()
                 makeClass(name, m, media);
             }
             reflectUrl(media, "src", "src");
+            accessor(media, "currentSrc", [](CallInfo& c) { return c.thisValue().get("src"); });
             reflectBool(media, "autoplay", "autoplay");
             reflectBool(media, "loop", "loop");
             reflectBool(media, "controls", "controls");
