@@ -484,7 +484,9 @@ void serializeTokens(const Token* tokens, std::size_t count, std::string& out)
                        type == TokenType::Percentage || type == TokenType::Hash || type == TokenType::AtKeyword;
             };
             const TokenType prev = tokens[k - 1].type;
-            if (wordLike(prev) && (wordLike(t.type) || t.type == TokenType::Function || t.type == TokenType::Url))
+            // "#" and "@" do not join the word before them ("i#a" is one compound selector).
+            const bool joins = wordLike(t.type) && t.type != TokenType::Hash && t.type != TokenType::AtKeyword;
+            if (wordLike(prev) && (joins || t.type == TokenType::Function || t.type == TokenType::Url))
                 out += ' ';
         }
         switch (t.type) {

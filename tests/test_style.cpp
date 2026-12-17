@@ -250,6 +250,12 @@ int main()
         CHECK_EQ(wide.value("span", "color"), "rgb(0, 255, 0)");
     }
     {
+        // An id after a class or a tag is in the same compound selector.
+        Page d("<i id=e class=c></i><i id=f></i>", ".c#e { width: 1px } i#f { width: 2px }");
+        CHECK_EQ(d.value("#e", "width"), "1px");
+        CHECK_EQ(d.value("#f", "width"), "2px");
+    }
+    {
         Page p("<div style='display:flex'><span>a</span></div><span style='float:left'>f</span>"
                "<table width=50% bgcolor=#ff0000><tr><td align=center>1</td></tr></table><font size=5 color=red>f</font>");
         CHECK_EQ(p.value("div > span", "display"), "block");
