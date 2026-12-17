@@ -277,7 +277,10 @@ struct Loader::Network
 
     Network() : loop(4096, 4096)
     {
-        client = std::make_unique<http::Client>(loop);
+        // HTTP/2 where the server takes it (ALPN): the requests to one origin share one connection.
+        http::ClientOptions options;
+        options.http2 = true;
+        client = std::make_unique<http::Client>(loop, std::move(options));
         thread = std::thread([this] { loop.run(); });
     }
 
