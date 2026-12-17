@@ -3145,20 +3145,24 @@ define('DOMStringList', DOMStringList);
         return { version: db.version, stores, all: !scope };
     };
 
-    // Events: a handler property, then the listeners; error and abort go on to the transaction and the database.
-    const fire = (target, event) => {
+    // Events: a handler property, then the listeners; error and abort go on to the transaction and the database (their
+    // target stays the request or the transaction).
+    const fire = (target, event, origin = target) => {
+        const own = (name, value) => Object.defineProperty(event, name, { value, configurable: true });
         const handler = target['on' + event.type];
+        own('target', origin);
         if (typeof handler === 'function') {
+            own('currentTarget', target);
             try { handler.call(target, event); } catch (e) { setTimeout(() => { throw e; }, 0); }
+            delete event.currentTarget;
         }
+        if (origin === target) delete event.target;
         target.dispatchEvent(event);
     };
     const fireUp = (targets, event) => {
-        const origin = targets[0];
         for (const t of targets) {
             if (event.cancelBubble) break;
-            if (t !== origin) Object.defineProperty(event, 'target', { value: origin, configurable: true });
-            fire(t, event);
+            fire(t, event, targets[0]);
         }
     };
 

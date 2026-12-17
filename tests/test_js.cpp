@@ -462,8 +462,8 @@ int main()
         h.run("const p = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });"
               "const out = []; (async () => {"
               " const open = indexedDB.open('db1', 2);"
-              " open.onupgradeneeded = (e) => { out.push('up' + e.oldVersion + '>' + e.newVersion);"
-              "  const s = open.result.createObjectStore('people', { keyPath: 'id', autoIncrement: true });"
+              " open.onupgradeneeded = (e) => { out.push('up' + e.oldVersion + '>' + e.newVersion + (e.target === open));"
+              "  const s = e.target.result.createObjectStore('people', { keyPath: 'id', autoIncrement: true });"
               "  s.createIndex('name', 'name'); s.createIndex('tags', 'tags', { multiEntry: true }); open.result.createObjectStore('kv'); };"
               " const db = await p(open);"
               " out.push(db.version, [...db.objectStoreNames].join('+'), Array.isArray(db.objectStoreNames), db.objectStoreNames.contains('kv'));"
@@ -472,6 +472,7 @@ int main()
               "  await p(people.put({ id: 10, name: 'c' })));"
               " await p(tx.objectStore('kv').put(new Uint8Array([1, 2]), [1, 'k'])); out.push(await p(people.add({ name: 'd' })));"
               " const dup = people.add({ id: 1, name: 'z' }); dup.onerror = (e) => { out.push(dup.error.name); e.preventDefault(); };"
+              " tx.addEventListener('error', (e) => out.push(e.target === dup && e.currentTarget === tx));"
               " await new Promise((res) => { tx.oncomplete = res; });"
               " tx = db.transaction('people'); const s = tx.objectStore('people');"
               " out.push((await p(s.get(2))).name, await p(s.count()), (await p(s.getAll(IDBKeyRange.bound(2, 10)))).map((r) => r.name).join(''),"
@@ -486,7 +487,7 @@ int main()
               " out.push(indexedDB.cmp(1, 'a'), indexedDB.cmp([1], 'a'), indexedDB.cmp(new Date(0), 5), indexedDB.cmp('b', 'a'));"
               " console.log(out.join()); })().catch((e) => console.log('E ' + e));");
         h.spin(300);
-        CHECK_EQ(h.joined(), "up0>2,2,kv+people,false,true,1,2,10,11,ConstraintError,a,4,ac,10,2,12,d11 c10 b1 a2,,4,VersionError,-1,1,1,1");
+        CHECK_EQ(h.joined(), "up0>2true,2,kv+people,false,true,1,2,10,11,ConstraintError,true,a,4,ac,10,2,12,d11 c10 b1 a2,,4,VersionError,-1,1,1,1");
         // The text goes a second after the change, or when the page goes.
         CHECK(h.stores["http://example.test#d"].empty());
         h.run("dispatchEvent(new Event('pagehide'))");
