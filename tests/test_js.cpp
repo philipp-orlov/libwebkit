@@ -256,6 +256,14 @@ int main()
                        " for (const n = q.attributes; n.length;) q.removeAttributeNode(n[0]);"
                        " console.log(m.length, first.value, first.ownerElement, q.attributes.item(0))"),
                  "2 true true 2 a+b [object NamedNodeMap] true|0 1 null null");
+        // SVG elements have an interface for each kind; document.implementation is one DOMImplementation.
+        CHECK_EQ(h.run("const ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg'),"
+                       " p = document.createElementNS(ns, 'path'), g = document.createElementNS(ns, 'linearGradient');"
+                       " const di = document.implementation; console.log([s instanceof SVGSVGElement, s instanceof SVGGraphicsElement,"
+                       " p instanceof SVGGeometryElement, p instanceof SVGElement, g instanceof SVGGradientElement,"
+                       " Object.prototype.toString.call(p), di === document.implementation, di instanceof DOMImplementation,"
+                       " di.createHTMLDocument('t').title].join())"),
+                 "true,true,true,true,true,[object SVGPathElement],true,true,t");
     }
     {
         // window.event is the event whose listener runs, also in a nested dispatch; undefined outside.

@@ -81,6 +81,8 @@ struct Bindings::Impl
         nodeListProto, collectionProto, eventProto, scriptTargetProto;
     Value contextProto, gradientProto, patternProto, path2dProto, textMetricsProto;  ///< of the canvas (bindings_canvas.cpp)
     std::unordered_map<const void*, Value> elementProtos;  ///< by the local name's atom data
+    std::unordered_map<const void*, Value> svgElementProtos;  ///< the same for SVG elements
+    Value domImplementation;  ///< document.implementation
     std::vector<Value> eventProtos;                        ///< by EventInterface
 
     ScriptTarget* windowTarget = nullptr;

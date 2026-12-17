@@ -76,8 +76,10 @@ Value Bindings::Impl::protoForElement(const Element& element)
 {
     if (CustomElementDefinition* def = definitionFor(element); def && upgrading == &element)
         return def->prototype;
-    if (element.ns() == Namespace::Svg)
-        return svgElementProto;
+    if (element.ns() == Namespace::Svg) {
+        auto it = svgElementProtos.find(element.localName().data());
+        return it != svgElementProtos.end() ? it->second : svgElementProto;
+    }
     if (element.ns() != Namespace::Html)
         return elementProto;
     auto it = elementProtos.find(element.localName().data());
@@ -1402,6 +1404,42 @@ void Bindings::Impl::installNodes()
         throwType("Illegal constructor");
     });
     makeClass("SVGElement", svgElementProto, elementProto);
+    // SVG elements: an interface for each kind (their members are SVGElement's).
+    {
+        Value graphics, geometry, gradient, textContent, textPositioning;
+        makeClass("SVGGraphicsElement", graphics, svgElementProto);
+        makeClass("SVGGeometryElement", geometry, graphics);
+        makeClass("SVGGradientElement", gradient, svgElementProto);
+        makeClass("SVGTextContentElement", textContent, graphics);
+        makeClass("SVGTextPositioningElement", textPositioning, textContent);
+        const struct
+        {
+            const char* name;
+            const char* tag;
+            const Value* parent;
+        } kinds[] = {
+            {"SVGSVGElement", "svg", &graphics}, {"SVGGElement", "g", &graphics}, {"SVGDefsElement", "defs", &graphics},
+            {"SVGUseElement", "use", &graphics}, {"SVGImageElement", "image", &graphics},
+            {"SVGSwitchElement", "switch", &graphics}, {"SVGForeignObjectElement", "foreignObject", &graphics},
+            {"SVGAElement", "a", &graphics}, {"SVGPathElement", "path", &geometry}, {"SVGRectElement", "rect", &geometry},
+            {"SVGCircleElement", "circle", &geometry}, {"SVGEllipseElement", "ellipse", &geometry},
+            {"SVGLineElement", "line", &geometry}, {"SVGPolylineElement", "polyline", &geometry},
+            {"SVGPolygonElement", "polygon", &geometry}, {"SVGTextElement", "text", &textPositioning},
+            {"SVGTSpanElement", "tspan", &textPositioning}, {"SVGTextPathElement", "textPath", &textContent},
+            {"SVGLinearGradientElement", "linearGradient", &gradient},
+            {"SVGRadialGradientElement", "radialGradient", &gradient}, {"SVGStopElement", "stop", &svgElementProto},
+            {"SVGSymbolElement", "symbol", &svgElementProto}, {"SVGClipPathElement", "clipPath", &svgElementProto},
+            {"SVGMaskElement", "mask", &svgElementProto}, {"SVGPatternElement", "pattern", &svgElementProto},
+            {"SVGMarkerElement", "marker", &svgElementProto}, {"SVGFilterElement", "filter", &svgElementProto},
+            {"SVGTitleElement", "title", &svgElementProto}, {"SVGDescElement", "desc", &svgElementProto},
+            {"SVGStyleElement", "style", &svgElementProto}, {"SVGScriptElement", "script", &svgElementProto},
+        };
+        for (const auto& k : kinds) {
+            Value proto;
+            makeClass(k.name, proto, *k.parent);
+            svgElementProtos[atoms.intern(k.tag).data()] = proto;
+        }
+    }
     {
         Value& p = htmlElementProto;
         auto reflectString = [&](Value& pr, const char* prop, const char* attr) {
@@ -2935,9 +2973,11 @@ void Bindings::Impl::installNodes()
             self.defineProperty("__fonts", v, script::PropertyFlags::None);
             return v;
         });
-        accessor(p, "implementation", [this](CallInfo&) {
-            Value impl = ctx.object();
-            impl.set("createHTMLDocument", ctx.function("createHTMLDocument", [this](CallInfo& c) -> Value {
+        Value implProto;
+        makeClass("DOMImplementation", implProto, Value());
+        {
+            Value& impl = implProto;
+            method(impl, "createHTMLDocument", [this](CallInfo& c) -> Value {
                 Document* d = new Document();
                 d->url = Url::parse("about:blank");
                 Value w = wrap(d);
@@ -2949,19 +2989,21 @@ void Bindings::Impl::installNodes()
                 if (c.size() && !c.arg(0).isUndefined())
                     d->setTitle(c.arg(0).toString());
                 return w;
-            }, 0));
-            impl.set("createDocument", ctx.function("createDocument", [this](CallInfo&) -> Value {
+            }, 0);
+            method(impl, "createDocument", [this](CallInfo&) -> Value {
                 Document* d = new Document();
                 d->url = Url::parse("about:blank");
                 d->contentType = "application/xml";
                 return wrap(d);
-            }, 0));
-            impl.set("createDocumentType", ctx.function("createDocumentType", [this](CallInfo& c) -> Value {
+            }, 0);
+            method(impl, "createDocumentType", [this](CallInfo& c) -> Value {
                 return wrap(new DocumentType(&host.document(), c.arg(0).toString()));
-            }, 3));
-            impl.set("hasFeature", ctx.function("hasFeature", [](CallInfo&) -> Value { return Value(true); }));
-            return impl;
-        });
+            }, 3);
+            method(impl, "hasFeature", [](CallInfo&) -> Value { return Value(true); });
+        }
+        domImplementation = ctx.object();
+        domImplementation.setPrototype(implProto);
+        accessor(p, "implementation", [this](CallInfo&) { return domImplementation; });
         method(p, "getElementById", [this, docThis](CallInfo& c) {
             return wrapOrNull(docThis(c).getElementById(c.arg(0).toString()));
         }, 1);
