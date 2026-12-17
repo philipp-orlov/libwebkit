@@ -1862,8 +1862,20 @@ performance.clearMarks = (name) => { for (let i = marks.length - 1; i >= 0; --i)
 performance.setResourceTimingBufferSize = () => {};
 performance.clearResourceTimings = () => {};
 performance.clearMeasures = (name) => { for (let i = marks.length - 1; i >= 0; --i) if (marks[i].entryType === 'measure' && (!name || marks[i].name === name)) marks.splice(i, 1); };
-// The old Navigation Timing interfaces: scripts read the type of navigation and compare it with the constants.
-class PerformanceTiming { toJSON() { return { navigationStart: this.navigationStart }; } }
+// The old Navigation Timing interfaces: scripts read the type of navigation and compare it with the constants. The
+// times are milliseconds since 1970: the network ones are not known (the start of the navigation), a time of the
+// document is 0 until it comes.
+const timingFields = ['navigationStart', 'unloadEventStart', 'unloadEventEnd', 'redirectStart', 'redirectEnd', 'fetchStart',
+    'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'secureConnectionStart', 'requestStart', 'responseStart',
+    'responseEnd', 'domLoading', ...Object.keys(navTimes)];
+class PerformanceTiming {
+    toJSON() { return Object.fromEntries(timingFields.map((name) => [name, this[name]])); }
+}
+for (const name of timingFields) {
+    const get = name in navTimes ? () => (navTimes[name] ? Math.round(performance.timeOrigin + navTimes[name]) : 0)
+        : /^(unload|redirect|secure)/.test(name) ? () => 0 : () => Math.round(performance.timeOrigin);
+    Object.defineProperty(PerformanceTiming.prototype, name, { get, enumerable: true, configurable: true });
+}
 class PerformanceNavigation { toJSON() { return { type: this.type, redirectCount: this.redirectCount }; } }
 for (const [name, value] of [['TYPE_NAVIGATE', 0], ['TYPE_RELOAD', 1], ['TYPE_BACK_FORWARD', 2], ['TYPE_RESERVED', 255]]) {
     Object.defineProperty(PerformanceNavigation, name, { value, enumerable: true });
@@ -1871,7 +1883,7 @@ for (const [name, value] of [['TYPE_NAVIGATE', 0], ['TYPE_RELOAD', 1], ['TYPE_BA
 }
 define('PerformanceTiming', PerformanceTiming);
 define('PerformanceNavigation', PerformanceNavigation);
-performance.timing = Object.assign(Object.create(PerformanceTiming.prototype), { navigationStart: performance.timeOrigin });
+performance.timing = Object.create(PerformanceTiming.prototype);
 performance.navigation = Object.assign(Object.create(PerformanceNavigation.prototype), { type: 0, redirectCount: 0 });
 performance.toJSON = () => ({ timeOrigin: performance.timeOrigin });
 const viewport = new EventTarget();

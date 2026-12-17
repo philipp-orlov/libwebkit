@@ -436,8 +436,13 @@ int main()
         Host h("<p></p>");
         CHECK_EQ(h.run("console.log(performance.navigation.type === PerformanceNavigation.TYPE_NAVIGATE, PerformanceNavigation.TYPE_RELOAD,"
                        " performance.navigation instanceof PerformanceNavigation, performance.timing instanceof PerformanceTiming,"
-                       " performance.timing.navigationStart === performance.timeOrigin)"),
+                       " performance.timing.navigationStart === Math.round(performance.timeOrigin))"),
                  "true 1 true true true");
+        // Its times: the start of the navigation for the network ones, 0 for what did not happen, a time once it happens.
+        CHECK_EQ(h.run("const pt = performance.timing, before = pt.loadEventEnd; dispatchEvent(new Event('load'));"
+                       " console.log(before, pt.loadEventEnd >= pt.navigationStart, pt.responseEnd === pt.navigationStart,"
+                       " pt.redirectStart, pt.secureConnectionStart, Object.keys(pt.toJSON()).length, Number.isInteger(pt.loadEventEnd))"),
+                 "0 true true 0 0 21 true");
     }
     {
         // DOMMatrix: from CSS text (as getComputedStyle gives it), the operations, a point through it.
