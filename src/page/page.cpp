@@ -1531,23 +1531,31 @@ LayoutBox* Page::updateLayout()
     const bool stylesValid = doc_->version == laidOutVersion_ && epoch_ == laidOutEpoch_;
     if (stylesValid && layoutEpoch_ == laidOutLayoutEpoch_)
         return layoutResult.root;
-    layoutResult = LayoutResult();
-    layoutArena_.reset();
-    if (stylesValid) {
-        // The styles stay; the boxes are about to be made again.
-        for (Node* n = doc_->firstChild(); n; n = n->traverseNextShadowIncluding())
-            if (Element* e = toElement(n))
-                e->box = nullptr;
-    } else {
-        std::vector<std::shared_ptr<css::StyleSheet>> sheets;
-        collectSheets(sheets);
-        StyleEnvironment env;
-        env.media = media();
-        env.minimumFontSize = config_.minimumFontSize;
-        styleArena_.reset();
-        StyleResolver(*doc_, env, styleArena_, sheets).resolveDocument();
+    // A layout that changes the size of a query container computes the styles again (at most twice more).
+    for (int pass = 0;; ++pass) {
+        layoutResult = LayoutResult();
+        layoutArena_.reset();
+        if (stylesValid && pass == 0) {
+            // The styles stay; the boxes are about to be made again.
+            for (Node* n = doc_->firstChild(); n; n = n->traverseNextShadowIncluding())
+                if (Element* e = toElement(n))
+                    e->box = nullptr;
+        } else {
+            std::vector<std::shared_ptr<css::StyleSheet>> sheets;
+            collectSheets(sheets);
+            StyleEnvironment env;
+            env.media = media();
+            env.minimumFontSize = config_.minimumFontSize;
+            env.containers = &containerSizes_;
+            styleArena_.reset();
+            StyleResolver resolver(*doc_, env, styleArena_, sheets);
+            resolver.resolveDocument();
+            usesContainerQueries_ = resolver.usesContainerQueries();
+        }
+        layoutResult = layoutDocument(*doc_, layoutArena_, platform_, viewportWidth(), viewportHeight());
+        if (!usesContainerQueries_ || !measureContainers() || pass == 2)
+            break;
     }
-    layoutResult = layoutDocument(*doc_, layoutArena_, platform_, viewportWidth(), viewportHeight());
     laidOutVersion_ = doc_->version;
     laidOutEpoch_ = epoch_;
     laidOutLayoutEpoch_ = layoutEpoch_;
@@ -1555,6 +1563,28 @@ LayoutBox* Page::updateLayout()
     needsPaint_ = true;
     laidOut_ = true;
     return layoutResult.root;
+}
+
+bool Page::measureContainers()
+{
+    std::unordered_map<const Element*, ContainerSize> sizes;
+    std::vector<Ref<Element>> refs;
+    for (Node* n = doc_->firstChild(); n; n = n->traverseNextShadowIncluding()) {
+        Element* e = toElement(n);
+        if (!e || !e->style || e->style->containerType == ContainerType::Normal || !e->box)
+            continue;
+        sizes[e] = ContainerSize{e->box->contentWidth(), e->box->contentHeight()};
+        refs.emplace_back(e);
+    }
+    const bool changed = sizes.size() != containerSizes_.size() ||
+                         std::any_of(sizes.begin(), sizes.end(), [&](const auto& kv) {
+                             auto it = containerSizes_.find(kv.first);
+                             return it == containerSizes_.end() || it->second.width != kv.second.width ||
+                                    it->second.height != kv.second.height;
+                         });
+    containerSizes_ = std::move(sizes);
+    containerRefs_ = std::move(refs);
+    return changed;
 }
 
 void Page::clampScroll()

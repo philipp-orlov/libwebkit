@@ -98,6 +98,7 @@ enum class Cursor : std::uint8_t { Auto, Default, Pointer, Text, Move, NotAllowe
 enum class WordBreak : std::uint8_t { Normal, BreakAll, KeepAll };
 enum class TextOverflow : std::uint8_t { Clip, Ellipsis };
 enum class ObjectFit : std::uint8_t { Fill, Contain, Cover, None, ScaleDown };
+enum class ContainerType : std::uint8_t { Normal, Size, InlineSize };
 enum class BackgroundRepeat : std::uint8_t { Repeat, RepeatX, RepeatY, NoRepeat };
 enum class BackgroundSizeKind : std::uint8_t { Lengths, Cover, Contain };
 enum class BackgroundClip : std::uint8_t { BorderBox, PaddingBox, ContentBox, Text };
@@ -368,6 +369,8 @@ struct ComputedStyle
     std::uint8_t lineClamp = 0;
     bool isLink = false;  ///< an <a href> or inside one (for the pointer and the status text)
     bool hasFilterOrClip = false;
+    ContainerType containerType = ContainerType::Normal;
+    const char* containerName = nullptr;  ///< the names, each between spaces (" a b "); null: none
 
     // Filled by layout: the font of this style.
     mutable platform::Font* font = nullptr;

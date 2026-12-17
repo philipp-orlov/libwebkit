@@ -3,8 +3,8 @@
 
 // Style sheets and declaration blocks. A sheet keeps its tokens; a declaration is a property and a range of them,
 // so the cascade reads values without parsing text again. Shorthands are split into longhands here, unless they
-// hold var(), which can only be resolved per element. Media queries, @supports, @import, @font-face, @layer and
-// CSS nesting are read; @keyframes, @container and @page are skipped.
+// hold var(), which can only be resolved per element. Media queries, @supports, @import, @font-face, @layer,
+// @container and CSS nesting are read; @keyframes and @page are skipped.
 #pragma once
 
 #include <deque>
@@ -138,6 +138,16 @@ struct StyleRule
     std::uint32_t declCount = 0;
     std::uint32_t condition = 0;  ///< index into StyleSheet::conditions; 0: none
     std::uint32_t layer = 0;      ///< index into StyleSheet::layers; 0: no layer
+    std::uint32_t container = 0;  ///< index into StyleSheet::containerQueries; 0: none
+};
+
+/// An @container rule: the rules in it apply when the nearest container of the name (any, when empty) has a size
+/// that meets the condition.
+struct ContainerQuery
+{
+    std::string name;
+    MediaQueryList media;     ///< width and height are those of the container's content box
+    std::uint32_t parent = 0;  ///< an @container around this one, which must hold too
 };
 
 struct ImportRule
@@ -167,6 +177,7 @@ struct StyleSheet
     std::vector<std::vector<MediaQueryList>> conditions{1};  ///< all lists of an entry must match
     /// The cascade layers by their full names ("a.b"), in the order they first come; entry 0 is "", no layer.
     std::vector<std::string> layers{1};
+    std::vector<ContainerQuery> containerQueries{1};  ///< entry 0: none
     std::vector<ImportRule> imports;
     std::vector<FontFaceRule> fontFaces;
     MediaQueryList media;  ///< from the media attribute of <link> or <style>

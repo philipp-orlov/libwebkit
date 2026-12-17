@@ -270,6 +270,19 @@ int main()
         // No CSS animations run: the page asks for reduced motion.
         CHECK_EQ(eval(view, "matchMedia('(prefers-reduced-motion: reduce)').matches + ' ' + matchMedia('(prefers-reduced-motion)').matches"),
                  std::string("\"true true\""));
+        // @container: the rules hold by the size of the nearest container (of the name) in the last layout.
+        CHECK_EQ(eval(view,
+                      "document.body.innerHTML = '<style>.k{container-type:inline-size;container-name:card} .w{width:600px}"
+                      " .n{width:300px} .x{display:block;width:10px;height:5px} @container card (width >= 400px) { .x { width: 20px } }"
+                      " @container (min-width: 500px) { @container card (inline-size < 1000px) { .x { height: 7px } } }"
+                      " @container other (width > 0) { .x { width: 1px } } .s{container: card / size; width:500px; height:50px}"
+                      " @container (height > 40px) { .y { display:block; width:30px } }</style>"
+                      "<div class=\"k w\"><i class=x id=x1></i></div><div class=\"k n\"><i class=x id=x2></i></div>"
+                      "<div class=s><b class=y id=y></b></div>';"
+                      "const box = id => { const r = document.getElementById(id).getBoundingClientRect(); return r.width + 'x' + r.height; };"
+                      "const cs = getComputedStyle(document.querySelector('.s'));"
+                      "[box('x1'), box('x2'), box('y'), cs.containerType, cs.containerName].join(' ')"),
+                 std::string("\"20x7 10x5 30x0 size card\""));
         // element.click(): a checkbox changes before the listeners run (and back when one cancels), a summary opens
         // its details, a label clicks its control.
         CHECK_EQ(eval(view,

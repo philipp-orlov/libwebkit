@@ -1694,6 +1694,30 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
             return false;
         s.objectFit = ObjectFit(k);
         return true;
+    case P::ContainerType:
+        k = keyword(t, n, {"normal", "size", "inline-size"});
+        if (k < 0)
+            return false;
+        s.containerType = ContainerType(k);
+        return true;
+    case P::ContainerName: {
+        if (keyword(t, n, {"none"}) == 0) {
+            s.containerName = nullptr;
+            return true;
+        }
+        std::string names = " ";
+        for (std::size_t i = 0; i < n; ++i) {
+            if (isWs(t[i]))
+                continue;
+            if (t[i].type != TokenType::Ident || isCssWide(t + i, 1) || isIdent(t[i], "none") || isIdent(t[i], "and") ||
+                isIdent(t[i], "or") || isIdent(t[i], "not"))
+                return false;
+            names += t[i].text;
+            names += ' ';
+        }
+        s.containerName = arenaString(c.arena, names);
+        return true;
+    }
     case P::AspectRatio: {
         if (keyword(t, n, {"auto"}) == 0) {
             s.aspectRatio = 0;
@@ -1977,6 +2001,8 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::TableLayout: d.tableLayoutFixed = s.tableLayoutFixed; break;
     case P::CaptionSide: d.captionBottom = s.captionBottom; break;
     case P::ObjectFit: d.objectFit = s.objectFit; break;
+    case P::ContainerType: d.containerType = s.containerType; break;
+    case P::ContainerName: d.containerName = s.containerName; break;
     case P::AspectRatio: d.aspectRatio = s.aspectRatio; break;
     case P::Direction: d.rtl = s.rtl; break;
     case P::UserSelect: d.userSelectNone = s.userSelectNone; break;
@@ -2406,6 +2432,7 @@ struct StyleResolver::Impl
     };
     std::vector<LayerNode> layers{1};
     std::vector<std::uint32_t> layerRank{0};  ///< by node: a higher rank wins for normal declarations
+    bool usesContainers = false;
     float rootFontSize = 16;
     Url documentUrl;
 
@@ -2497,6 +2524,8 @@ struct StyleResolver::Impl
         }
         if (sheet.layers.size() > 1)
             rankLayers();
+        if (sheet.containerQueries.size() > 1)
+            usesContainers = true;
         std::vector<BucketKey> keys;
         sheets.push_back(SheetEntry{&sheet, std::vector<std::int8_t>(sheet.conditions.size(), -1)});
         sheets.back().conditions[0] = 1;
@@ -2539,6 +2568,46 @@ struct StyleResolver::Impl
                 }
             }
         }
+    }
+
+    /// The nearest ancestor of `e` that is a query container of the name (any, when empty), in the flat tree.
+    static const Element* queryContainer(const Element& e, const std::string& name)
+    {
+        const Node* n = &e;
+        while (true) {
+            const Node* p = n->parent();
+            if (p && p->isShadowRoot())
+                p = static_cast<const DocumentFragment*>(p)->host();
+            const Element* a = p ? toElement(const_cast<Node*>(p)) : nullptr;
+            if (!a)
+                return nullptr;
+            const ComputedStyle* s = a->style;
+            if (s && s->containerType != ContainerType::Normal &&
+                (name.empty() || (s->containerName && std::strstr(s->containerName, (" " + name + " ").c_str()))))
+                return a;
+            n = a;
+        }
+    }
+
+    /// Does an @container rule (and those around it) hold for `e`?
+    bool containerHolds(const css::StyleSheet& sheet, std::uint32_t index, const Element& e)
+    {
+        for (; index; index = sheet.containerQueries[index].parent) {
+            const css::ContainerQuery& q = sheet.containerQueries[index];
+            const Element* c = queryContainer(e, q.name);
+            if (!c || !env.containers)
+                return false;
+            auto it = env.containers->find(c);
+            if (it == env.containers->end())
+                return false;
+            css::MediaEnvironment m = env.media;
+            m.width = it->second.width;
+            // An inline-size container has no height to query.
+            m.height = c->style->containerType == ContainerType::Size ? it->second.height : std::nanf("");
+            if (!css::evaluate(q.media, m))
+                return false;
+        }
+        return true;
     }
 
     bool conditionHolds(const RuleRef& r)
@@ -2606,7 +2675,8 @@ struct StyleResolver::Impl
             for (const RuleRef& r : list) {
                 if (filter && !filter->mayMatch(*r.selector))
                     continue;
-                if (!conditionHolds(r) || !css::matches(*r.selector, e, context))
+                if (!conditionHolds(r) || (r.rule->container && !containerHolds(*sheets[r.sheet].sheet, r.rule->container, e)) ||
+                    !css::matches(*r.selector, e, context))
                     continue;
                 std::vector<const RuleRef*>* into = nullptr;
                 switch (r.selector->pseudoElement) {
@@ -3178,6 +3248,11 @@ ComputedStyle* StyleResolver::inheritOnly(const ComputedStyle& parent)
     return s;
 }
 
+bool StyleResolver::usesContainerQueries() const
+{
+    return impl_->usesContainers;
+}
+
 const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyle* parent)
 {
     Impl& m = *impl_;
@@ -3398,6 +3473,11 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
         return n[int(id == P::OverflowX ? s.overflowX : s.overflowY)];
     }
     case P::ZIndex: return s.zIndexAuto ? "auto" : std::to_string(s.zIndex);
+    case P::ContainerType: {
+        static const char* n[] = {"normal", "size", "inline-size"};
+        return n[int(s.containerType)];
+    }
+    case P::ContainerName: return s.containerName ? std::string(trimSpace(s.containerName)) : "none";
     case P::Opacity: return formatNumber(s.opacity);
     case P::Top: return lengthText(s.top);
     case P::Right: return lengthText(s.right);

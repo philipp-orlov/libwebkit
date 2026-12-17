@@ -313,6 +313,7 @@ private:
         }
         if (rule && s_.decls.size() > declStart) {
             rule->layer = layer_;
+            rule->container = container_;
             rule->declBegin = std::uint32_t(declStart);
             rule->declCount = std::uint32_t(s_.decls.size() - declStart);
             s_.rules.push_back(std::move(*rule));
@@ -363,6 +364,21 @@ private:
         } else if (name == "supports") {
             if (supports(preludeBegin, preludeEnd))
                 inner(condition);
+        } else if (name == "container") {
+            // [name] <condition>: the condition reads as a media query, on the size of the container.
+            ContainerQuery query;
+            std::size_t c = skipSpace(t(), preludeBegin, preludeEnd);
+            if (c < preludeEnd && t()[c].type == TokenType::Ident && !equalsIgnoringCase(t()[c].text, "not")) {
+                query.name = t()[c].text;
+                ++c;
+            }
+            parseMediaQueryList(t().data() + c, preludeEnd - c, query.media);
+            query.parent = container_;
+            s_.containerQueries.push_back(std::move(query));
+            const std::uint32_t outer = container_;
+            container_ = std::uint32_t(s_.containerQueries.size() - 1);
+            inner(condition);
+            container_ = outer;
         } else if (name == "layer") {
             const std::vector<std::string> names = layerNames(preludeBegin, preludeEnd);
             const std::uint32_t outer = layer_;
@@ -374,7 +390,7 @@ private:
         } else if (name == "font-face") {
             fontFace(k + 1, close);
         }
-        // @keyframes, @container, @page, @property, @counter-style, @starting-style: skipped.
+        // @keyframes, @page, @property, @counter-style, @starting-style: skipped.
         return close + 1;
     }
 
@@ -567,6 +583,7 @@ private:
     AtomTable& atoms_;
     std::uint32_t layer_ = 0;  ///< the layer of the rules being read: an index into StyleSheet::layers
     std::uint32_t anonymousLayers_ = 0;
+    std::uint32_t container_ = 0;  ///< the @container of the rules being read: an index into containerQueries
 };
 
 // --------------------------------------------------------------------------------------------------- media ---
@@ -643,9 +660,10 @@ MediaFeature::Name featureName(std::string_view name, MediaFeature::Op& op)
         op = MediaFeature::Op::Le;
         n = n.substr(12);
     }
-    if (n == "width" || n == "device-width")
+    // inline-size and block-size: of a container (horizontal writing only).
+    if (n == "width" || n == "device-width" || n == "inline-size")
         return N::Width;
-    if (n == "height" || n == "device-height")
+    if (n == "height" || n == "device-height" || n == "block-size")
         return N::Height;
     if (n == "aspect-ratio" || n == "device-aspect-ratio")
         return N::AspectRatio;

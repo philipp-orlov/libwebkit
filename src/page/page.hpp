@@ -21,6 +21,7 @@
 #include "mem/arena.hpp"
 #include "net/loader.hpp"
 #include "page/image_resource.hpp"
+#include "style/resolver.hpp"
 #include "webkit/webkit.hpp"
 
 namespace webkit {
@@ -249,6 +250,12 @@ private:
     std::uint64_t epoch_ = 1, laidOutEpoch_ = 0;
     /// Changes that need a new layout but keep the styles (an image arrived).
     std::uint64_t layoutEpoch_ = 1, laidOutLayoutEpoch_ = 0;
+    /// The query containers' sizes in the last layout, for the @container rules; the elements are kept alive so
+    /// their addresses are not reused.
+    std::unordered_map<const Element*, ContainerSize> containerSizes_;
+    std::vector<Ref<Element>> containerRefs_;
+    bool usesContainerQueries_ = false;
+    bool measureContainers();
     css::MediaEnvironment media_;
     DisplayList displayList_;
     bool frameScheduled_ = false;

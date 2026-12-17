@@ -755,6 +755,22 @@ bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, 
         return pair(t, begin, count, P::AlignContent, P::JustifyContent, emit);
     case P::PlaceSelf:
         return pair(t, begin, count, P::AlignSelf, P::JustifySelf, emit);
+    case P::Container: {
+        // <name> [ / <type> ]: the type is normal when it is not given.
+        auto v = values(t, begin, count);
+        std::size_t slash = v.size();
+        for (std::size_t k = 0; k < v.size(); ++k)
+            if (t[v[k].first].type == TokenType::Delim && t[v[k].first].delim == '/')
+                slash = k;
+        if (slash == 0 || slash + 1 == v.size() || (slash < v.size() && slash + 2 != v.size()))
+            return false;
+        emit(P::ContainerName, v[0].first, v[slash - 1].second - v[0].first);
+        if (slash < v.size())
+            emit(P::ContainerType, v[slash + 1].first, v[slash + 1].second - v[slash + 1].first);
+        else
+            emit(P::ContainerType, identToken(t, "normal"), 1);
+        return true;
+    }
     case P::GridColumn:
         return slashPair(t, begin, count, P::GridColumnStart, P::GridColumnEnd, emit);
     case P::GridRow:

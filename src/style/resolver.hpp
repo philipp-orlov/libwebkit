@@ -7,6 +7,7 @@
 #pragma once
 
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 #include "css/parser.hpp"
@@ -18,11 +19,21 @@ namespace webkit {
 class Document;
 class Element;
 
+/// The content-box size of a query container in the last layout.
+struct ContainerSize
+{
+    float width = 0;
+    float height = 0;
+};
+using ContainerSizes = std::unordered_map<const Element*, ContainerSize>;
+
 struct StyleEnvironment
 {
     css::MediaEnvironment media;
     float rootFontSize = 16;
     float minimumFontSize = 0;
+    /// The sizes that @container rules query; a container that is not here (not laid out yet) meets no query.
+    const ContainerSizes* containers = nullptr;
 };
 
 class StyleResolver
@@ -41,6 +52,9 @@ public:
     ComputedStyle* inheritOnly(const ComputedStyle& parent);
 
     static const ComputedStyle& initialStyle();
+
+    /// True when a sheet has @container rules: their result can change with the sizes of the last layout.
+    bool usesContainerQueries() const;
 
     struct Impl;
 
