@@ -264,6 +264,11 @@ int main()
                        " Object.prototype.toString.call(p), di === document.implementation, di instanceof DOMImplementation,"
                        " di.createHTMLDocument('t').title].join())"),
                  "true,true,true,true,true,[object SVGPathElement],true,true,t");
+        // Media elements have empty track lists, one of each kind, that take listeners.
+        CHECK_EQ(h.run("const v = document.createElement('video'), t = v.textTracks; t.addEventListener('change', () => {});"
+                       " console.log([t === v.textTracks, t.length, t.getTrackById('x'), t instanceof TextTrackList, [...v.audioTracks].length,"
+                       " Object.prototype.toString.call(v.videoTracks)].join())"),
+                 "true,0,,true,0,[object VideoTrackList]");
     }
     {
         // window.event is the event whose listener runs, also in a nested dispatch; undefined outside.

@@ -1801,6 +1801,36 @@ function enNumberToLocale(n, options) {
     } }.normalize);
 }
 
+// ------------------------------------------------------------------------------------------- media tracks ---
+// Media do not play: each media element has empty lists of tracks (one of each kind, for its listeners).
+{
+    const key = {};
+    for (const [prop, name] of [['textTracks', 'TextTrackList'], ['audioTracks', 'AudioTrackList'], ['videoTracks', 'VideoTrackList']]) {
+        const lists = new WeakMap();
+        const List = { [name]: class extends EventTarget {
+            constructor(k) {
+                if (k !== key) throw new TypeError('Illegal constructor');
+                super();
+                this.onchange = this.onaddtrack = this.onremovetrack = null;
+            }
+            get length() { return 0; }
+            getTrackById() { return null; }
+            *[Symbol.iterator]() {}
+            get [Symbol.toStringTag]() { return name; }
+        } }[name];
+        define(name, List);
+        Object.defineProperty(HTMLMediaElement.prototype, prop, {
+            get() {
+                let l = lists.get(this);
+                if (!l) lists.set(this, (l = new List(key)));
+                return l;
+            },
+            configurable: true,
+            enumerable: true,
+        });
+    }
+}
+
 // ------------------------------------------------------------------------------------------- cookieStore ---
 // The Cookie Store API on document.cookie: the names and values of the cookies that the page can read.
 {
