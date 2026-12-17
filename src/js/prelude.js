@@ -186,7 +186,12 @@ class CSSStyleSheet {
                 start = i + 1;
             }
         }
-        for (const r of this.__rules) list.push({ cssText: r, type: 1, selectorText: r.slice(0, r.indexOf('{')).trim() });
+        // The inserted rules are kept last first.
+        for (let i = this.__rules.length - 1; i >= 0; --i) {
+            const cssText = this.__rules[i].trim();
+            list.push(cssText[0] === '@' ? { cssText, type: 1 }
+                : { cssText, type: 1, selectorText: cssText.slice(0, cssText.indexOf('{')).trim() });
+        }
         return list;
     }
     get rules() { return this.cssRules; }

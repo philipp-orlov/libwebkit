@@ -262,6 +262,14 @@ int main()
                  "click,true,inner,true undefined|5");
     }
     {
+        // The rules of insertRule are in cssRules in the order of their indexes.
+        Host h("<style id=s></style><p class=a>x</p>");
+        CHECK_EQ(h.run("const sh = document.getElementById('s').sheet; sh.insertRule('@media (min-width: 0px){.a{color:red}}', 0);"
+                       " sh.insertRule('.a{display:grid}', 1); sh.insertRule('.b{}', 0);"
+                       " console.log([...sh.cssRules].map((r) => r.selectorText || r.cssText.slice(0, 6)).join(), sh.cssRules.length)"),
+                 ".b,@media,.a 3");
+    }
+    {
         // window.name holds a string.
         Host h("<p>x</p>");
         CHECK_EQ(h.run("window.name = 45; const a = typeof name + ' ' + name.match(/4/)[0]; name = null;"
