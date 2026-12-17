@@ -201,6 +201,22 @@ int main()
                  "true a b a b [object SVGAnimatedString] true|svg http://www.w3.org/2000/svg 0 0 4 4 path true");
     }
     {
+        // The interfaces of the lazy parts of the prelude are accessors on the global until a script reads one: then
+        // the part runs and they are its values. A write replaces one; crypto.subtle makes its part too.
+        Host h("<p>x</p>");
+        CHECK_EQ(h.run("const kind = (n) => typeof Object.getOwnPropertyDescriptor(globalThis, n).get;"
+                       " const lazy = ['XMLHttpRequest', 'TreeWalker', 'NodeFilter', 'DOMMatrix', 'indexedDB', 'cookieStore', 'CryptoKey'];"
+                       " const before = lazy.map(kind).join();"
+                       " const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);"
+                       " const m = new DOMMatrix([1, 0, 0, 1, 5, 6]);"
+                       " console.log(before, w.nextNode().localName, kind('TreeWalker'), kind('NodeFilter'), m.f, kind('DOMMatrix'),"
+                       " kind('XMLHttpRequest'), typeof crypto.subtle.digest, kind('CryptoKey'), 'indexedDB' in window,"
+                       " Object.keys(window).includes('indexedDB'));"
+                       " window.XMLHttpRequest = 5; console.log(XMLHttpRequest, kind('XMLHttpRequestEventTarget'))"),
+                 "function,function,function,function,function,function,function p undefined undefined 6 undefined function"
+                 " function undefined true false|5 undefined");
+    }
+    {
         // crypto.subtle.digest: SHA-1 and SHA-2.
         Host h("<p>x</p>");
         CHECK_EQ(h.run("const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');"

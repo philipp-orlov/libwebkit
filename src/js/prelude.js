@@ -9,6 +9,26 @@
 const hidden = (object, name, value) =>
     Object.defineProperty(object, name, { value, writable: true, configurable: true, enumerable: false });
 const define = (name, value) => hidden(global, name, value);
+// Interfaces a page may never use: their code runs at the first read or write of one of `names` (of the global), and
+// defines them all. Until then each name is an accessor, and the functions of that code cost a context nothing. Gives
+// what runs the code (once).
+const lazy = (names, init) => {
+    let done = false;
+    const load = () => {
+        if (done) return;
+        done = true;
+        for (const name of names) delete global[name];
+        init();
+    };
+    for (const name of names)
+        Object.defineProperty(global, name, {
+            get() { load(); return global[name]; },
+            set(value) { load(); define(name, value); },
+            configurable: true,
+            enumerable: false,
+        });
+    return load;
+};
 // An event at a target that a script of the prelude makes (a FileReader, a Worker): its handler property, then its
 // listeners. The handler sees the target; `origin` is the target of an event that goes on from it (IndexedDB).
 const fireAt = (target, event, origin = target) => {
@@ -1297,164 +1317,166 @@ define('Response', Response);
 define('fetch', fetch);
 
 // ----------------------------------------------------------------------------------------- XMLHttpRequest ---
-class XMLHttpRequestEventTarget extends EventTarget {}
-class XMLHttpRequest extends XMLHttpRequestEventTarget {
-    constructor() {
-        super();
-        hidden(this, '__state', 0);
-        hidden(this, '__headers', []);
-        hidden(this, '__response', null);
-        hidden(this, '__responseHeaders', []);
-        hidden(this, '__id', 0);
-        hidden(this, '__send', false);
-        hidden(this, '__responseType', '');
-        hidden(this, '__withCredentials', false);
-        this.timeout = 0;
-        this.status = 0;
-        this.statusText = '';
-        this.responseURL = '';
-        this.upload = new XMLHttpRequestEventTarget();
-        for (const h of ['onreadystatechange', 'onload', 'onerror', 'onabort', 'ontimeout', 'onloadstart', 'onloadend', 'onprogress'])
-            this[h] = null;
-    }
-    get readyState() { return this.__state; }
-    get responseType() { return this.__responseType; }
-    set responseType(v) {
-        v = String(v);
-        if (['', 'arraybuffer', 'blob', 'document', 'json', 'text'].includes(v)) this.__responseType = v;
-    }
-    get withCredentials() { return this.__withCredentials; }
-    set withCredentials(v) { this.__withCredentials = !!v; }
-    __fire(type, progress) {
-        fireAt(this, progress ? new ProgressEvent(type, progress) : new Event(type));
-    }
-    __setState(s) { this.__state = s; this.__fire('readystatechange'); }
-    open(method, url, async = true) {
-        if (async === false) console.warn('Synchronous XMLHttpRequest is not supported; the request runs asynchronously.');
-        if (this.__id) global.__abort(this.__id);
-        this.__method = String(method).toUpperCase();
-        this.__url = new URL(String(url), baseUrl()).href;
-        this.__headers = [];
-        this.__response = null;
-        this.status = 0;
-        this.__send = false;
-        this.__setState(1);
-    }
-    setRequestHeader(name, value) {
-        if (this.__state !== 1 || this.__send) throw new DOMException('The object is in an invalid state.', 'InvalidStateError');
-        this.__headers.push(String(name), String(value));
-    }
-    overrideMimeType(type) { this.__mime = type; }
-    send(body = null) {
-        if (this.__state !== 1 || this.__send) throw new DOMException('The object is in an invalid state.', 'InvalidStateError');
-        this.__send = true;
-        let bytes = null;
-        const headers = new Headers();
-        for (let i = 0; i + 1 < this.__headers.length; i += 2) headers.append(this.__headers[i], this.__headers[i + 1]);
-        if (body !== null && this.__method !== 'GET' && this.__method !== 'HEAD') {
-            if (body instanceof FormData) {
-                const m = multipart(body);
-                bytes = m.bytes;
-                if (!headers.has('content-type')) headers.set('content-type', m.type);
-            } else if (body instanceof Document) {
-                bytes = encoder.encode(body.documentElement ? body.documentElement.outerHTML : '');
-            } else {
-                bytes = bodyBytes(body);
-                const type = contentTypeFor(body);
-                if (type && !headers.has('content-type')) headers.set('content-type', type);
-            }
+lazy(['XMLHttpRequest', 'XMLHttpRequestEventTarget'], () => {
+    class XMLHttpRequestEventTarget extends EventTarget {}
+    class XMLHttpRequest extends XMLHttpRequestEventTarget {
+        constructor() {
+            super();
+            hidden(this, '__state', 0);
+            hidden(this, '__headers', []);
+            hidden(this, '__response', null);
+            hidden(this, '__responseHeaders', []);
+            hidden(this, '__id', 0);
+            hidden(this, '__send', false);
+            hidden(this, '__responseType', '');
+            hidden(this, '__withCredentials', false);
+            this.timeout = 0;
+            this.status = 0;
+            this.statusText = '';
+            this.responseURL = '';
+            this.upload = new XMLHttpRequestEventTarget();
+            for (const h of ['onreadystatechange', 'onload', 'onerror', 'onabort', 'ontimeout', 'onloadstart', 'onloadend', 'onprogress'])
+                this[h] = null;
         }
-        const list = [];
-        for (const [k, v] of headers) list.push(k, v);
-        this.__fire('loadstart', { loaded: 0, total: 0 });
-        const credentials = this.withCredentials || sameOrigin(this.__url);
-        let timer = 0;
-        this.__id = global.__load(this.__method, this.__url, list, bytes, credentials,
-            (status, statusText, headerList, data, url, redirected, error) => {
-                clearTimeout(timer);
-                this.__id = 0;
-                if (error) {
+        get readyState() { return this.__state; }
+        get responseType() { return this.__responseType; }
+        set responseType(v) {
+            v = String(v);
+            if (['', 'arraybuffer', 'blob', 'document', 'json', 'text'].includes(v)) this.__responseType = v;
+        }
+        get withCredentials() { return this.__withCredentials; }
+        set withCredentials(v) { this.__withCredentials = !!v; }
+        __fire(type, progress) {
+            fireAt(this, progress ? new ProgressEvent(type, progress) : new Event(type));
+        }
+        __setState(s) { this.__state = s; this.__fire('readystatechange'); }
+        open(method, url, async = true) {
+            if (async === false) console.warn('Synchronous XMLHttpRequest is not supported; the request runs asynchronously.');
+            if (this.__id) global.__abort(this.__id);
+            this.__method = String(method).toUpperCase();
+            this.__url = new URL(String(url), baseUrl()).href;
+            this.__headers = [];
+            this.__response = null;
+            this.status = 0;
+            this.__send = false;
+            this.__setState(1);
+        }
+        setRequestHeader(name, value) {
+            if (this.__state !== 1 || this.__send) throw new DOMException('The object is in an invalid state.', 'InvalidStateError');
+            this.__headers.push(String(name), String(value));
+        }
+        overrideMimeType(type) { this.__mime = type; }
+        send(body = null) {
+            if (this.__state !== 1 || this.__send) throw new DOMException('The object is in an invalid state.', 'InvalidStateError');
+            this.__send = true;
+            let bytes = null;
+            const headers = new Headers();
+            for (let i = 0; i + 1 < this.__headers.length; i += 2) headers.append(this.__headers[i], this.__headers[i + 1]);
+            if (body !== null && this.__method !== 'GET' && this.__method !== 'HEAD') {
+                if (body instanceof FormData) {
+                    const m = multipart(body);
+                    bytes = m.bytes;
+                    if (!headers.has('content-type')) headers.set('content-type', m.type);
+                } else if (body instanceof Document) {
+                    bytes = encoder.encode(body.documentElement ? body.documentElement.outerHTML : '');
+                } else {
+                    bytes = bodyBytes(body);
+                    const type = contentTypeFor(body);
+                    if (type && !headers.has('content-type')) headers.set('content-type', type);
+                }
+            }
+            const list = [];
+            for (const [k, v] of headers) list.push(k, v);
+            this.__fire('loadstart', { loaded: 0, total: 0 });
+            const credentials = this.withCredentials || sameOrigin(this.__url);
+            let timer = 0;
+            this.__id = global.__load(this.__method, this.__url, list, bytes, credentials,
+                (status, statusText, headerList, data, url, redirected, error) => {
+                    clearTimeout(timer);
+                    this.__id = 0;
+                    if (error) {
+                        this.__state = 4;
+                        this.__fire('readystatechange');
+                        this.__fire('error', { loaded: 0, total: 0 });
+                        this.__fire('loadend', { loaded: 0, total: 0 });
+                        return;
+                    }
+                    this.status = status;
+                    this.statusText = statusText;
+                    this.responseURL = url;
+                    this.__responseHeaders = headerList;
+                    this.__response = data;
+                    this.__setState(2);
+                    this.__setState(3);
+                    this.__setState(4);
+                    const p = { lengthComputable: true, loaded: data.length, total: data.length };
+                    this.__fire('progress', p);
+                    this.__fire('load', p);
+                    this.__fire('loadend', p);
+                });
+            if (this.timeout > 0) {
+                timer = setTimeout(() => {
+                    if (!this.__id) return;
+                    global.__abort(this.__id);
+                    this.__id = 0;
                     this.__state = 4;
                     this.__fire('readystatechange');
-                    this.__fire('error', { loaded: 0, total: 0 });
+                    this.__fire('timeout', { loaded: 0, total: 0 });
                     this.__fire('loadend', { loaded: 0, total: 0 });
-                    return;
-                }
-                this.status = status;
-                this.statusText = statusText;
-                this.responseURL = url;
-                this.__responseHeaders = headerList;
-                this.__response = data;
-                this.__setState(2);
-                this.__setState(3);
-                this.__setState(4);
-                const p = { lengthComputable: true, loaded: data.length, total: data.length };
-                this.__fire('progress', p);
-                this.__fire('load', p);
-                this.__fire('loadend', p);
-            });
-        if (this.timeout > 0) {
-            timer = setTimeout(() => {
-                if (!this.__id) return;
+                }, this.timeout);
+            }
+        }
+        abort() {
+            if (this.__id) {
                 global.__abort(this.__id);
                 this.__id = 0;
                 this.__state = 4;
                 this.__fire('readystatechange');
-                this.__fire('timeout', { loaded: 0, total: 0 });
+                this.__fire('abort', { loaded: 0, total: 0 });
                 this.__fire('loadend', { loaded: 0, total: 0 });
-            }, this.timeout);
+            }
+            this.__state = 0;
+        }
+        getResponseHeader(name) {
+            name = String(name).toLowerCase();
+            const values = [];
+            for (let i = 0; i + 1 < this.__responseHeaders.length; i += 2)
+                if (this.__responseHeaders[i] === name) values.push(this.__responseHeaders[i + 1]);
+            return values.length ? values.join(', ') : null;
+        }
+        getAllResponseHeaders() {
+            let out = '';
+            for (let i = 0; i + 1 < this.__responseHeaders.length; i += 2)
+                out += this.__responseHeaders[i] + ': ' + this.__responseHeaders[i + 1] + '\r\n';
+            return out;
+        }
+        get responseText() {
+            if (this.responseType !== '' && this.responseType !== 'text')
+                throw new DOMException('responseText is only for the text response type.', 'InvalidStateError');
+            return this.__response ? global.__decode(this.__response, '') : '';
+        }
+        get responseXML() {
+            if (!this.__response) return null;
+            return new DOMParser().parseFromString(this.responseText, 'text/html');
+        }
+        get response() {
+            if (this.__state !== 4 || !this.__response) return this.responseType === '' || this.responseType === 'text' ? '' : null;
+            switch (this.responseType) {
+            case 'arraybuffer': return this.__response.slice().buffer;
+            case 'blob': return new Blob([this.__response], { type: this.getResponseHeader('content-type') || '' });
+            case 'json': try { return JSON.parse(global.__decode(this.__response, '')); } catch { return null; }
+            case 'document': return this.responseXML;
+            default: return global.__decode(this.__response, '');
+            }
         }
     }
-    abort() {
-        if (this.__id) {
-            global.__abort(this.__id);
-            this.__id = 0;
-            this.__state = 4;
-            this.__fire('readystatechange');
-            this.__fire('abort', { loaded: 0, total: 0 });
-            this.__fire('loadend', { loaded: 0, total: 0 });
-        }
-        this.__state = 0;
+    for (const [name, value] of [['UNSENT', 0], ['OPENED', 1], ['HEADERS_RECEIVED', 2], ['LOADING', 3], ['DONE', 4]]) {
+        XMLHttpRequest[name] = value;
+        XMLHttpRequest.prototype[name] = value;
     }
-    getResponseHeader(name) {
-        name = String(name).toLowerCase();
-        const values = [];
-        for (let i = 0; i + 1 < this.__responseHeaders.length; i += 2)
-            if (this.__responseHeaders[i] === name) values.push(this.__responseHeaders[i + 1]);
-        return values.length ? values.join(', ') : null;
-    }
-    getAllResponseHeaders() {
-        let out = '';
-        for (let i = 0; i + 1 < this.__responseHeaders.length; i += 2)
-            out += this.__responseHeaders[i] + ': ' + this.__responseHeaders[i + 1] + '\r\n';
-        return out;
-    }
-    get responseText() {
-        if (this.responseType !== '' && this.responseType !== 'text')
-            throw new DOMException('responseText is only for the text response type.', 'InvalidStateError');
-        return this.__response ? global.__decode(this.__response, '') : '';
-    }
-    get responseXML() {
-        if (!this.__response) return null;
-        return new DOMParser().parseFromString(this.responseText, 'text/html');
-    }
-    get response() {
-        if (this.__state !== 4 || !this.__response) return this.responseType === '' || this.responseType === 'text' ? '' : null;
-        switch (this.responseType) {
-        case 'arraybuffer': return this.__response.slice().buffer;
-        case 'blob': return new Blob([this.__response], { type: this.getResponseHeader('content-type') || '' });
-        case 'json': try { return JSON.parse(global.__decode(this.__response, '')); } catch { return null; }
-        case 'document': return this.responseXML;
-        default: return global.__decode(this.__response, '');
-        }
-    }
-}
-for (const [name, value] of [['UNSENT', 0], ['OPENED', 1], ['HEADERS_RECEIVED', 2], ['LOADING', 3], ['DONE', 4]]) {
-    XMLHttpRequest[name] = value;
-    XMLHttpRequest.prototype[name] = value;
-}
-define('XMLHttpRequest', XMLHttpRequest);
-define('XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);
+    define('XMLHttpRequest', XMLHttpRequest);
+    define('XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);
+});
 
 // -------------------------------------------------------------------------------------------- DOMParser ---
 class DOMParser {
@@ -1569,97 +1591,99 @@ define('Selection', Selection);
 define('getSelection', () => selection);
 
 // ---------------------------------------------------------------------------------- TreeWalker, NodeIterator ---
-const NodeFilter = {
-    FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 0x1, SHOW_ATTRIBUTE: 0x2,
-    SHOW_TEXT: 0x4, SHOW_CDATA_SECTION: 0x8, SHOW_PROCESSING_INSTRUCTION: 0x40, SHOW_COMMENT: 0x80,
-    SHOW_DOCUMENT: 0x100, SHOW_DOCUMENT_TYPE: 0x200, SHOW_DOCUMENT_FRAGMENT: 0x400,
-};
-define('NodeFilter', NodeFilter);
-function acceptNode(walker, node) {
-    if (!(walker.whatToShow & (1 << (node.nodeType - 1)))) return NodeFilter.FILTER_SKIP;
-    const f = walker.filter;
-    if (!f) return NodeFilter.FILTER_ACCEPT;
-    return typeof f === 'function' ? f(node) : f.acceptNode(node);
-}
-class TreeWalker {
-    constructor(root, whatToShow = NodeFilter.SHOW_ALL, filter = null) {
-        this.root = root; this.whatToShow = whatToShow >>> 0; this.filter = filter; this.currentNode = root;
+lazy(['NodeFilter', 'TreeWalker', 'NodeIterator'], () => {
+    const NodeFilter = {
+        FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 0x1, SHOW_ATTRIBUTE: 0x2,
+        SHOW_TEXT: 0x4, SHOW_CDATA_SECTION: 0x8, SHOW_PROCESSING_INSTRUCTION: 0x40, SHOW_COMMENT: 0x80,
+        SHOW_DOCUMENT: 0x100, SHOW_DOCUMENT_TYPE: 0x200, SHOW_DOCUMENT_FRAGMENT: 0x400,
+    };
+    define('NodeFilter', NodeFilter);
+    function acceptNode(walker, node) {
+        if (!(walker.whatToShow & (1 << (node.nodeType - 1)))) return NodeFilter.FILTER_SKIP;
+        const f = walker.filter;
+        if (!f) return NodeFilter.FILTER_ACCEPT;
+        return typeof f === 'function' ? f(node) : f.acceptNode(node);
     }
-    __next(node, skipChildren) {
-        if (!skipChildren && node.firstChild) return node.firstChild;
-        while (node && node !== this.root) {
-            if (node.nextSibling) return node.nextSibling;
-            node = node.parentNode;
+    class TreeWalker {
+        constructor(root, whatToShow = NodeFilter.SHOW_ALL, filter = null) {
+            this.root = root; this.whatToShow = whatToShow >>> 0; this.filter = filter; this.currentNode = root;
         }
-        return null;
-    }
-    nextNode() {
-        let node = this.currentNode, skip = false;
-        for (;;) {
-            node = this.__next(node, skip);
-            if (!node) return null;
-            const r = acceptNode(this, node);
-            skip = r === NodeFilter.FILTER_REJECT;
-            if (r === NodeFilter.FILTER_ACCEPT) return (this.currentNode = node);
-        }
-    }
-    previousNode() {
-        let node = this.currentNode;
-        while (node && node !== this.root) {
-            let prev = node.previousSibling;
-            if (prev) {
-                while (prev.lastChild && acceptNode(this, prev) !== NodeFilter.FILTER_REJECT) prev = prev.lastChild;
-                node = prev;
-            } else {
+        __next(node, skipChildren) {
+            if (!skipChildren && node.firstChild) return node.firstChild;
+            while (node && node !== this.root) {
+                if (node.nextSibling) return node.nextSibling;
                 node = node.parentNode;
             }
-            if (node && acceptNode(this, node) === NodeFilter.FILTER_ACCEPT) return (this.currentNode = node);
+            return null;
         }
-        return null;
-    }
-    parentNode() {
-        let node = this.currentNode;
-        while (node && node !== this.root) {
-            node = node.parentNode;
-            if (node && acceptNode(this, node) === NodeFilter.FILTER_ACCEPT) return (this.currentNode = node);
+        nextNode() {
+            let node = this.currentNode, skip = false;
+            for (;;) {
+                node = this.__next(node, skip);
+                if (!node) return null;
+                const r = acceptNode(this, node);
+                skip = r === NodeFilter.FILTER_REJECT;
+                if (r === NodeFilter.FILTER_ACCEPT) return (this.currentNode = node);
+            }
         }
-        return null;
-    }
-    firstChild() {
-        for (let c = this.currentNode.firstChild; c; c = c.nextSibling)
-            if (acceptNode(this, c) === NodeFilter.FILTER_ACCEPT) return (this.currentNode = c);
-        return null;
-    }
-    lastChild() {
-        for (let c = this.currentNode.lastChild; c; c = c.previousSibling)
-            if (acceptNode(this, c) === NodeFilter.FILTER_ACCEPT) return (this.currentNode = c);
-        return null;
-    }
-    nextSibling() {
-        for (let c = this.currentNode.nextSibling; c; c = c.nextSibling)
-            if (acceptNode(this, c) === NodeFilter.FILTER_ACCEPT) return (this.currentNode = c);
-        return null;
-    }
-    previousSibling() {
-        for (let c = this.currentNode.previousSibling; c; c = c.previousSibling)
-            if (acceptNode(this, c) === NodeFilter.FILTER_ACCEPT) return (this.currentNode = c);
-        return null;
-    }
-}
-class NodeIterator extends TreeWalker {
-    constructor(root, whatToShow, filter) { super(root, whatToShow, filter); hidden(this, '__first', true); }
-    nextNode() {
-        if (this.__first) {
-            this.__first = false;
-            if (acceptNode(this, this.root) === NodeFilter.FILTER_ACCEPT) return this.root;
+        previousNode() {
+            let node = this.currentNode;
+            while (node && node !== this.root) {
+                let prev = node.previousSibling;
+                if (prev) {
+                    while (prev.lastChild && acceptNode(this, prev) !== NodeFilter.FILTER_REJECT) prev = prev.lastChild;
+                    node = prev;
+                } else {
+                    node = node.parentNode;
+                }
+                if (node && acceptNode(this, node) === NodeFilter.FILTER_ACCEPT) return (this.currentNode = node);
+            }
+            return null;
         }
-        return super.nextNode();
+        parentNode() {
+            let node = this.currentNode;
+            while (node && node !== this.root) {
+                node = node.parentNode;
+                if (node && acceptNode(this, node) === NodeFilter.FILTER_ACCEPT) return (this.currentNode = node);
+            }
+            return null;
+        }
+        firstChild() {
+            for (let c = this.currentNode.firstChild; c; c = c.nextSibling)
+                if (acceptNode(this, c) === NodeFilter.FILTER_ACCEPT) return (this.currentNode = c);
+            return null;
+        }
+        lastChild() {
+            for (let c = this.currentNode.lastChild; c; c = c.previousSibling)
+                if (acceptNode(this, c) === NodeFilter.FILTER_ACCEPT) return (this.currentNode = c);
+            return null;
+        }
+        nextSibling() {
+            for (let c = this.currentNode.nextSibling; c; c = c.nextSibling)
+                if (acceptNode(this, c) === NodeFilter.FILTER_ACCEPT) return (this.currentNode = c);
+            return null;
+        }
+        previousSibling() {
+            for (let c = this.currentNode.previousSibling; c; c = c.previousSibling)
+                if (acceptNode(this, c) === NodeFilter.FILTER_ACCEPT) return (this.currentNode = c);
+            return null;
+        }
     }
-    get referenceNode() { return this.currentNode; }
-    detach() {}
-}
-define('TreeWalker', TreeWalker);
-define('NodeIterator', NodeIterator);
+    class NodeIterator extends TreeWalker {
+        constructor(root, whatToShow, filter) { super(root, whatToShow, filter); hidden(this, '__first', true); }
+        nextNode() {
+            if (this.__first) {
+                this.__first = false;
+                if (acceptNode(this, this.root) === NodeFilter.FILTER_ACCEPT) return this.root;
+            }
+            return super.nextNode();
+        }
+        get referenceNode() { return this.currentNode; }
+        detach() {}
+    }
+    define('TreeWalker', TreeWalker);
+    define('NodeIterator', NodeIterator);
+});
 Document.prototype.createTreeWalker = function (root, what, filter) { return new TreeWalker(root, what, filter); };
 Document.prototype.createNodeIterator = function (root, what, filter) { return new NodeIterator(root, what, filter); };
 
@@ -2176,7 +2200,7 @@ define('PublicKeyCredential', PublicKeyCredential);
 
 // ------------------------------------------------------------------------------------------- cookieStore ---
 // The Cookie Store API on document.cookie: the names and values of the cookies that the page can read.
-{
+lazy(['CookieChangeEvent', 'CookieStore', 'cookieStore'], () => {
     const key = {};
     const options = (name, value) => (typeof name === 'object' && name !== null ? name : { name, value });
     const write = o => {
@@ -2233,7 +2257,7 @@ define('PublicKeyCredential', PublicKeyCredential);
     define('CookieChangeEvent', CookieChangeEvent);
     define('CookieStore', CookieStore);
     define('cookieStore', new CookieStore(key));
-}
+});
 
 // -------------------------------------------------------------------------------------- the rest, small ---
 define('BroadcastChannel', class BroadcastChannel extends EventTarget {
@@ -2747,710 +2771,716 @@ define('structuredClone', function structuredClone(value) {
 {
     const native = global.__crypto;
     delete global.__crypto;
-    const fail = (name, message) => new DOMException(message, name);
-    const notSupported = (what) => fail('NotSupportedError', `${what} is not supported.`);
-    const dataError = () => fail('DataError', 'The key data is not valid.');
-    const access = (what) => fail('InvalidAccessError', what);
-    const copy = (data) => {
-        if (data instanceof ArrayBuffer) return new Uint8Array(data.slice(0));
-        if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
-        throw new TypeError('The data is not an ArrayBuffer or a view of one.');
-    };
-    const blockBits = { 'SHA-1': 512, 'SHA-256': 512, 'SHA-384': 1024, 'SHA-512': 1024 };
-    const hashBits = { 'SHA-1': 160, 'SHA-256': 256, 'SHA-384': 384, 'SHA-512': 512 };
-    const supported = ['AES-GCM', 'AES-CTR', 'HMAC', 'Ed25519', 'X25519', 'ECDSA', 'RSASSA-PKCS1-v1_5', 'PBKDF2', 'HKDF'];
-    const names = {};
-    for (const n of [...supported, ...Object.keys(blockBits)]) names[n.toUpperCase()] = n;
-    const hashOf = (h) => {
-        if (h === undefined) throw new TypeError('The algorithm has no hash.');
-        const n = names[String(typeof h === 'object' && h !== null ? h.name : h).toUpperCase()];
-        if (!(n in blockBits)) throw notSupported(`The hash '${h?.name ?? h}'`);
-        return n;
-    };
-    // An algorithm as a dictionary with its canonical name (and its hash, by name), of one of `supported`.
-    const normalize = (algorithm) => {
-        const a = typeof algorithm === 'string' ? { name: algorithm } : algorithm;
-        if (a === null || typeof a !== 'object') throw new TypeError('The algorithm is not an object or a name.');
-        const name = names[String(a.name).toUpperCase()];
-        if (!supported.includes(name)) throw notSupported(`The algorithm '${a.name}'`);
-        const r = { ...a, name };
-        if (a.hash !== undefined) r.hash = hashOf(a.hash);
-        return r;
-    };
-
-    // Keys. The bytes of each are in `material`, out of the reach of scripts.
-    const token = Symbol();
-    const material = new WeakMap();
-    class CryptoKey {
-        #type; #extractable; #algorithm; #usages;
-        constructor(t, type, extractable, algorithm, usages, data) {
-            if (t !== token) throw new TypeError('Illegal constructor');
-            this.#type = type;
-            this.#extractable = !!extractable;
-            this.#algorithm = algorithm;
-            this.#usages = usages;
-            material.set(this, data);
-        }
-        get type() { return this.#type; }
-        get extractable() { return this.#extractable; }
-        get algorithm() { return this.#algorithm; }
-        get usages() { return this.#usages; }
-    }
-    const usagesOf = {
-        'AES-GCM': { secret: ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'] },
-        'AES-CTR': { secret: ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'] },
-        HMAC: { secret: ['sign', 'verify'] },
-        Ed25519: { private: ['sign'], public: ['verify'] },
-        X25519: { private: ['deriveKey', 'deriveBits'], public: [] },
-        ECDSA: { public: ['verify'] },
-        'RSASSA-PKCS1-v1_5': { public: ['verify'] },
-        PBKDF2: { secret: ['deriveKey', 'deriveBits'] },
-        HKDF: { secret: ['deriveKey', 'deriveBits'] },
-    };
-    const makeKey = (type, extractable, algorithm, usages, data) => {
-        usages = [...new Set([...usages].map(String))];
-        const ok = usagesOf[algorithm.name][type] ?? [];
-        for (const u of usages) if (!ok.includes(u)) throw fail('SyntaxError', `Cannot create a key with the usage '${u}'.`);
-        if (type !== 'public' && usages.length === 0) throw fail('SyntaxError', 'Usages cannot be empty when creating a key.');
-        return new CryptoKey(token, type, extractable, algorithm, usages, data);
-    };
-    // The key for an operation: of the algorithm `name` and with `usage`.
-    const keyFor = (key, name, usage) => {
-        if (!(key instanceof CryptoKey)) throw new TypeError('The key is not a CryptoKey.');
-        if (key.algorithm.name !== name) throw access(`The key is not a key of ${name}.`);
-        if (!key.usages.includes(usage)) throw access(`The key does not permit the operation '${usage}'.`);
-        return material.get(key);
-    };
-
-    // Base64url (JWK) and DER (spki and pkcs8).
-    const b64u = (b) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    const unb64u = (s) => {
-        if (typeof s !== 'string' || /[^A-Za-z0-9_-]/.test(s)) throw dataError();
-        return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
-    };
-    const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
-    const unhex = (s) => Uint8Array.from(s.match(/../g), (h) => parseInt(h, 16));
-    const der = (b) => {  // the elements in `b`: [tag, content]
-        const r = [];
-        for (let at = 0; at < b.length;) {
-            if (at + 2 > b.length) throw dataError();
-            const tag = b[at];
-            let size = b[at + 1], start = at + 2;
-            if (size & 0x80) {
-                const n = size & 0x7f;
-                if (n < 1 || n > 3) throw dataError();
-                size = 0;
-                for (let i = 0; i < n; i++) size = size * 256 + (b[start++] ?? 0);
-            }
-            if (start + size > b.length) throw dataError();
-            r.push([tag, b.subarray(start, start + size)]);
-            at = start + size;
-        }
-        return r;
-    };
-    const tlv = (tag, ...parts) => {
-        const size = parts.reduce((n, p) => n + p.length, 0);
-        const head = size < 128 ? [tag, size] : size < 256 ? [tag, 0x81, size] : [tag, 0x82, size >> 8, size & 255];
-        const r = new Uint8Array(head.length + size);
-        r.set(head);
-        let at = head.length;
-        for (const p of parts) r.set(p, (at += p.length) - p.length);
-        return r;
-    };
-    const one = (b, tag) => {
-        const items = der(b);
-        if (items.length !== 1 || items[0][0] !== tag) throw dataError();
-        return items[0][1];
-    };
-    const stripZeros = (b) => { let i = 0; while (i < b.length - 1 && b[i] === 0) i++; return b.slice(i); };
-    const integer = (b) => { b = stripZeros(b); return tlv(2, ...(b[0] & 0x80 ? [Uint8Array.of(0)] : []), b); };
-    const oids = { '2b6570': 'Ed25519', '2b656e': 'X25519', '2a8648ce3d0201': 'ECDSA', '2a864886f70d010101': 'RSASSA-PKCS1-v1_5' };
-    const curves = { 'P-256': '2a8648ce3d030107', 'P-384': '2b81040022', 'P-521': '2b81040023' };
-    const pointBytes = { 'P-256': 65, 'P-384': 97, 'P-521': 133 };
-    const spkiOf = (b) => {
-        const [[algTag, alg], [bitsTag, bits], ...rest] = der(one(b, 0x30));
-        const [[oidTag, oid], param] = der(alg);
-        if (algTag !== 0x30 || bitsTag !== 3 || oidTag !== 6 || rest.length || bits[0] !== 0) throw dataError();
-        return { name: oids[hex(oid)], curve: param?.[0] === 6 ? hex(param[1]) : '', key: bits.subarray(1) };
-    };
-    const spki = (name, key, curve) => {
-        const oid = Object.keys(oids).find((k) => oids[k] === name);
-        const param = name === 'ECDSA' ? [tlv(6, unhex(curves[curve]))] : name === 'RSASSA-PKCS1-v1_5' ? [Uint8Array.of(5, 0)] : [];
-        return tlv(0x30, tlv(0x30, tlv(6, unhex(oid)), ...param), tlv(3, Uint8Array.of(0), key));
-    };
-    const pkcs8Of = (b, name) => {
-        const [[vTag], [algTag, alg], [keyTag, key]] = der(one(b, 0x30));
-        if (vTag !== 2 || algTag !== 0x30 || keyTag !== 4 || oids[hex(one(alg, 6))] !== name) throw dataError();
-        const secret = one(key, 4);
-        if (secret.length !== 32) throw dataError();
-        return secret;
-    };
-    const pkcs8 = (name, secret) => {
-        const oid = Object.keys(oids).find((k) => oids[k] === name);
-        return tlv(0x30, Uint8Array.of(2, 1, 0), tlv(0x30, tlv(6, unhex(oid))), tlv(4, tlv(4, secret)));
-    };
-
-    // importKey, the part of each algorithm: → the key.
-    const jwkAlg = {
-        'AES-GCM': (bits) => `A${bits}GCM`, 'AES-CTR': (bits) => `A${bits}CTR`,
-        HMAC: (bits, hash) => 'HS' + hash.slice(4),
-        'RSASSA-PKCS1-v1_5': (bits, hash) => 'RS' + hash.slice(4),
-    };
-    const importAs = (a, format, data, extractable, usages) => {
-        const name = a.name;
-        const jwk = format === 'jwk' ? data : null;
-        if (jwk) {
-            if (jwk.ext === false && extractable) throw dataError();
-            if (Array.isArray(jwk.key_ops) && usages.some((u) => !jwk.key_ops.includes(u))) throw dataError();
-        }
-        const want = (kty) => { if (jwk.kty !== kty) throw dataError(); };
-        if (name === 'AES-GCM' || name === 'AES-CTR' || name === 'HMAC') {
-            if (format !== 'raw' && format !== 'jwk') throw notSupported(`The format '${format}' for ${name}`);
-            if (name === 'HMAC' && a.hash === undefined) throw new TypeError('The algorithm has no hash.');
-            if (jwk) want('oct');
-            const bytes = jwk ? unb64u(jwk.k) : data;
-            const bits = bytes.length * 8;
-            if (jwk && jwk.alg !== undefined && jwk.alg !== jwkAlg[name](bits, a.hash)) throw dataError();
-            if (name === 'HMAC') {
-                const length = a.length === undefined ? bits : Number(a.length);
-                if (bits === 0 || length > bits || length <= bits - 8) throw dataError();
-                return makeKey('secret', extractable, { name, hash: { name: a.hash }, length }, usages, { bytes });
-            }
-            if (bits === 192) throw notSupported('An AES key of 192 bits');
-            if (bits !== 128 && bits !== 256) throw dataError();
-            return makeKey('secret', extractable, { name, length: bits }, usages, { bytes });
-        }
-        if (name === 'PBKDF2' || name === 'HKDF') {
-            if (format !== 'raw') throw notSupported(`The format '${format}' for ${name}`);
-            if (extractable) throw fail('SyntaxError', `A key of ${name} cannot be extractable.`);
-            return makeKey('secret', false, { name }, usages, { bytes: data });
-        }
-        if (name === 'Ed25519' || name === 'X25519') {
-            const publicOf = (secret) => new Uint8Array(native(name === 'Ed25519' ? 'ed25519-public' : 'x25519-public', secret));
-            let pub, secret;
-            if (format === 'raw') pub = data;
-            else if (format === 'spki') {
-                const s = spkiOf(data);
-                if (s.name !== name) throw dataError();
-                pub = s.key;
-            } else if (format === 'pkcs8') {
-                secret = pkcs8Of(data, name);
-            } else {
-                want('OKP');
-                if (jwk.crv !== name) throw dataError();
-                pub = unb64u(jwk.x);
-                if (jwk.d !== undefined) {
-                    secret = unb64u(jwk.d);
-                    if (secret.length !== 32 || hex(publicOf(secret)) !== hex(pub)) throw dataError();
-                }
-            }
-            if (secret) return makeKey('private', extractable, { name }, usages, { secret, pub: publicOf(secret) });
-            if (pub.length !== 32) throw dataError();
-            return makeKey('public', true, { name }, usages, { pub: pub.slice() });
-        }
-        if (name === 'ECDSA') {
-            const curve = a.namedCurve;
-            if (!(curve in curves)) throw curve === undefined ? new TypeError('The algorithm has no namedCurve.') : notSupported(`The curve '${curve}'`);
-            let point;
-            if (format === 'raw') point = data;
-            else if (format === 'spki') {
-                const s = spkiOf(data);
-                if (s.name !== name || s.curve !== curves[curve]) throw dataError();
-                point = s.key;
-            } else if (format === 'jwk') {
-                want('EC');
-                if (jwk.crv !== curve) throw dataError();
-                if (jwk.d !== undefined) throw notSupported('A private key of ECDSA');
-                const x = unb64u(jwk.x), y = unb64u(jwk.y);
-                point = Uint8Array.of(4, ...x, ...y);
-            } else throw notSupported('A private key of ECDSA');
-            if (point[0] !== 4) throw notSupported('A compressed point');
-            if (point.length !== pointBytes[curve]) throw dataError();
-            return makeKey('public', true, { name, namedCurve: curve }, usages, { point: point.slice() });
-        }
-        // RSASSA-PKCS1-v1_5
-        if (a.hash === undefined) throw new TypeError('The algorithm has no hash.');
-        if (a.hash !== 'SHA-256' && a.hash !== 'SHA-512') throw notSupported(`RSA with the hash ${a.hash}`);
-        let n, e;
-        if (format === 'spki') {
-            const s = spkiOf(data);
-            if (s.name !== name) throw dataError();
-            const [[nTag, nb], [eTag, eb]] = der(one(s.key, 0x30));
-            if (nTag !== 2 || eTag !== 2) throw dataError();
-            n = stripZeros(nb);
-            e = stripZeros(eb);
-        } else if (format === 'jwk') {
-            want('RSA');
-            if (jwk.d !== undefined) throw notSupported('A private key of RSA');
-            if (jwk.alg !== undefined && jwk.alg !== jwkAlg[name](0, a.hash)) throw dataError();
-            n = stripZeros(unb64u(jwk.n));
-            e = stripZeros(unb64u(jwk.e));
-        } else throw notSupported(`The format '${format}' for ${name}`);
-        return makeKey('public', true, { name, modulusLength: n.length * 8, publicExponent: e, hash: { name: a.hash } }, usages,
-                       { n, e });
-    };
-    const importKey = (format, keyData, algorithm, extractable, usages) => {
-        const a = normalize(algorithm);
-        if (format === 'jwk') {
-            if (keyData === null || typeof keyData !== 'object') throw new TypeError('The key data is not a JsonWebKey.');
-        } else if (format === 'raw' || format === 'spki' || format === 'pkcs8') {
-            keyData = copy(keyData);
-        } else {
-            throw new TypeError(`The format '${format}' is not one of raw, spki, pkcs8 and jwk.`);
-        }
-        try {
-            return importAs(a, format, keyData, extractable, [...usages].map(String));
-        } catch (e) {
-            throw e instanceof DOMException || e instanceof TypeError && /algorithm|format/.test(e.message) ? e : dataError();
-        }
-    };
-
-    const exportKey = (format, key) => {
-        if (!(key instanceof CryptoKey)) throw new TypeError('The key is not a CryptoKey.');
-        if (!key.extractable) throw access('The key is not extractable.');
-        const m = material.get(key), a = key.algorithm, name = a.name;
-        const no = () => notSupported(`The format '${format}' for this key`);
-        if (format === 'jwk') {
-            const r = { key_ops: key.usages.slice(), ext: true };
-            if (m.bytes) Object.assign(r, { kty: 'oct', k: b64u(m.bytes), alg: jwkAlg[name](m.bytes.length * 8, a.hash?.name) });
-            else if (m.pub) Object.assign(r, { kty: 'OKP', crv: name, x: b64u(m.pub) }, m.secret ? { d: b64u(m.secret) } : {});
-            else if (m.point) {
-                const half = (m.point.length - 1) / 2;
-                Object.assign(r, { kty: 'EC', crv: a.namedCurve, x: b64u(m.point.subarray(1, 1 + half)), y: b64u(m.point.subarray(1 + half)) });
-            } else Object.assign(r, { kty: 'RSA', n: b64u(m.n), e: b64u(m.e), alg: jwkAlg[name](0, a.hash.name) });
-            return r;
-        }
-        let out;
-        if (format === 'raw') {
-            if (key.type === 'private') throw no();
-            out = m.bytes ?? m.pub ?? m.point;
-            if (!out) throw no();
-        } else if (format === 'spki') {
-            if (key.type !== 'public') throw no();
-            out = m.point ? spki(name, m.point, a.namedCurve) : m.pub ? spki(name, m.pub) : spki(name, tlv(0x30, integer(m.n), integer(m.e)));
-        } else if (format === 'pkcs8') {
-            if (key.type !== 'private') throw no();
-            out = pkcs8(name, m.secret);
-        } else {
-            throw new TypeError(`The format '${format}' is not one of raw, spki, pkcs8 and jwk.`);
-        }
-        return out.slice().buffer;
-    };
-
-    const generateKey = (algorithm, extractable, usages) => {
-        const a = normalize(algorithm), name = a.name;
-        usages = [...usages].map(String);
-        const random = (bytes) => new Uint8Array(native('random', bytes));
-        if (name === 'AES-GCM' || name === 'AES-CTR') {
-            const bits = Number(a.length);
-            if (bits === 192) throw notSupported('An AES key of 192 bits');
-            if (bits !== 128 && bits !== 256) throw fail('OperationError', 'The length of an AES key must be 128, 192 or 256 bits.');
-            return importAs(a, 'raw', random(bits / 8), extractable, usages);
-        }
-        if (name === 'HMAC') {
-            const bits = a.length === undefined ? blockBits[hashOf(a.hash)] : Number(a.length);
-            if (!bits) throw fail('OperationError', 'The length of an HMAC key cannot be 0.');
-            if (bits % 8) throw notSupported('An HMAC key of a length that is not whole bytes');
-            return importAs(a, 'raw', random(bits / 8), extractable, usages);
-        }
-        if (name === 'Ed25519' || name === 'X25519') {
-            const ok = usagesOf[name];
-            for (const u of usages)
-                if (!ok.private.includes(u) && !ok.public.includes(u)) throw fail('SyntaxError', `Cannot create a key with the usage '${u}'.`);
-            const secret = random(32);
-            const pub = new Uint8Array(native(name === 'Ed25519' ? 'ed25519-public' : 'x25519-public', secret));
-            return {
-                publicKey: makeKey('public', true, { name }, usages.filter((u) => ok.public.includes(u)), { pub }),
-                privateKey: makeKey('private', extractable, { name }, usages.filter((u) => ok.private.includes(u)), { secret, pub }),
-            };
-        }
-        throw notSupported(`Generating a key of ${name}`);
-    };
-
-    const sign = (algorithm, key, data) => {
-        const a = normalize(algorithm), m = keyFor(key, a.name, 'sign');
-        data = copy(data);
-        if (a.name === 'HMAC') return native('hmac', key.algorithm.hash.name, m.bytes, data);
-        if (a.name === 'Ed25519') return native('ed25519-sign', m.secret, data);
-        throw notSupported(`Signing with ${a.name}`);
-    };
-    const curveHash = { 'P-256': 'SHA-256', 'P-384': 'SHA-384', 'P-521': 'SHA-512' };
-    const verify = (algorithm, key, signature, data) => {
-        const a = normalize(algorithm), m = keyFor(key, a.name, 'verify');
-        signature = copy(signature);
-        data = copy(data);
-        if (a.name === 'HMAC') return native('hmac-verify', key.algorithm.hash.name, m.bytes, data, signature);
-        if (a.name === 'Ed25519') return native('ed25519-verify', m.pub, data, signature);
-        if (a.name === 'ECDSA') {
-            const curve = key.algorithm.namedCurve;
-            if (hashOf(a.hash) !== curveHash[curve]) throw notSupported(`ECDSA on ${curve} with ${a.hash}`);
-            return native('ecdsa-verify', curve, m.point, data, signature);
-        }
-        if (a.name === 'RSASSA-PKCS1-v1_5') return native('rsa-verify', key.algorithm.hash.name, m.n, m.e, data, signature);
-        throw notSupported(`Verifying with ${a.name}`);
-    };
-
-    // encrypt and decrypt, and wrapKey and unwrapKey on them: `usage` is the one the key needs.
-    const cipher = (algorithm, key, data, usage, seal) => {
-        const a = normalize(algorithm), m = keyFor(key, a.name, usage);
-        data = copy(data);
-        if (a.name === 'AES-GCM') {
-            const iv = copy(a.iv);
-            if (iv.length !== 12) throw notSupported('An iv of other than 12 bytes');
-            if (a.tagLength !== undefined && Number(a.tagLength) !== 128) throw notSupported('A tag of other than 128 bits');
-            const extra = a.additionalData === undefined ? new Uint8Array(0) : copy(a.additionalData);
-            if (seal) return native('gcm-seal', m.bytes, iv, extra, data);
-            const r = data.length < 16 ? null : native('gcm-open', m.bytes, iv, extra, data);
-            if (r === null) throw fail('OperationError', 'The data could not be decrypted.');
-            return r;
-        }
-        if (a.name === 'AES-CTR') {
-            const counter = copy(a.counter), length = Number(a.length);
-            if (counter.length !== 16 || !(length >= 1 && length <= 128)) throw fail('OperationError', 'The counter or its length is not valid.');
-            return native('ctr', m.bytes, counter, length, data);
-        }
-        throw notSupported(`Encryption with ${a.name}`);
-    };
-
-    // deriveBits, and deriveKey on it.
-    const derive = (algorithm, key, length, usage) => {
-        const a = normalize(algorithm), m = keyFor(key, a.name, usage);
-        const whole = () => {
-            if (length === null || length === undefined || length % 8) throw fail('OperationError', 'The length must be a multiple of 8.');
+    let subtle = null;
+    const load = lazy(['CryptoKey', 'SubtleCrypto'], () => {
+        const fail = (name, message) => new DOMException(message, name);
+        const notSupported = (what) => fail('NotSupportedError', `${what} is not supported.`);
+        const dataError = () => fail('DataError', 'The key data is not valid.');
+        const access = (what) => fail('InvalidAccessError', what);
+        const copy = (data) => {
+            if (data instanceof ArrayBuffer) return new Uint8Array(data.slice(0));
+            if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+            throw new TypeError('The data is not an ArrayBuffer or a view of one.');
         };
-        if (a.name === 'PBKDF2') {
-            whole();
-            const iterations = Number(a.iterations);
-            if (!(iterations >= 1)) throw fail('OperationError', 'The iterations must be at least 1.');
-            return native('pbkdf2', hashOf(a.hash), m.bytes, copy(a.salt), iterations, length / 8);
-        }
-        if (a.name === 'HKDF') {
-            whole();
-            const hash = hashOf(a.hash);
-            if (length > 255 * hashBits[hash]) throw fail('OperationError', 'The length is too large.');
-            return native('hkdf', hash, m.bytes, copy(a.salt), copy(a.info), length / 8);
-        }
-        if (a.name === 'X25519') {
-            const peer = a.public;
-            if (!(peer instanceof CryptoKey) || peer.type !== 'public' || peer.algorithm.name !== 'X25519')
-                throw access('The public key is not a public key of X25519.');
-            const shared = native('x25519', m.secret, material.get(peer).pub);
-            if (shared === null) throw fail('OperationError', 'The shared secret is zero.');
-            if (length === null || length === undefined) return shared;
-            if (length > 256) throw fail('OperationError', 'The length is too large.');
-            const r = new Uint8Array(shared, 0, Math.ceil(length / 8)).slice();
-            if (length % 8) r[r.length - 1] &= 0xff << (8 - length % 8);
-            return r.buffer;
-        }
-        throw notSupported(`Deriving with ${a.name}`);
-    };
-    const lengthOf = (algorithm) => {
-        const a = normalize(algorithm);
-        if (a.name === 'AES-GCM' || a.name === 'AES-CTR') return Number(a.length);
-        if (a.name === 'HMAC') return a.length === undefined ? blockBits[hashOf(a.hash)] : Number(a.length);
-        throw notSupported(`Deriving a key of ${a.name}`);
-    };
+        const blockBits = { 'SHA-1': 512, 'SHA-256': 512, 'SHA-384': 1024, 'SHA-512': 1024 };
+        const hashBits = { 'SHA-1': 160, 'SHA-256': 256, 'SHA-384': 384, 'SHA-512': 512 };
+        const supported = ['AES-GCM', 'AES-CTR', 'HMAC', 'Ed25519', 'X25519', 'ECDSA', 'RSASSA-PKCS1-v1_5', 'PBKDF2', 'HKDF'];
+        const names = {};
+        for (const n of [...supported, ...Object.keys(blockBits)]) names[n.toUpperCase()] = n;
+        const hashOf = (h) => {
+            if (h === undefined) throw new TypeError('The algorithm has no hash.');
+            const n = names[String(typeof h === 'object' && h !== null ? h.name : h).toUpperCase()];
+            if (!(n in blockBits)) throw notSupported(`The hash '${h?.name ?? h}'`);
+            return n;
+        };
+        // An algorithm as a dictionary with its canonical name (and its hash, by name), of one of `supported`.
+        const normalize = (algorithm) => {
+            const a = typeof algorithm === 'string' ? { name: algorithm } : algorithm;
+            if (a === null || typeof a !== 'object') throw new TypeError('The algorithm is not an object or a name.');
+            const name = names[String(a.name).toUpperCase()];
+            if (!supported.includes(name)) throw notSupported(`The algorithm '${a.name}'`);
+            const r = { ...a, name };
+            if (a.hash !== undefined) r.hash = hashOf(a.hash);
+            return r;
+        };
 
-    const later = (fn) => new Promise((resolve) => resolve(fn()));
-    class SubtleCrypto {
-        digest(algorithm, data) {
-            return later(() => global.__digest(typeof algorithm === 'object' ? algorithm?.name : algorithm, data));
+        // Keys. The bytes of each are in `material`, out of the reach of scripts.
+        const token = Symbol();
+        const material = new WeakMap();
+        class CryptoKey {
+            #type; #extractable; #algorithm; #usages;
+            constructor(t, type, extractable, algorithm, usages, data) {
+                if (t !== token) throw new TypeError('Illegal constructor');
+                this.#type = type;
+                this.#extractable = !!extractable;
+                this.#algorithm = algorithm;
+                this.#usages = usages;
+                material.set(this, data);
+            }
+            get type() { return this.#type; }
+            get extractable() { return this.#extractable; }
+            get algorithm() { return this.#algorithm; }
+            get usages() { return this.#usages; }
         }
-        importKey(format, keyData, algorithm, extractable, usages) {
-            return later(() => importKey(format, keyData, algorithm, extractable, usages));
-        }
-        exportKey(format, key) { return later(() => exportKey(format, key)); }
-        generateKey(algorithm, extractable, usages) { return later(() => generateKey(algorithm, extractable, usages)); }
-        sign(algorithm, key, data) { return later(() => sign(algorithm, key, data)); }
-        verify(algorithm, key, signature, data) { return later(() => verify(algorithm, key, signature, data)); }
-        encrypt(algorithm, key, data) { return later(() => cipher(algorithm, key, data, 'encrypt', true)); }
-        decrypt(algorithm, key, data) { return later(() => cipher(algorithm, key, data, 'decrypt', false)); }
-        deriveBits(algorithm, baseKey, length = null) { return later(() => derive(algorithm, baseKey, length, 'deriveBits')); }
-        deriveKey(algorithm, baseKey, derivedKeyType, extractable, usages) {
-            return later(() => importKey('raw', derive(algorithm, baseKey, lengthOf(derivedKeyType), 'deriveKey'), derivedKeyType,
-                                         extractable, usages));
-        }
-        wrapKey(format, key, wrappingKey, wrapAlgorithm) {
-            return later(() => {
-                const out = exportKey(format, key);
-                return cipher(wrapAlgorithm, wrappingKey, format === 'jwk' ? new TextEncoder().encode(JSON.stringify(out)) : out,
-                              'wrapKey', true);
-            });
-        }
-        unwrapKey(format, wrappedKey, unwrappingKey, unwrapAlgorithm, unwrappedKeyAlgorithm, extractable, usages) {
-            return later(() => {
-                const bytes = cipher(unwrapAlgorithm, unwrappingKey, wrappedKey, 'unwrapKey', false);
-                let data = bytes;
-                if (format === 'jwk') {
-                    try {
-                        data = JSON.parse(new TextDecoder().decode(bytes));
-                    } catch {
-                        throw dataError();
+        const usagesOf = {
+            'AES-GCM': { secret: ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'] },
+            'AES-CTR': { secret: ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'] },
+            HMAC: { secret: ['sign', 'verify'] },
+            Ed25519: { private: ['sign'], public: ['verify'] },
+            X25519: { private: ['deriveKey', 'deriveBits'], public: [] },
+            ECDSA: { public: ['verify'] },
+            'RSASSA-PKCS1-v1_5': { public: ['verify'] },
+            PBKDF2: { secret: ['deriveKey', 'deriveBits'] },
+            HKDF: { secret: ['deriveKey', 'deriveBits'] },
+        };
+        const makeKey = (type, extractable, algorithm, usages, data) => {
+            usages = [...new Set([...usages].map(String))];
+            const ok = usagesOf[algorithm.name][type] ?? [];
+            for (const u of usages) if (!ok.includes(u)) throw fail('SyntaxError', `Cannot create a key with the usage '${u}'.`);
+            if (type !== 'public' && usages.length === 0) throw fail('SyntaxError', 'Usages cannot be empty when creating a key.');
+            return new CryptoKey(token, type, extractable, algorithm, usages, data);
+        };
+        // The key for an operation: of the algorithm `name` and with `usage`.
+        const keyFor = (key, name, usage) => {
+            if (!(key instanceof CryptoKey)) throw new TypeError('The key is not a CryptoKey.');
+            if (key.algorithm.name !== name) throw access(`The key is not a key of ${name}.`);
+            if (!key.usages.includes(usage)) throw access(`The key does not permit the operation '${usage}'.`);
+            return material.get(key);
+        };
+
+        // Base64url (JWK) and DER (spki and pkcs8).
+        const b64u = (b) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        const unb64u = (s) => {
+            if (typeof s !== 'string' || /[^A-Za-z0-9_-]/.test(s)) throw dataError();
+            return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+        };
+        const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+        const unhex = (s) => Uint8Array.from(s.match(/../g), (h) => parseInt(h, 16));
+        const der = (b) => {  // the elements in `b`: [tag, content]
+            const r = [];
+            for (let at = 0; at < b.length;) {
+                if (at + 2 > b.length) throw dataError();
+                const tag = b[at];
+                let size = b[at + 1], start = at + 2;
+                if (size & 0x80) {
+                    const n = size & 0x7f;
+                    if (n < 1 || n > 3) throw dataError();
+                    size = 0;
+                    for (let i = 0; i < n; i++) size = size * 256 + (b[start++] ?? 0);
+                }
+                if (start + size > b.length) throw dataError();
+                r.push([tag, b.subarray(start, start + size)]);
+                at = start + size;
+            }
+            return r;
+        };
+        const tlv = (tag, ...parts) => {
+            const size = parts.reduce((n, p) => n + p.length, 0);
+            const head = size < 128 ? [tag, size] : size < 256 ? [tag, 0x81, size] : [tag, 0x82, size >> 8, size & 255];
+            const r = new Uint8Array(head.length + size);
+            r.set(head);
+            let at = head.length;
+            for (const p of parts) r.set(p, (at += p.length) - p.length);
+            return r;
+        };
+        const one = (b, tag) => {
+            const items = der(b);
+            if (items.length !== 1 || items[0][0] !== tag) throw dataError();
+            return items[0][1];
+        };
+        const stripZeros = (b) => { let i = 0; while (i < b.length - 1 && b[i] === 0) i++; return b.slice(i); };
+        const integer = (b) => { b = stripZeros(b); return tlv(2, ...(b[0] & 0x80 ? [Uint8Array.of(0)] : []), b); };
+        const oids = { '2b6570': 'Ed25519', '2b656e': 'X25519', '2a8648ce3d0201': 'ECDSA', '2a864886f70d010101': 'RSASSA-PKCS1-v1_5' };
+        const curves = { 'P-256': '2a8648ce3d030107', 'P-384': '2b81040022', 'P-521': '2b81040023' };
+        const pointBytes = { 'P-256': 65, 'P-384': 97, 'P-521': 133 };
+        const spkiOf = (b) => {
+            const [[algTag, alg], [bitsTag, bits], ...rest] = der(one(b, 0x30));
+            const [[oidTag, oid], param] = der(alg);
+            if (algTag !== 0x30 || bitsTag !== 3 || oidTag !== 6 || rest.length || bits[0] !== 0) throw dataError();
+            return { name: oids[hex(oid)], curve: param?.[0] === 6 ? hex(param[1]) : '', key: bits.subarray(1) };
+        };
+        const spki = (name, key, curve) => {
+            const oid = Object.keys(oids).find((k) => oids[k] === name);
+            const param = name === 'ECDSA' ? [tlv(6, unhex(curves[curve]))] : name === 'RSASSA-PKCS1-v1_5' ? [Uint8Array.of(5, 0)] : [];
+            return tlv(0x30, tlv(0x30, tlv(6, unhex(oid)), ...param), tlv(3, Uint8Array.of(0), key));
+        };
+        const pkcs8Of = (b, name) => {
+            const [[vTag], [algTag, alg], [keyTag, key]] = der(one(b, 0x30));
+            if (vTag !== 2 || algTag !== 0x30 || keyTag !== 4 || oids[hex(one(alg, 6))] !== name) throw dataError();
+            const secret = one(key, 4);
+            if (secret.length !== 32) throw dataError();
+            return secret;
+        };
+        const pkcs8 = (name, secret) => {
+            const oid = Object.keys(oids).find((k) => oids[k] === name);
+            return tlv(0x30, Uint8Array.of(2, 1, 0), tlv(0x30, tlv(6, unhex(oid))), tlv(4, tlv(4, secret)));
+        };
+
+        // importKey, the part of each algorithm: → the key.
+        const jwkAlg = {
+            'AES-GCM': (bits) => `A${bits}GCM`, 'AES-CTR': (bits) => `A${bits}CTR`,
+            HMAC: (bits, hash) => 'HS' + hash.slice(4),
+            'RSASSA-PKCS1-v1_5': (bits, hash) => 'RS' + hash.slice(4),
+        };
+        const importAs = (a, format, data, extractable, usages) => {
+            const name = a.name;
+            const jwk = format === 'jwk' ? data : null;
+            if (jwk) {
+                if (jwk.ext === false && extractable) throw dataError();
+                if (Array.isArray(jwk.key_ops) && usages.some((u) => !jwk.key_ops.includes(u))) throw dataError();
+            }
+            const want = (kty) => { if (jwk.kty !== kty) throw dataError(); };
+            if (name === 'AES-GCM' || name === 'AES-CTR' || name === 'HMAC') {
+                if (format !== 'raw' && format !== 'jwk') throw notSupported(`The format '${format}' for ${name}`);
+                if (name === 'HMAC' && a.hash === undefined) throw new TypeError('The algorithm has no hash.');
+                if (jwk) want('oct');
+                const bytes = jwk ? unb64u(jwk.k) : data;
+                const bits = bytes.length * 8;
+                if (jwk && jwk.alg !== undefined && jwk.alg !== jwkAlg[name](bits, a.hash)) throw dataError();
+                if (name === 'HMAC') {
+                    const length = a.length === undefined ? bits : Number(a.length);
+                    if (bits === 0 || length > bits || length <= bits - 8) throw dataError();
+                    return makeKey('secret', extractable, { name, hash: { name: a.hash }, length }, usages, { bytes });
+                }
+                if (bits === 192) throw notSupported('An AES key of 192 bits');
+                if (bits !== 128 && bits !== 256) throw dataError();
+                return makeKey('secret', extractable, { name, length: bits }, usages, { bytes });
+            }
+            if (name === 'PBKDF2' || name === 'HKDF') {
+                if (format !== 'raw') throw notSupported(`The format '${format}' for ${name}`);
+                if (extractable) throw fail('SyntaxError', `A key of ${name} cannot be extractable.`);
+                return makeKey('secret', false, { name }, usages, { bytes: data });
+            }
+            if (name === 'Ed25519' || name === 'X25519') {
+                const publicOf = (secret) => new Uint8Array(native(name === 'Ed25519' ? 'ed25519-public' : 'x25519-public', secret));
+                let pub, secret;
+                if (format === 'raw') pub = data;
+                else if (format === 'spki') {
+                    const s = spkiOf(data);
+                    if (s.name !== name) throw dataError();
+                    pub = s.key;
+                } else if (format === 'pkcs8') {
+                    secret = pkcs8Of(data, name);
+                } else {
+                    want('OKP');
+                    if (jwk.crv !== name) throw dataError();
+                    pub = unb64u(jwk.x);
+                    if (jwk.d !== undefined) {
+                        secret = unb64u(jwk.d);
+                        if (secret.length !== 32 || hex(publicOf(secret)) !== hex(pub)) throw dataError();
                     }
                 }
-                return importKey(format, data, unwrappedKeyAlgorithm, extractable, usages);
-            });
+                if (secret) return makeKey('private', extractable, { name }, usages, { secret, pub: publicOf(secret) });
+                if (pub.length !== 32) throw dataError();
+                return makeKey('public', true, { name }, usages, { pub: pub.slice() });
+            }
+            if (name === 'ECDSA') {
+                const curve = a.namedCurve;
+                if (!(curve in curves)) throw curve === undefined ? new TypeError('The algorithm has no namedCurve.') : notSupported(`The curve '${curve}'`);
+                let point;
+                if (format === 'raw') point = data;
+                else if (format === 'spki') {
+                    const s = spkiOf(data);
+                    if (s.name !== name || s.curve !== curves[curve]) throw dataError();
+                    point = s.key;
+                } else if (format === 'jwk') {
+                    want('EC');
+                    if (jwk.crv !== curve) throw dataError();
+                    if (jwk.d !== undefined) throw notSupported('A private key of ECDSA');
+                    const x = unb64u(jwk.x), y = unb64u(jwk.y);
+                    point = Uint8Array.of(4, ...x, ...y);
+                } else throw notSupported('A private key of ECDSA');
+                if (point[0] !== 4) throw notSupported('A compressed point');
+                if (point.length !== pointBytes[curve]) throw dataError();
+                return makeKey('public', true, { name, namedCurve: curve }, usages, { point: point.slice() });
+            }
+            // RSASSA-PKCS1-v1_5
+            if (a.hash === undefined) throw new TypeError('The algorithm has no hash.');
+            if (a.hash !== 'SHA-256' && a.hash !== 'SHA-512') throw notSupported(`RSA with the hash ${a.hash}`);
+            let n, e;
+            if (format === 'spki') {
+                const s = spkiOf(data);
+                if (s.name !== name) throw dataError();
+                const [[nTag, nb], [eTag, eb]] = der(one(s.key, 0x30));
+                if (nTag !== 2 || eTag !== 2) throw dataError();
+                n = stripZeros(nb);
+                e = stripZeros(eb);
+            } else if (format === 'jwk') {
+                want('RSA');
+                if (jwk.d !== undefined) throw notSupported('A private key of RSA');
+                if (jwk.alg !== undefined && jwk.alg !== jwkAlg[name](0, a.hash)) throw dataError();
+                n = stripZeros(unb64u(jwk.n));
+                e = stripZeros(unb64u(jwk.e));
+            } else throw notSupported(`The format '${format}' for ${name}`);
+            return makeKey('public', true, { name, modulusLength: n.length * 8, publicExponent: e, hash: { name: a.hash } }, usages,
+                           { n, e });
+        };
+        const importKey = (format, keyData, algorithm, extractable, usages) => {
+            const a = normalize(algorithm);
+            if (format === 'jwk') {
+                if (keyData === null || typeof keyData !== 'object') throw new TypeError('The key data is not a JsonWebKey.');
+            } else if (format === 'raw' || format === 'spki' || format === 'pkcs8') {
+                keyData = copy(keyData);
+            } else {
+                throw new TypeError(`The format '${format}' is not one of raw, spki, pkcs8 and jwk.`);
+            }
+            try {
+                return importAs(a, format, keyData, extractable, [...usages].map(String));
+            } catch (e) {
+                throw e instanceof DOMException || e instanceof TypeError && /algorithm|format/.test(e.message) ? e : dataError();
+            }
+        };
+
+        const exportKey = (format, key) => {
+            if (!(key instanceof CryptoKey)) throw new TypeError('The key is not a CryptoKey.');
+            if (!key.extractable) throw access('The key is not extractable.');
+            const m = material.get(key), a = key.algorithm, name = a.name;
+            const no = () => notSupported(`The format '${format}' for this key`);
+            if (format === 'jwk') {
+                const r = { key_ops: key.usages.slice(), ext: true };
+                if (m.bytes) Object.assign(r, { kty: 'oct', k: b64u(m.bytes), alg: jwkAlg[name](m.bytes.length * 8, a.hash?.name) });
+                else if (m.pub) Object.assign(r, { kty: 'OKP', crv: name, x: b64u(m.pub) }, m.secret ? { d: b64u(m.secret) } : {});
+                else if (m.point) {
+                    const half = (m.point.length - 1) / 2;
+                    Object.assign(r, { kty: 'EC', crv: a.namedCurve, x: b64u(m.point.subarray(1, 1 + half)), y: b64u(m.point.subarray(1 + half)) });
+                } else Object.assign(r, { kty: 'RSA', n: b64u(m.n), e: b64u(m.e), alg: jwkAlg[name](0, a.hash.name) });
+                return r;
+            }
+            let out;
+            if (format === 'raw') {
+                if (key.type === 'private') throw no();
+                out = m.bytes ?? m.pub ?? m.point;
+                if (!out) throw no();
+            } else if (format === 'spki') {
+                if (key.type !== 'public') throw no();
+                out = m.point ? spki(name, m.point, a.namedCurve) : m.pub ? spki(name, m.pub) : spki(name, tlv(0x30, integer(m.n), integer(m.e)));
+            } else if (format === 'pkcs8') {
+                if (key.type !== 'private') throw no();
+                out = pkcs8(name, m.secret);
+            } else {
+                throw new TypeError(`The format '${format}' is not one of raw, spki, pkcs8 and jwk.`);
+            }
+            return out.slice().buffer;
+        };
+
+        const generateKey = (algorithm, extractable, usages) => {
+            const a = normalize(algorithm), name = a.name;
+            usages = [...usages].map(String);
+            const random = (bytes) => new Uint8Array(native('random', bytes));
+            if (name === 'AES-GCM' || name === 'AES-CTR') {
+                const bits = Number(a.length);
+                if (bits === 192) throw notSupported('An AES key of 192 bits');
+                if (bits !== 128 && bits !== 256) throw fail('OperationError', 'The length of an AES key must be 128, 192 or 256 bits.');
+                return importAs(a, 'raw', random(bits / 8), extractable, usages);
+            }
+            if (name === 'HMAC') {
+                const bits = a.length === undefined ? blockBits[hashOf(a.hash)] : Number(a.length);
+                if (!bits) throw fail('OperationError', 'The length of an HMAC key cannot be 0.');
+                if (bits % 8) throw notSupported('An HMAC key of a length that is not whole bytes');
+                return importAs(a, 'raw', random(bits / 8), extractable, usages);
+            }
+            if (name === 'Ed25519' || name === 'X25519') {
+                const ok = usagesOf[name];
+                for (const u of usages)
+                    if (!ok.private.includes(u) && !ok.public.includes(u)) throw fail('SyntaxError', `Cannot create a key with the usage '${u}'.`);
+                const secret = random(32);
+                const pub = new Uint8Array(native(name === 'Ed25519' ? 'ed25519-public' : 'x25519-public', secret));
+                return {
+                    publicKey: makeKey('public', true, { name }, usages.filter((u) => ok.public.includes(u)), { pub }),
+                    privateKey: makeKey('private', extractable, { name }, usages.filter((u) => ok.private.includes(u)), { secret, pub }),
+                };
+            }
+            throw notSupported(`Generating a key of ${name}`);
+        };
+
+        const sign = (algorithm, key, data) => {
+            const a = normalize(algorithm), m = keyFor(key, a.name, 'sign');
+            data = copy(data);
+            if (a.name === 'HMAC') return native('hmac', key.algorithm.hash.name, m.bytes, data);
+            if (a.name === 'Ed25519') return native('ed25519-sign', m.secret, data);
+            throw notSupported(`Signing with ${a.name}`);
+        };
+        const curveHash = { 'P-256': 'SHA-256', 'P-384': 'SHA-384', 'P-521': 'SHA-512' };
+        const verify = (algorithm, key, signature, data) => {
+            const a = normalize(algorithm), m = keyFor(key, a.name, 'verify');
+            signature = copy(signature);
+            data = copy(data);
+            if (a.name === 'HMAC') return native('hmac-verify', key.algorithm.hash.name, m.bytes, data, signature);
+            if (a.name === 'Ed25519') return native('ed25519-verify', m.pub, data, signature);
+            if (a.name === 'ECDSA') {
+                const curve = key.algorithm.namedCurve;
+                if (hashOf(a.hash) !== curveHash[curve]) throw notSupported(`ECDSA on ${curve} with ${a.hash}`);
+                return native('ecdsa-verify', curve, m.point, data, signature);
+            }
+            if (a.name === 'RSASSA-PKCS1-v1_5') return native('rsa-verify', key.algorithm.hash.name, m.n, m.e, data, signature);
+            throw notSupported(`Verifying with ${a.name}`);
+        };
+
+        // encrypt and decrypt, and wrapKey and unwrapKey on them: `usage` is the one the key needs.
+        const cipher = (algorithm, key, data, usage, seal) => {
+            const a = normalize(algorithm), m = keyFor(key, a.name, usage);
+            data = copy(data);
+            if (a.name === 'AES-GCM') {
+                const iv = copy(a.iv);
+                if (iv.length !== 12) throw notSupported('An iv of other than 12 bytes');
+                if (a.tagLength !== undefined && Number(a.tagLength) !== 128) throw notSupported('A tag of other than 128 bits');
+                const extra = a.additionalData === undefined ? new Uint8Array(0) : copy(a.additionalData);
+                if (seal) return native('gcm-seal', m.bytes, iv, extra, data);
+                const r = data.length < 16 ? null : native('gcm-open', m.bytes, iv, extra, data);
+                if (r === null) throw fail('OperationError', 'The data could not be decrypted.');
+                return r;
+            }
+            if (a.name === 'AES-CTR') {
+                const counter = copy(a.counter), length = Number(a.length);
+                if (counter.length !== 16 || !(length >= 1 && length <= 128)) throw fail('OperationError', 'The counter or its length is not valid.');
+                return native('ctr', m.bytes, counter, length, data);
+            }
+            throw notSupported(`Encryption with ${a.name}`);
+        };
+
+        // deriveBits, and deriveKey on it.
+        const derive = (algorithm, key, length, usage) => {
+            const a = normalize(algorithm), m = keyFor(key, a.name, usage);
+            const whole = () => {
+                if (length === null || length === undefined || length % 8) throw fail('OperationError', 'The length must be a multiple of 8.');
+            };
+            if (a.name === 'PBKDF2') {
+                whole();
+                const iterations = Number(a.iterations);
+                if (!(iterations >= 1)) throw fail('OperationError', 'The iterations must be at least 1.');
+                return native('pbkdf2', hashOf(a.hash), m.bytes, copy(a.salt), iterations, length / 8);
+            }
+            if (a.name === 'HKDF') {
+                whole();
+                const hash = hashOf(a.hash);
+                if (length > 255 * hashBits[hash]) throw fail('OperationError', 'The length is too large.');
+                return native('hkdf', hash, m.bytes, copy(a.salt), copy(a.info), length / 8);
+            }
+            if (a.name === 'X25519') {
+                const peer = a.public;
+                if (!(peer instanceof CryptoKey) || peer.type !== 'public' || peer.algorithm.name !== 'X25519')
+                    throw access('The public key is not a public key of X25519.');
+                const shared = native('x25519', m.secret, material.get(peer).pub);
+                if (shared === null) throw fail('OperationError', 'The shared secret is zero.');
+                if (length === null || length === undefined) return shared;
+                if (length > 256) throw fail('OperationError', 'The length is too large.');
+                const r = new Uint8Array(shared, 0, Math.ceil(length / 8)).slice();
+                if (length % 8) r[r.length - 1] &= 0xff << (8 - length % 8);
+                return r.buffer;
+            }
+            throw notSupported(`Deriving with ${a.name}`);
+        };
+        const lengthOf = (algorithm) => {
+            const a = normalize(algorithm);
+            if (a.name === 'AES-GCM' || a.name === 'AES-CTR') return Number(a.length);
+            if (a.name === 'HMAC') return a.length === undefined ? blockBits[hashOf(a.hash)] : Number(a.length);
+            throw notSupported(`Deriving a key of ${a.name}`);
+        };
+
+        const later = (fn) => new Promise((resolve) => resolve(fn()));
+        class SubtleCrypto {
+            digest(algorithm, data) {
+                return later(() => global.__digest(typeof algorithm === 'object' ? algorithm?.name : algorithm, data));
+            }
+            importKey(format, keyData, algorithm, extractable, usages) {
+                return later(() => importKey(format, keyData, algorithm, extractable, usages));
+            }
+            exportKey(format, key) { return later(() => exportKey(format, key)); }
+            generateKey(algorithm, extractable, usages) { return later(() => generateKey(algorithm, extractable, usages)); }
+            sign(algorithm, key, data) { return later(() => sign(algorithm, key, data)); }
+            verify(algorithm, key, signature, data) { return later(() => verify(algorithm, key, signature, data)); }
+            encrypt(algorithm, key, data) { return later(() => cipher(algorithm, key, data, 'encrypt', true)); }
+            decrypt(algorithm, key, data) { return later(() => cipher(algorithm, key, data, 'decrypt', false)); }
+            deriveBits(algorithm, baseKey, length = null) { return later(() => derive(algorithm, baseKey, length, 'deriveBits')); }
+            deriveKey(algorithm, baseKey, derivedKeyType, extractable, usages) {
+                return later(() => importKey('raw', derive(algorithm, baseKey, lengthOf(derivedKeyType), 'deriveKey'), derivedKeyType,
+                                             extractable, usages));
+            }
+            wrapKey(format, key, wrappingKey, wrapAlgorithm) {
+                return later(() => {
+                    const out = exportKey(format, key);
+                    return cipher(wrapAlgorithm, wrappingKey, format === 'jwk' ? new TextEncoder().encode(JSON.stringify(out)) : out,
+                                  'wrapKey', true);
+                });
+            }
+            unwrapKey(format, wrappedKey, unwrappingKey, unwrapAlgorithm, unwrappedKeyAlgorithm, extractable, usages) {
+                return later(() => {
+                    const bytes = cipher(unwrapAlgorithm, unwrappingKey, wrappedKey, 'unwrapKey', false);
+                    let data = bytes;
+                    if (format === 'jwk') {
+                        try {
+                            data = JSON.parse(new TextDecoder().decode(bytes));
+                        } catch {
+                            throw dataError();
+                        }
+                    }
+                    return importKey(format, data, unwrappedKeyAlgorithm, extractable, usages);
+                });
+            }
         }
-    }
-    define('CryptoKey', CryptoKey);
-    define('SubtleCrypto', SubtleCrypto);
-    hidden(global.crypto, 'subtle', new SubtleCrypto());
+        define('CryptoKey', CryptoKey);
+        define('SubtleCrypto', SubtleCrypto);
+        subtle = new SubtleCrypto();
+    });
+    Object.defineProperty(global.crypto, 'subtle', { get() { load(); return subtle; }, configurable: true, enumerable: true });
 }
 
 // ------------------------------------------------------------------------------------------------- geometry ---
 // DOMPoint and DOMMatrix. A matrix is 16 numbers by column (m11 m12 m13 m14 m21 ...), as matrix3d() writes them: a
 // point (x, y, z, w) goes to x' = m11 x + m21 y + m31 z + m41 w, and so on.
-class DOMPointReadOnly {
-    constructor(x = 0, y = 0, z = 0, w = 1) { this.__set(+x, +y, +z, +w); }
-    __set(x, y, z, w) { hidden(this, '__p', [x, y, z, w]); }
-    get x() { return this.__p[0]; }
-    get y() { return this.__p[1]; }
-    get z() { return this.__p[2]; }
-    get w() { return this.__p[3]; }
-    static fromPoint(p = {}) { return new this(p.x ?? 0, p.y ?? 0, p.z ?? 0, p.w ?? 1); }
-    matrixTransform(matrix) { return DOMMatrixReadOnly.fromMatrix(matrix).transformPoint(this); }
-    toJSON() { return { x: this.x, y: this.y, z: this.z, w: this.w }; }
-}
-class DOMPoint extends DOMPointReadOnly {
-    get x() { return this.__p[0]; } set x(v) { this.__p[0] = +v; }
-    get y() { return this.__p[1]; } set y(v) { this.__p[1] = +v; }
-    get z() { return this.__p[2]; } set z(v) { this.__p[2] = +v; }
-    get w() { return this.__p[3]; } set w(v) { this.__p[3] = +v; }
-}
-const identity = () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-// a × b: b applies first.
-const product = (a, b) => {
-    const c = new Array(16);
-    for (let j = 0; j < 4; ++j)
-        for (let i = 0; i < 4; ++i)
-            c[j * 4 + i] = a[i] * b[j * 4] + a[4 + i] * b[j * 4 + 1] + a[8 + i] * b[j * 4 + 2] + a[12 + i] * b[j * 4 + 3];
-    return c;
-};
-const radians = (deg) => deg * Math.PI / 180;
-const rotation = (x, y, z, deg) => {
-    // About the axis (x, y, z).
-    const len = Math.hypot(x, y, z);
-    if (!len) return identity();
-    x /= len; y /= len; z /= len;
-    const a = radians(deg), s = Math.sin(a), c = Math.cos(a), t = 1 - c;
-    return [t * x * x + c, t * x * y + s * z, t * x * z - s * y, 0, t * x * y - s * z, t * y * y + c, t * y * z + s * x, 0,
-        t * x * z + s * y, t * y * z - s * x, t * z * z + c, 0, 0, 0, 0, 1];
-};
-const translation = (x, y, z) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
-const scaling = (x, y, z) => [x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1];
-const skewing = (ax, ay) => [1, Math.tan(radians(ay)), 0, 0, Math.tan(radians(ax)), 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-// A transform list as CSS writes it ("none", "matrix(1, 0, 0, 1, 10, 0)", "translateX(5px) rotate(45deg)").
-const parseTransform = (text) => {
-    text = String(text).trim();
-    let m = identity(), flat = true;
-    if (text === '' || text === 'none') return [m, flat];
-    const bad = () => { throw new DOMException(`Failed to parse '${text}'.`, 'SyntaxError'); };
-    const angle = (a) => {
-        const v = /^([-+]?[\d.]+(?:e[-+]?\d+)?)(deg|rad|grad|turn)?$/i.exec(a);
-        if (!v || (!v[2] && +v[1] !== 0)) bad();
-        const n = +v[1], u = (v[2] || 'deg').toLowerCase();
-        return u === 'rad' ? n * 180 / Math.PI : u === 'grad' ? n * 0.9 : u === 'turn' ? n * 360 : n;
-    };
-    const length = (a) => {
-        const v = /^([-+]?[\d.]+(?:e[-+]?\d+)?)(px)?$/i.exec(a);
-        if (!v || (!v[2] && +v[1] !== 0)) bad();
-        return +v[1];
-    };
-    const re = /\s*([a-zA-Z0-9]+)\(([^)]*)\)\s*/y;
-    let at = 0;
-    while (at < text.length) {
-        re.lastIndex = at;
-        const f = re.exec(text);
-        if (!f) bad();
-        at = re.lastIndex;
-        const name = f[1].toLowerCase(), args = f[2].split(/\s*,\s*|\s+/).filter((a) => a !== '');
-        const nums = () => args.map((a) => { const n = Number(a); if (Number.isNaN(n)) bad(); return n; });
-        let t;
-        switch (name) {
-        case 'matrix': { const v = nums(); if (v.length !== 6) bad(); t = [v[0], v[1], 0, 0, v[2], v[3], 0, 0, 0, 0, 1, 0, v[4], v[5], 0, 1]; break; }
-        case 'matrix3d': t = nums(); if (t.length !== 16) bad(); flat = false; break;
-        case 'translate': t = translation(length(args[0] ?? bad()), args[1] ? length(args[1]) : 0, 0); break;
-        case 'translatex': t = translation(length(args[0] ?? bad()), 0, 0); break;
-        case 'translatey': t = translation(0, length(args[0] ?? bad()), 0); break;
-        case 'translatez': t = translation(0, 0, length(args[0] ?? bad())); flat = false; break;
-        case 'translate3d': if (args.length !== 3) bad(); t = translation(length(args[0]), length(args[1]), length(args[2])); flat = false; break;
-        case 'scale': { const v = nums(); t = scaling(v[0] ?? bad(), v[1] ?? v[0], 1); break; }
-        case 'scalex': t = scaling(nums()[0] ?? bad(), 1, 1); break;
-        case 'scaley': t = scaling(1, nums()[0] ?? bad(), 1); break;
-        case 'scalez': t = scaling(1, 1, nums()[0] ?? bad()); flat = false; break;
-        case 'scale3d': { const v = nums(); if (v.length !== 3) bad(); t = scaling(v[0], v[1], v[2]); flat = false; break; }
-        case 'rotate': case 'rotatez': t = rotation(0, 0, 1, angle(args[0] ?? bad())); break;
-        case 'rotatex': t = rotation(1, 0, 0, angle(args[0] ?? bad())); flat = false; break;
-        case 'rotatey': t = rotation(0, 1, 0, angle(args[0] ?? bad())); flat = false; break;
-        case 'rotate3d': if (args.length !== 4) bad(); t = rotation(+args[0], +args[1], +args[2], angle(args[3])); flat = false; break;
-        case 'skew': t = skewing(angle(args[0] ?? bad()), args[1] ? angle(args[1]) : 0); break;
-        case 'skewx': t = skewing(angle(args[0] ?? bad()), 0); break;
-        case 'skewy': t = skewing(0, angle(args[0] ?? bad())); break;
-        case 'perspective': { const d = length(args[0] ?? bad()); t = identity(); if (d) t[11] = -1 / d; flat = false; break; }
-        default: bad();
-        }
-        m = product(m, t);
+lazy(['DOMPointReadOnly', 'DOMPoint', 'DOMMatrixReadOnly', 'DOMMatrix', 'WebKitCSSMatrix'], () => {
+    class DOMPointReadOnly {
+        constructor(x = 0, y = 0, z = 0, w = 1) { this.__set(+x, +y, +z, +w); }
+        __set(x, y, z, w) { hidden(this, '__p', [x, y, z, w]); }
+        get x() { return this.__p[0]; }
+        get y() { return this.__p[1]; }
+        get z() { return this.__p[2]; }
+        get w() { return this.__p[3]; }
+        static fromPoint(p = {}) { return new this(p.x ?? 0, p.y ?? 0, p.z ?? 0, p.w ?? 1); }
+        matrixTransform(matrix) { return DOMMatrixReadOnly.fromMatrix(matrix).transformPoint(this); }
+        toJSON() { return { x: this.x, y: this.y, z: this.z, w: this.w }; }
     }
-    return [m, flat];
-};
-const inverse = (m) => {
-    const inv = new Array(16);
-    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
-    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
-    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
-    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
-    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
-    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
-    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
-    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
-    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
-    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
-    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
-    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
-    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
-    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
-    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
-    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
-    const det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
-    return det ? inv.map((v) => v / det) : null;
-};
-const matrixNames = ['m11', 'm12', 'm13', 'm14', 'm21', 'm22', 'm23', 'm24', 'm31', 'm32', 'm33', 'm34', 'm41', 'm42', 'm43', 'm44'];
-class DOMMatrixReadOnly {
-    constructor(init = undefined) {
+    class DOMPoint extends DOMPointReadOnly {
+        get x() { return this.__p[0]; } set x(v) { this.__p[0] = +v; }
+        get y() { return this.__p[1]; } set y(v) { this.__p[1] = +v; }
+        get z() { return this.__p[2]; } set z(v) { this.__p[2] = +v; }
+        get w() { return this.__p[3]; } set w(v) { this.__p[3] = +v; }
+    }
+    const identity = () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    // a × b: b applies first.
+    const product = (a, b) => {
+        const c = new Array(16);
+        for (let j = 0; j < 4; ++j)
+            for (let i = 0; i < 4; ++i)
+                c[j * 4 + i] = a[i] * b[j * 4] + a[4 + i] * b[j * 4 + 1] + a[8 + i] * b[j * 4 + 2] + a[12 + i] * b[j * 4 + 3];
+        return c;
+    };
+    const radians = (deg) => deg * Math.PI / 180;
+    const rotation = (x, y, z, deg) => {
+        // About the axis (x, y, z).
+        const len = Math.hypot(x, y, z);
+        if (!len) return identity();
+        x /= len; y /= len; z /= len;
+        const a = radians(deg), s = Math.sin(a), c = Math.cos(a), t = 1 - c;
+        return [t * x * x + c, t * x * y + s * z, t * x * z - s * y, 0, t * x * y - s * z, t * y * y + c, t * y * z + s * x, 0,
+            t * x * z + s * y, t * y * z - s * x, t * z * z + c, 0, 0, 0, 0, 1];
+    };
+    const translation = (x, y, z) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
+    const scaling = (x, y, z) => [x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1];
+    const skewing = (ax, ay) => [1, Math.tan(radians(ay)), 0, 0, Math.tan(radians(ax)), 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    // A transform list as CSS writes it ("none", "matrix(1, 0, 0, 1, 10, 0)", "translateX(5px) rotate(45deg)").
+    const parseTransform = (text) => {
+        text = String(text).trim();
         let m = identity(), flat = true;
-        if (typeof init === 'string') {
-            [m, flat] = parseTransform(init);
-        } else if (init !== undefined && init !== null) {
-            const v = Array.from(init, Number);
-            if (v.length === 6) m = [v[0], v[1], 0, 0, v[2], v[3], 0, 0, 0, 0, 1, 0, v[4], v[5], 0, 1];
-            else if (v.length === 16) { m = v; flat = false; }
-            else throw new TypeError('A DOMMatrix takes 6 or 16 numbers.');
+        if (text === '' || text === 'none') return [m, flat];
+        const bad = () => { throw new DOMException(`Failed to parse '${text}'.`, 'SyntaxError'); };
+        const angle = (a) => {
+            const v = /^([-+]?[\d.]+(?:e[-+]?\d+)?)(deg|rad|grad|turn)?$/i.exec(a);
+            if (!v || (!v[2] && +v[1] !== 0)) bad();
+            const n = +v[1], u = (v[2] || 'deg').toLowerCase();
+            return u === 'rad' ? n * 180 / Math.PI : u === 'grad' ? n * 0.9 : u === 'turn' ? n * 360 : n;
+        };
+        const length = (a) => {
+            const v = /^([-+]?[\d.]+(?:e[-+]?\d+)?)(px)?$/i.exec(a);
+            if (!v || (!v[2] && +v[1] !== 0)) bad();
+            return +v[1];
+        };
+        const re = /\s*([a-zA-Z0-9]+)\(([^)]*)\)\s*/y;
+        let at = 0;
+        while (at < text.length) {
+            re.lastIndex = at;
+            const f = re.exec(text);
+            if (!f) bad();
+            at = re.lastIndex;
+            const name = f[1].toLowerCase(), args = f[2].split(/\s*,\s*|\s+/).filter((a) => a !== '');
+            const nums = () => args.map((a) => { const n = Number(a); if (Number.isNaN(n)) bad(); return n; });
+            let t;
+            switch (name) {
+            case 'matrix': { const v = nums(); if (v.length !== 6) bad(); t = [v[0], v[1], 0, 0, v[2], v[3], 0, 0, 0, 0, 1, 0, v[4], v[5], 0, 1]; break; }
+            case 'matrix3d': t = nums(); if (t.length !== 16) bad(); flat = false; break;
+            case 'translate': t = translation(length(args[0] ?? bad()), args[1] ? length(args[1]) : 0, 0); break;
+            case 'translatex': t = translation(length(args[0] ?? bad()), 0, 0); break;
+            case 'translatey': t = translation(0, length(args[0] ?? bad()), 0); break;
+            case 'translatez': t = translation(0, 0, length(args[0] ?? bad())); flat = false; break;
+            case 'translate3d': if (args.length !== 3) bad(); t = translation(length(args[0]), length(args[1]), length(args[2])); flat = false; break;
+            case 'scale': { const v = nums(); t = scaling(v[0] ?? bad(), v[1] ?? v[0], 1); break; }
+            case 'scalex': t = scaling(nums()[0] ?? bad(), 1, 1); break;
+            case 'scaley': t = scaling(1, nums()[0] ?? bad(), 1); break;
+            case 'scalez': t = scaling(1, 1, nums()[0] ?? bad()); flat = false; break;
+            case 'scale3d': { const v = nums(); if (v.length !== 3) bad(); t = scaling(v[0], v[1], v[2]); flat = false; break; }
+            case 'rotate': case 'rotatez': t = rotation(0, 0, 1, angle(args[0] ?? bad())); break;
+            case 'rotatex': t = rotation(1, 0, 0, angle(args[0] ?? bad())); flat = false; break;
+            case 'rotatey': t = rotation(0, 1, 0, angle(args[0] ?? bad())); flat = false; break;
+            case 'rotate3d': if (args.length !== 4) bad(); t = rotation(+args[0], +args[1], +args[2], angle(args[3])); flat = false; break;
+            case 'skew': t = skewing(angle(args[0] ?? bad()), args[1] ? angle(args[1]) : 0); break;
+            case 'skewx': t = skewing(angle(args[0] ?? bad()), 0); break;
+            case 'skewy': t = skewing(0, angle(args[0] ?? bad())); break;
+            case 'perspective': { const d = length(args[0] ?? bad()); t = identity(); if (d) t[11] = -1 / d; flat = false; break; }
+            default: bad();
+            }
+            m = product(m, t);
         }
-        hidden(this, '__m', m);
-        hidden(this, '__2d', flat);
-    }
-    static fromMatrix(other = {}) {
-        if (other instanceof DOMMatrixReadOnly) {
-            const r = new this();
-            r.__m = other.__m.slice();
-            r.__2d = other.__2d;
+        return [m, flat];
+    };
+    const inverse = (m) => {
+        const inv = new Array(16);
+        inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+        inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+        inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+        inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+        inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+        inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+        inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+        inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+        inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+        inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+        inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+        inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+        inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+        inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+        inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+        inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+        const det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+        return det ? inv.map((v) => v / det) : null;
+    };
+    const matrixNames = ['m11', 'm12', 'm13', 'm14', 'm21', 'm22', 'm23', 'm24', 'm31', 'm32', 'm33', 'm34', 'm41', 'm42', 'm43', 'm44'];
+    class DOMMatrixReadOnly {
+        constructor(init = undefined) {
+            let m = identity(), flat = true;
+            if (typeof init === 'string') {
+                [m, flat] = parseTransform(init);
+            } else if (init !== undefined && init !== null) {
+                const v = Array.from(init, Number);
+                if (v.length === 6) m = [v[0], v[1], 0, 0, v[2], v[3], 0, 0, 0, 0, 1, 0, v[4], v[5], 0, 1];
+                else if (v.length === 16) { m = v; flat = false; }
+                else throw new TypeError('A DOMMatrix takes 6 or 16 numbers.');
+            }
+            hidden(this, '__m', m);
+            hidden(this, '__2d', flat);
+        }
+        static fromMatrix(other = {}) {
+            if (other instanceof DOMMatrixReadOnly) {
+                const r = new this();
+                r.__m = other.__m.slice();
+                r.__2d = other.__2d;
+                return r;
+            }
+            const g = (k, a, d) => other[k] ?? other[a] ?? d;
+            const r = new this([g('m11', 'a', 1), g('m12', 'b', 0), g('m21', 'c', 0), g('m22', 'd', 1), g('m41', 'e', 0), g('m42', 'f', 0)]);
+            if (other.is2D === false)
+                for (const k of ['m13', 'm14', 'm23', 'm24', 'm31', 'm32', 'm33', 'm34', 'm43', 'm44'])
+                    if (k in other) { r.__m[matrixNames.indexOf(k)] = +other[k]; r.__2d = false; }
             return r;
         }
-        const g = (k, a, d) => other[k] ?? other[a] ?? d;
-        const r = new this([g('m11', 'a', 1), g('m12', 'b', 0), g('m21', 'c', 0), g('m22', 'd', 1), g('m41', 'e', 0), g('m42', 'f', 0)]);
-        if (other.is2D === false)
-            for (const k of ['m13', 'm14', 'm23', 'm24', 'm31', 'm32', 'm33', 'm34', 'm43', 'm44'])
-                if (k in other) { r.__m[matrixNames.indexOf(k)] = +other[k]; r.__2d = false; }
-        return r;
+        static fromFloat32Array(a) { return new this(a); }
+        static fromFloat64Array(a) { return new this(a); }
+        get a() { return this.__m[0]; } get b() { return this.__m[1]; } get c() { return this.__m[4]; }
+        get d() { return this.__m[5]; } get e() { return this.__m[12]; } get f() { return this.__m[13]; }
+        get is2D() { return this.__2d; }
+        get isIdentity() { return this.__m.every((v, i) => v === (i % 5 === 0 ? 1 : 0)); }
+        __copy() { return DOMMatrix.fromMatrix(this); }
+        translate(tx = 0, ty = 0, tz = 0) { return this.__copy().translateSelf(tx, ty, tz); }
+        scale(sx = 1, sy = sx, sz = 1, ox = 0, oy = 0, oz = 0) { return this.__copy().scaleSelf(sx, sy, sz, ox, oy, oz); }
+        scale3d(s = 1, ox = 0, oy = 0, oz = 0) { return this.__copy().scale3dSelf(s, ox, oy, oz); }
+        scaleNonUniform(sx = 1, sy = 1) { return this.__copy().scaleSelf(sx, sy, 1); }
+        rotate(x = 0, y = undefined, z = undefined) { return this.__copy().rotateSelf(x, y, z); }
+        rotateAxisAngle(x = 0, y = 0, z = 0, a = 0) { return this.__copy().rotateAxisAngleSelf(x, y, z, a); }
+        rotateFromVector(x = 0, y = 0) { return this.__copy().rotateFromVectorSelf(x, y); }
+        skewX(a = 0) { return this.__copy().skewXSelf(a); }
+        skewY(a = 0) { return this.__copy().skewYSelf(a); }
+        multiply(other) { return this.__copy().multiplySelf(other); }
+        flipX() { return this.__copy().multiplySelf(new DOMMatrix([-1, 0, 0, 1, 0, 0])); }
+        flipY() { return this.__copy().multiplySelf(new DOMMatrix([1, 0, 0, -1, 0, 0])); }
+        inverse() { return this.__copy().invertSelf(); }
+        transformPoint(p = {}) {
+            const m = this.__m, x = p.x ?? 0, y = p.y ?? 0, z = p.z ?? 0, w = p.w ?? 1;
+            return new DOMPoint(m[0] * x + m[4] * y + m[8] * z + m[12] * w, m[1] * x + m[5] * y + m[9] * z + m[13] * w,
+                m[2] * x + m[6] * y + m[10] * z + m[14] * w, m[3] * x + m[7] * y + m[11] * z + m[15] * w);
+        }
+        toFloat32Array() { return new Float32Array(this.__m); }
+        toFloat64Array() { return new Float64Array(this.__m); }
+        toJSON() {
+            const o = { a: this.a, b: this.b, c: this.c, d: this.d, e: this.e, f: this.f };
+            matrixNames.forEach((k, i) => { o[k] = this.__m[i]; });
+            o.is2D = this.is2D;
+            o.isIdentity = this.isIdentity;
+            return o;
+        }
+        toString() {
+            const m = this.__m;
+            return this.__2d ? `matrix(${[m[0], m[1], m[4], m[5], m[12], m[13]].join(', ')})` : `matrix3d(${m.join(', ')})`;
+        }
     }
-    static fromFloat32Array(a) { return new this(a); }
-    static fromFloat64Array(a) { return new this(a); }
-    get a() { return this.__m[0]; } get b() { return this.__m[1]; } get c() { return this.__m[4]; }
-    get d() { return this.__m[5]; } get e() { return this.__m[12]; } get f() { return this.__m[13]; }
-    get is2D() { return this.__2d; }
-    get isIdentity() { return this.__m.every((v, i) => v === (i % 5 === 0 ? 1 : 0)); }
-    __copy() { return DOMMatrix.fromMatrix(this); }
-    translate(tx = 0, ty = 0, tz = 0) { return this.__copy().translateSelf(tx, ty, tz); }
-    scale(sx = 1, sy = sx, sz = 1, ox = 0, oy = 0, oz = 0) { return this.__copy().scaleSelf(sx, sy, sz, ox, oy, oz); }
-    scale3d(s = 1, ox = 0, oy = 0, oz = 0) { return this.__copy().scale3dSelf(s, ox, oy, oz); }
-    scaleNonUniform(sx = 1, sy = 1) { return this.__copy().scaleSelf(sx, sy, 1); }
-    rotate(x = 0, y = undefined, z = undefined) { return this.__copy().rotateSelf(x, y, z); }
-    rotateAxisAngle(x = 0, y = 0, z = 0, a = 0) { return this.__copy().rotateAxisAngleSelf(x, y, z, a); }
-    rotateFromVector(x = 0, y = 0) { return this.__copy().rotateFromVectorSelf(x, y); }
-    skewX(a = 0) { return this.__copy().skewXSelf(a); }
-    skewY(a = 0) { return this.__copy().skewYSelf(a); }
-    multiply(other) { return this.__copy().multiplySelf(other); }
-    flipX() { return this.__copy().multiplySelf(new DOMMatrix([-1, 0, 0, 1, 0, 0])); }
-    flipY() { return this.__copy().multiplySelf(new DOMMatrix([1, 0, 0, -1, 0, 0])); }
-    inverse() { return this.__copy().invertSelf(); }
-    transformPoint(p = {}) {
-        const m = this.__m, x = p.x ?? 0, y = p.y ?? 0, z = p.z ?? 0, w = p.w ?? 1;
-        return new DOMPoint(m[0] * x + m[4] * y + m[8] * z + m[12] * w, m[1] * x + m[5] * y + m[9] * z + m[13] * w,
-            m[2] * x + m[6] * y + m[10] * z + m[14] * w, m[3] * x + m[7] * y + m[11] * z + m[15] * w);
+    matrixNames.forEach((k, i) => Object.defineProperty(DOMMatrixReadOnly.prototype, k, { get() { return this.__m[i]; }, configurable: true }));
+    class DOMMatrix extends DOMMatrixReadOnly {
+        multiplySelf(other) {
+            const o = DOMMatrixReadOnly.fromMatrix(other);
+            this.__m = product(this.__m, o.__m);
+            this.__2d = this.__2d && o.__2d;
+            return this;
+        }
+        preMultiplySelf(other) {
+            const o = DOMMatrixReadOnly.fromMatrix(other);
+            this.__m = product(o.__m, this.__m);
+            this.__2d = this.__2d && o.__2d;
+            return this;
+        }
+        translateSelf(tx = 0, ty = 0, tz = 0) {
+            this.__m = product(this.__m, translation(+tx, +ty, +tz));
+            this.__2d = this.__2d && !+tz;
+            return this;
+        }
+        scaleSelf(sx = 1, sy = sx, sz = 1, ox = 0, oy = 0, oz = 0) {
+            this.translateSelf(ox, oy, oz);
+            this.__m = product(this.__m, scaling(+sx, +sy, +sz));
+            this.__2d = this.__2d && +sz === 1;
+            return this.translateSelf(-ox, -oy, -oz);
+        }
+        scale3dSelf(s = 1, ox = 0, oy = 0, oz = 0) { return this.scaleSelf(s, s, s, ox, oy, oz); }
+        rotateSelf(x = 0, y = undefined, z = undefined) {
+            if (y === undefined && z === undefined) { z = x; x = 0; y = 0; }
+            x = +x; y = +(y ?? 0); z = +(z ?? 0);
+            this.__m = product(product(product(this.__m, rotation(0, 0, 1, z)), rotation(0, 1, 0, y)), rotation(1, 0, 0, x));
+            this.__2d = this.__2d && !x && !y;
+            return this;
+        }
+        rotateAxisAngleSelf(x = 0, y = 0, z = 0, a = 0) {
+            this.__m = product(this.__m, rotation(+x, +y, +z, +a));
+            this.__2d = this.__2d && !+x && !+y;
+            return this;
+        }
+        rotateFromVectorSelf(x = 0, y = 0) { return this.rotateSelf(x || y ? Math.atan2(y, x) * 180 / Math.PI : 0); }
+        skewXSelf(a = 0) { this.__m = product(this.__m, skewing(+a, 0)); return this; }
+        skewYSelf(a = 0) { this.__m = product(this.__m, skewing(0, +a)); return this; }
+        invertSelf() {
+            const inv = inverse(this.__m);
+            if (!inv) { this.__m = this.__m.map(() => NaN); this.__2d = false; } else this.__m = inv;
+            return this;
+        }
+        setMatrixValue(text) {
+            [this.__m, this.__2d] = parseTransform(text);
+            return this;
+        }
     }
-    toFloat32Array() { return new Float32Array(this.__m); }
-    toFloat64Array() { return new Float64Array(this.__m); }
-    toJSON() {
-        const o = { a: this.a, b: this.b, c: this.c, d: this.d, e: this.e, f: this.f };
-        matrixNames.forEach((k, i) => { o[k] = this.__m[i]; });
-        o.is2D = this.is2D;
-        o.isIdentity = this.isIdentity;
-        return o;
-    }
-    toString() {
-        const m = this.__m;
-        return this.__2d ? `matrix(${[m[0], m[1], m[4], m[5], m[12], m[13]].join(', ')})` : `matrix3d(${m.join(', ')})`;
-    }
-}
-matrixNames.forEach((k, i) => Object.defineProperty(DOMMatrixReadOnly.prototype, k, { get() { return this.__m[i]; }, configurable: true }));
-class DOMMatrix extends DOMMatrixReadOnly {
-    multiplySelf(other) {
-        const o = DOMMatrixReadOnly.fromMatrix(other);
-        this.__m = product(this.__m, o.__m);
-        this.__2d = this.__2d && o.__2d;
-        return this;
-    }
-    preMultiplySelf(other) {
-        const o = DOMMatrixReadOnly.fromMatrix(other);
-        this.__m = product(o.__m, this.__m);
-        this.__2d = this.__2d && o.__2d;
-        return this;
-    }
-    translateSelf(tx = 0, ty = 0, tz = 0) {
-        this.__m = product(this.__m, translation(+tx, +ty, +tz));
-        this.__2d = this.__2d && !+tz;
-        return this;
-    }
-    scaleSelf(sx = 1, sy = sx, sz = 1, ox = 0, oy = 0, oz = 0) {
-        this.translateSelf(ox, oy, oz);
-        this.__m = product(this.__m, scaling(+sx, +sy, +sz));
-        this.__2d = this.__2d && +sz === 1;
-        return this.translateSelf(-ox, -oy, -oz);
-    }
-    scale3dSelf(s = 1, ox = 0, oy = 0, oz = 0) { return this.scaleSelf(s, s, s, ox, oy, oz); }
-    rotateSelf(x = 0, y = undefined, z = undefined) {
-        if (y === undefined && z === undefined) { z = x; x = 0; y = 0; }
-        x = +x; y = +(y ?? 0); z = +(z ?? 0);
-        this.__m = product(product(product(this.__m, rotation(0, 0, 1, z)), rotation(0, 1, 0, y)), rotation(1, 0, 0, x));
-        this.__2d = this.__2d && !x && !y;
-        return this;
-    }
-    rotateAxisAngleSelf(x = 0, y = 0, z = 0, a = 0) {
-        this.__m = product(this.__m, rotation(+x, +y, +z, +a));
-        this.__2d = this.__2d && !+x && !+y;
-        return this;
-    }
-    rotateFromVectorSelf(x = 0, y = 0) { return this.rotateSelf(x || y ? Math.atan2(y, x) * 180 / Math.PI : 0); }
-    skewXSelf(a = 0) { this.__m = product(this.__m, skewing(+a, 0)); return this; }
-    skewYSelf(a = 0) { this.__m = product(this.__m, skewing(0, +a)); return this; }
-    invertSelf() {
-        const inv = inverse(this.__m);
-        if (!inv) { this.__m = this.__m.map(() => NaN); this.__2d = false; } else this.__m = inv;
-        return this;
-    }
-    setMatrixValue(text) {
-        [this.__m, this.__2d] = parseTransform(text);
-        return this;
-    }
-}
-['a', 'b', 'c', 'd', 'e', 'f'].forEach((k, i) => {
-    const at = [0, 1, 4, 5, 12, 13][i];
-    Object.defineProperty(DOMMatrix.prototype, k, { get() { return this.__m[at]; }, set(v) { this.__m[at] = +v; }, configurable: true });
+    ['a', 'b', 'c', 'd', 'e', 'f'].forEach((k, i) => {
+        const at = [0, 1, 4, 5, 12, 13][i];
+        Object.defineProperty(DOMMatrix.prototype, k, { get() { return this.__m[at]; }, set(v) { this.__m[at] = +v; }, configurable: true });
+    });
+    matrixNames.forEach((k, i) => Object.defineProperty(DOMMatrix.prototype, k, {
+        get() { return this.__m[i]; },
+        set(v) {
+            this.__m[i] = +v;
+            // A value off the 2D places, other than that of the identity there, makes the matrix 3D.
+            if (![0, 1, 4, 5, 12, 13].includes(i) && +v !== (i === 10 || i === 15 ? 1 : 0)) this.__2d = false;
+        },
+        configurable: true,
+    }));
+    define('DOMPointReadOnly', DOMPointReadOnly);
+    define('DOMPoint', DOMPoint);
+    define('DOMMatrixReadOnly', DOMMatrixReadOnly);
+    define('DOMMatrix', DOMMatrix);
+    define('WebKitCSSMatrix', DOMMatrix);
 });
-matrixNames.forEach((k, i) => Object.defineProperty(DOMMatrix.prototype, k, {
-    get() { return this.__m[i]; },
-    set(v) {
-        this.__m[i] = +v;
-        // A value off the 2D places, other than that of the identity there, makes the matrix 3D.
-        if (![0, 1, 4, 5, 12, 13].includes(i) && +v !== (i === 10 || i === 15 ? 1 : 0)) this.__2d = false;
-    },
-    configurable: true,
-}));
-define('DOMPointReadOnly', DOMPointReadOnly);
-define('DOMPoint', DOMPoint);
-define('DOMMatrixReadOnly', DOMMatrixReadOnly);
-define('DOMMatrix', DOMMatrix);
-define('WebKitCSSMatrix', DOMMatrix);
 
 // ------------------------------------------------------------------------------------------------ IndexedDB ---
 // The databases of the origin live in the page; a committed change writes the database as text (__idbWrite) for the
@@ -3468,832 +3498,835 @@ define('DOMStringList', DOMStringList);
     const task = global.__task;
     for (const n of ['__idbRead', '__idbWrite', '__idbNames', '__task'])
         delete global[n];
-    const key = {};
-    const illegal = (k) => { if (k !== key) throw new TypeError('Illegal constructor'); };
-    const error = (name, message) => new DOMException(message, name);
-    const names = (list) => DOMStringList.from([...list].sort());
+    lazy(['IDBFactory', 'IDBDatabase', 'IDBTransaction', 'IDBRequest', 'IDBOpenDBRequest', 'IDBObjectStore',
+          'IDBIndex', 'IDBCursor', 'IDBCursorWithValue', 'IDBKeyRange', 'IDBVersionChangeEvent', 'indexedDB'], () => {
+        const key = {};
+        const illegal = (k) => { if (k !== key) throw new TypeError('Illegal constructor'); };
+        const error = (name, message) => new DOMException(message, name);
+        const names = (list) => DOMStringList.from([...list].sort());
 
-    // Keys: numbers, dates, strings, binary and arrays of keys, in this order.
-    const toKey = (v, seen) => {
-        if (typeof v === 'number') return Number.isNaN(v) ? undefined : v;
-        if (typeof v === 'string') return v;
-        if (v instanceof Date) return Number.isNaN(v.getTime()) ? undefined : new Date(v.getTime());
-        if (v instanceof ArrayBuffer) return v.slice(0);
-        if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
-        if (!Array.isArray(v)) return undefined;
-        seen ??= new Set();
-        if (seen.has(v)) return undefined;
-        seen.add(v);
-        const out = [];
-        for (let i = 0; i < v.length; ++i) {
-            const k = toKey(v[i], seen);
-            if (k === undefined) return undefined;
-            out.push(k);
-        }
-        seen.delete(v);
-        return out;
-    };
-    const needKey = (v) => {
-        const k = toKey(v);
-        if (k === undefined) throw error('DataError', 'The parameter is not a valid key.');
-        return k;
-    };
-    const rank = (k) => (typeof k === 'number' ? 0 : k instanceof Date ? 1 : typeof k === 'string' ? 2 : k instanceof ArrayBuffer ? 3 : 4);
-    const cmp = (a, b) => {
-        const ra = rank(a), rb = rank(b);
-        if (ra !== rb) return ra < rb ? -1 : 1;
-        if (ra === 1) { a = a.getTime(); b = b.getTime(); }
-        if (ra <= 2) return a < b ? -1 : a > b ? 1 : 0;
-        if (ra === 3) {
-            const x = new Uint8Array(a), y = new Uint8Array(b);
-            for (let i = 0; i < x.length && i < y.length; ++i)
-                if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
-            return x.length < y.length ? -1 : x.length > y.length ? 1 : 0;
-        }
-        for (let i = 0; i < a.length && i < b.length; ++i) {
-            const c = cmp(a[i], b[i]);
-            if (c) return c;
-        }
-        return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
-    };
-    const outKey = (k) => (typeof k === 'object' ? structuredClone(k) : k);
-
-    // Key paths: a string of names with dots ('' is the value), or an array of such strings.
-    const validPath = (p) => typeof p === 'string' && (p === '' || p.split('.').every((s) => /^[\p{L}\p{Nl}$_][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$_\u200c\u200d]*$/u.test(s)));
-    const checkPath = (p) => {
-        if (p === null || p === undefined) return null;
-        if (Array.isArray(p) ? p.length && p.every((s) => validPath(String(s))) : validPath(String(p)))
-            return Array.isArray(p) ? p.map(String) : String(p);
-        throw error('SyntaxError', 'The keyPath argument contains an invalid key path.');
-    };
-    const evaluate = (value, path) => {
-        if (Array.isArray(path)) {
+        // Keys: numbers, dates, strings, binary and arrays of keys, in this order.
+        const toKey = (v, seen) => {
+            if (typeof v === 'number') return Number.isNaN(v) ? undefined : v;
+            if (typeof v === 'string') return v;
+            if (v instanceof Date) return Number.isNaN(v.getTime()) ? undefined : new Date(v.getTime());
+            if (v instanceof ArrayBuffer) return v.slice(0);
+            if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+            if (!Array.isArray(v)) return undefined;
+            seen ??= new Set();
+            if (seen.has(v)) return undefined;
+            seen.add(v);
             const out = [];
-            for (const p of path) {
-                const k = toKey(evaluate(value, p));
+            for (let i = 0; i < v.length; ++i) {
+                const k = toKey(v[i], seen);
                 if (k === undefined) return undefined;
                 out.push(k);
             }
+            seen.delete(v);
             return out;
-        }
-        if (path === '') return value;
-        let v = value;
-        for (const name of path.split('.')) {
-            if (typeof v === 'string' && name === 'length') v = v.length;
-            else if (v !== null && typeof v === 'object' && (Object.hasOwn(v, name) || (Array.isArray(v) && name === 'length') ||
-                     (v instanceof Blob && (name === 'size' || name === 'type')) || (v instanceof File && (name === 'name' || name === 'lastModified'))))
-                v = v[name];
-            else return undefined;
-        }
-        return v;
-    };
-    // The keys of an index for a value: none, one, or each key of an array (multiEntry).
-    const indexKeys = (index, value) => {
-        const v = evaluate(value, index.keyPath);
-        if (index.multiEntry && Array.isArray(v)) {
-            const out = [];
-            for (const x of v) {
-                const k = toKey(x);
-                if (k !== undefined && !out.some((o) => cmp(o, k) === 0)) out.push(k);
+        };
+        const needKey = (v) => {
+            const k = toKey(v);
+            if (k === undefined) throw error('DataError', 'The parameter is not a valid key.');
+            return k;
+        };
+        const rank = (k) => (typeof k === 'number' ? 0 : k instanceof Date ? 1 : typeof k === 'string' ? 2 : k instanceof ArrayBuffer ? 3 : 4);
+        const cmp = (a, b) => {
+            const ra = rank(a), rb = rank(b);
+            if (ra !== rb) return ra < rb ? -1 : 1;
+            if (ra === 1) { a = a.getTime(); b = b.getTime(); }
+            if (ra <= 2) return a < b ? -1 : a > b ? 1 : 0;
+            if (ra === 3) {
+                const x = new Uint8Array(a), y = new Uint8Array(b);
+                for (let i = 0; i < x.length && i < y.length; ++i)
+                    if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+                return x.length < y.length ? -1 : x.length > y.length ? 1 : 0;
             }
-            return out;
-        }
-        const k = toKey(v);
-        return k === undefined ? [] : [k];
-    };
-
-    class IDBKeyRange {
-        #lower; #upper; #lowerOpen; #upperOpen;
-        constructor(k, lower, upper, lowerOpen, upperOpen) {
-            illegal(k);
-            this.#lower = lower; this.#upper = upper; this.#lowerOpen = !!lowerOpen; this.#upperOpen = !!upperOpen;
-        }
-        get lower() { return outKey(this.#lower); }
-        get upper() { return outKey(this.#upper); }
-        get lowerOpen() { return this.#lowerOpen; }
-        get upperOpen() { return this.#upperOpen; }
-        includes(k) {
-            k = needKey(k);
-            if (this.#lower !== undefined) { const c = cmp(k, this.#lower); if (c < 0 || (c === 0 && this.#lowerOpen)) return false; }
-            if (this.#upper !== undefined) { const c = cmp(k, this.#upper); if (c > 0 || (c === 0 && this.#upperOpen)) return false; }
-            return true;
-        }
-        static only(v) { v = needKey(v); return new IDBKeyRange(key, v, v, false, false); }
-        static lowerBound(v, open) { return new IDBKeyRange(key, needKey(v), undefined, open, true); }
-        static upperBound(v, open) { return new IDBKeyRange(key, undefined, needKey(v), true, open); }
-        static bound(l, u, lo, uo) {
-            l = needKey(l); u = needKey(u);
-            const c = cmp(l, u);
-            if (c > 0 || (c === 0 && (lo || uo))) throw error('DataError', 'The lower key is greater than the upper key.');
-            return new IDBKeyRange(key, l, u, lo, uo);
-        }
-        get [Symbol.toStringTag]() { return 'IDBKeyRange'; }
-    }
-    define('IDBKeyRange', IDBKeyRange);
-    // A query: a range, a key (a range of one), or nothing (all).
-    const toRange = (q, required) => {
-        if (q instanceof IDBKeyRange) return q;
-        if (q === undefined || q === null) {
-            if (required) throw error('DataError', 'No key or key range specified.');
-            return null;
-        }
-        return IDBKeyRange.only(q);
-    };
-    const inRange = (range, k) => range === null || range.includes(k);
-    // The first place in a sorted list whose key is not below `k` (or above it, with `after`).
-    const place = (list, k, after) => {
-        let lo = 0, hi = list.length;
-        while (lo < hi) {
-            const mid = (lo + hi) >> 1, c = cmp(list[mid].k, k);
-            if (c < 0 || (after && c === 0)) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo;
-    };
-    // An index entry: (key, primary key) in order.
-    const entryPlace = (list, k, pk, after) => {
-        let lo = 0, hi = list.length;
-        while (lo < hi) {
-            const mid = (lo + hi) >> 1;
-            let c = cmp(list[mid].k, k);
-            if (c === 0) c = cmp(list[mid].pk, pk);
-            if (c < 0 || (after && c === 0)) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo;
-    };
-    const firstIn = (list, range) => (range && range.lower !== undefined ? place(list, range.lower, range.lowerOpen) : 0);
-    const endIn = (list, range) => (range && range.upper !== undefined ? place(list, range.upper, !range.upperOpen) : list.length);
-
-    // The data of the databases of this page: name → { version, stores: Map(name → store) }. A store has its records
-    // { k, v } in the order of their keys; an index has its entries { k, pk } in the order of (key, primary key).
-    const databases = new Map();
-    const newStore = (name, keyPath, autoIncrement) => ({ name, keyPath, autoIncrement, current: 1, records: [], indexes: new Map() });
-    const addEntries = (store, index) => {
-        for (const r of store.records)
-            for (const k of indexKeys(index, r.v)) index.entries.splice(entryPlace(index.entries, k, r.k), 0, { k, pk: r.k });
-    };
-    const base64 = (buffer) => {
-        const bytes = new Uint8Array(buffer);
-        let s = '';
-        for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-        return btoa(s);
-    };
-    const unbase64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0)).buffer;
-    const load = (name) => {
-        if (databases.has(name)) return databases.get(name);
-        const text = natives.read(name);
-        if (text === null) return undefined;
-        const saved = JSON.parse(text);
-        const data = decodeMessage(saved.j, saved.b.map(unbase64));
-        const db = { version: data.version, stores: new Map() };
-        for (const s of data.stores) {
-            const store = newStore(s.name, s.keyPath, s.autoIncrement);
-            store.current = s.current;
-            store.records = s.records.map(([k, v]) => ({ k, v }));
-            for (const i of s.indexes) {
-                const index = { ...i, entries: [] };
-                addEntries(store, index);
-                store.indexes.set(index.name, index);
+            for (let i = 0; i < a.length && i < b.length; ++i) {
+                const c = cmp(a[i], b[i]);
+                if (c) return c;
             }
-            db.stores.set(s.name, store);
-        }
-        databases.set(name, db);
-        return db;
-    };
-    // A committed change writes its database a second later (the writes of many transactions go as one), or when the
-    // page goes. A worker (no document) writes it after the task: the page and other workers read it from there.
-    const saving = new Set();
-    let saveTimer = 0;
-    const flush = () => {
-        clearTimeout(saveTimer);
-        saveTimer = 0;
-        for (const name of saving) write(name);
-        saving.clear();
-    };
-    const save = (name) => {
-        saving.add(name);
-        if (!saveTimer) saveTimer = setTimeout(flush, Reflect.has(global, 'document') ? 1000 : 0);
-    };
-    addEventListener('pagehide', flush);
-    const write = (name) => {
-        const db = databases.get(name);
-        if (!db) return;
-        const stores = [...db.stores.values()].map((s) => ({
-            name: s.name, keyPath: s.keyPath, autoIncrement: s.autoIncrement, current: s.current,
-            indexes: [...s.indexes.values()].map(({ name, keyPath, unique, multiEntry }) => ({ name, keyPath, unique, multiEntry })),
-            records: s.records.map((r) => [r.k, r.v]),
-        }));
-        const [json, buffers] = encodeMessage({ version: db.version, stores });
-        natives.write(name, JSON.stringify({ j: json, b: buffers.map(base64) }));
-    };
-    // A copy of the stores of a transaction's scope (all of them for a version change) and their indexes, to go back
-    // to when it aborts.
-    const snapshot = (db, scope) => {
-        const stores = new Map();
-        for (const [n, s] of db.stores) {
-            if (scope && !scope.includes(n)) continue;
-            const indexes = new Map();
-            for (const [m, i] of s.indexes) indexes.set(m, { ...i, entries: i.entries.slice() });
-            stores.set(n, { ...s, records: s.records.slice(), indexes });
-        }
-        return { version: db.version, stores, all: !scope };
-    };
+            return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
+        };
+        const outKey = (k) => (typeof k === 'object' ? structuredClone(k) : k);
 
-    // Events: error and abort go on to the transaction and the database (their target stays the request or the
-    // transaction).
-    const fireUp = (targets, event) => {
-        for (const t of targets) {
-            if (event.cancelBubble) break;
-            fireAt(t, event, targets[0]);
-        }
-    };
-
-    class IDBVersionChangeEvent extends Event {
-        #old; #new;
-        constructor(type, init = {}) { super(type, init); this.#old = init.oldVersion ?? 0; this.#new = init.newVersion ?? null; }
-        get oldVersion() { return this.#old; }
-        get newVersion() { return this.#new; }
-    }
-    define('IDBVersionChangeEvent', IDBVersionChangeEvent);
-
-    class IDBRequest extends EventTarget {
-        constructor(k, source, transaction) {
-            illegal(k);
-            super();
-            this.onsuccess = this.onerror = null;
-            hidden(this, '__state', { source, transaction, done: false, result: undefined, error: null });
-        }
-        get result() {
-            if (!this.__state.done) throw error('InvalidStateError', 'The request has not finished.');
-            return this.__state.result;
-        }
-        get error() {
-            if (!this.__state.done) throw error('InvalidStateError', 'The request has not finished.');
-            return this.__state.error;
-        }
-        get source() { return this.__state.source; }
-        get transaction() { return this.__state.transaction; }
-        get readyState() { return this.__state.done ? 'done' : 'pending'; }
-        get [Symbol.toStringTag]() { return 'IDBRequest'; }
-    }
-    class IDBOpenDBRequest extends IDBRequest {
-        constructor(k) { super(k, null, null); this.onupgradeneeded = this.onblocked = null; }
-        get [Symbol.toStringTag]() { return 'IDBOpenDBRequest'; }
-    }
-    define('IDBRequest', IDBRequest);
-    define('IDBOpenDBRequest', IDBOpenDBRequest);
-    const succeed = (request, result) => {
-        Object.assign(request.__state, { done: true, result, error: null });
-        fireAt(request, new Event('success'));
-    };
-
-    // The transactions, opens and deletions of each database name, in the order they run: each starts when the one
-    // before it calls next().
-    const running = new Map();
-    const enqueue = (name, start) => {
-        const list = running.get(name) ?? [];
-        running.set(name, list);
-        list.push(start);
-        if (list.length === 1) task(start);
-    };
-    const next = (name) => {
-        const list = running.get(name);
-        list.shift();
-        if (list.length) task(list[0]);
-        else running.delete(name);
-    };
-    // One request of the transaction, or its end when none is left.
-    const step = (tx) => {
-        const t = tx.__t;
-        if (t.state === 'finished') return;
-        t.state = 'active';
-        const r = t.requests.shift();
-        if (!r) {
-            t.state = 'finished';
-            if (t.mode !== 'readonly') save(t.db.name);
-            fireAt(tx, new Event('complete'));
-            t.done?.(true);
-            next(t.db.name);
-            return;
-        }
-        let result;
-        try {
-            if (t.mode !== 'readonly' && !t.before) t.before = snapshot(t.data, t.scope);
-            result = r.run();
-        } catch (e) {
-            Object.assign(r.request.__state, { done: true, result: undefined, error: e });
-            const event = new Event('error', { bubbles: true, cancelable: true });
-            fireUp([r.request, tx, t.db], event);
-            if (!event.defaultPrevented && t.state !== 'finished') abort(tx, e);
-            else task(() => step(tx));
-            return;
-        }
-        if (r.cursor) {
-            Object.assign(r.request.__state, { done: true, result: result ? r.cursor : null, error: null });
-            fireAt(r.request, new Event('success'));
-        } else {
-            succeed(r.request, result);
-        }
-        task(() => step(tx));
-    };
-    const abort = (tx, reason) => {
-        const t = tx.__t;
-        t.state = 'finished';
-        t.error = reason ?? null;
-        if (t.before?.all) {
-            t.data.stores = t.before.stores;
-            t.data.version = t.before.version;
-        } else if (t.before) {
-            for (const [n, s] of t.before.stores) t.data.stores.set(n, s);
-        }
-        for (const r of t.requests.splice(0)) {
-            Object.assign(r.request.__state, { done: true, result: undefined, error: error('AbortError', 'The transaction was aborted.') });
-            fireUp([r.request, tx, t.db], new Event('error', { bubbles: true, cancelable: true }));
-        }
-        fireUp([tx, t.db], new Event('abort', { bubbles: true }));
-        t.done?.(false);
-        next(t.db.name);
-    };
-    // A request of a transaction: `run` gives its result or throws.
-    const request = (tx, source, run, cursor) => {
-        const t = tx.__t;
-        if (t.state === 'finished' || t.committing)
-            throw error('TransactionInactiveError', 'The transaction has finished.');
-        const r = new IDBRequest(key, source, tx);
-        t.requests.push({ request: r, run, cursor });
-        return r;
-    };
-    const writable = (tx) => {
-        if (tx.__t.mode === 'readonly') throw error('ReadOnlyError', 'The transaction is read-only.');
-    };
-
-    class IDBTransaction extends EventTarget {
-        constructor(k, db, data, scope, mode, durability) {
-            illegal(k);
-            super();
-            this.oncomplete = this.onerror = this.onabort = null;
-            hidden(this, '__t', { db, data, scope, mode, durability, state: 'active', requests: [], stores: new Map(), error: null });
-        }
-        get db() { return this.__t.db; }
-        get mode() { return this.__t.mode; }
-        get durability() { return this.__t.durability; }
-        get error() { return this.__t.error; }
-        get objectStoreNames() { return names(this.__t.mode === 'versionchange' ? this.__t.data.stores.keys() : this.__t.scope); }
-        objectStore(name) {
-            const t = this.__t;
-            if (t.state === 'finished') throw error('InvalidStateError', 'The transaction has finished.');
-            name = String(name);
-            const data = t.data.stores.get(name);
-            if (!data || (t.mode !== 'versionchange' && !t.scope.includes(name)))
-                throw error('NotFoundError', 'The object store was not found.');
-            if (!t.stores.has(name)) t.stores.set(name, new IDBObjectStore(key, this, name));
-            return t.stores.get(name);
-        }
-        abort() {
-            if (this.__t.state === 'finished') throw error('InvalidStateError', 'The transaction has finished.');
-            abort(this, null);
-        }
-        commit() {
-            if (this.__t.state === 'finished') throw error('InvalidStateError', 'The transaction has finished.');
-            this.__t.committing = true;
-        }
-        get [Symbol.toStringTag]() { return 'IDBTransaction'; }
-    }
-    define('IDBTransaction', IDBTransaction);
-
-    // The records of a store or the entries of an index, in a range and a direction: [list, first, end].
-    class IDBObjectStore {
-        constructor(k, tx, name) { illegal(k); hidden(this, '__s', { tx, name }); }
-        get __data() {
-            const data = this.__s.tx.__t.data.stores.get(this.__s.name);
-            if (!data) throw error('InvalidStateError', 'The object store was deleted.');
-            return data;
-        }
-        get name() { return this.__s.name; }
-        get keyPath() { const p = this.__data.keyPath; return Array.isArray(p) ? p.slice() : p; }
-        get autoIncrement() { return this.__data.autoIncrement; }
-        get indexNames() { return names(this.__data.indexes.keys()); }
-        get transaction() { return this.__s.tx; }
-        put(value, k) { return this.__write(value, k, false); }
-        add(value, k) { return this.__write(value, k, true); }
-        __write(value, k, noOverwrite) {
-            const tx = this.__s.tx;
-            writable(tx);
-            const store = this.__data;
-            if (store.keyPath !== null && k !== undefined) throw error('DataError', 'The object store uses in-line keys and the key parameter was provided.');
-            if (store.keyPath === null && !store.autoIncrement && k === undefined) throw error('DataError', 'The object store uses out-of-line keys and has no key generator and the key parameter was not provided.');
-            if (k !== undefined) k = needKey(k);
-            const clone = structuredClone(value);
-            if (store.keyPath !== null) {
-                k = toKey(evaluate(clone, store.keyPath));
-                if (k === undefined && (!store.autoIncrement || evaluate(clone, store.keyPath) !== undefined))
-                    throw error('DataError', 'Evaluating the object store\'s key path did not yield a value.');
-                if (k === undefined && (clone === null || typeof clone !== 'object'))
-                    throw error('DataError', 'The key cannot go into a value that is not an object.');
-            }
-            return request(tx, this, () => {
-                const s = this.__data;
-                if (k === undefined) {
-                    if (s.current > 2 ** 53) throw error('ConstraintError', 'The key generator has reached its maximum.');
-                    k = s.current++;
-                    if (s.keyPath !== null) {
-                        // The new key goes into the value at the key path.
-                        const parts = s.keyPath.split('.');
-                        let o = clone;
-                        for (const p of parts.slice(0, -1)) o = Object.hasOwn(o, p) ? o[p] : (o[p] = {});
-                        o[parts[parts.length - 1]] = k;
-                    }
-                } else if (s.autoIncrement && typeof k === 'number' && k >= s.current) {
-                    s.current = Math.floor(Math.min(k, 2 ** 53)) + 1;
+        // Key paths: a string of names with dots ('' is the value), or an array of such strings.
+        const validPath = (p) => typeof p === 'string' && (p === '' || p.split('.').every((s) => /^[\p{L}\p{Nl}$_][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$_\u200c\u200d]*$/u.test(s)));
+        const checkPath = (p) => {
+            if (p === null || p === undefined) return null;
+            if (Array.isArray(p) ? p.length && p.every((s) => validPath(String(s))) : validPath(String(p)))
+                return Array.isArray(p) ? p.map(String) : String(p);
+            throw error('SyntaxError', 'The keyPath argument contains an invalid key path.');
+        };
+        const evaluate = (value, path) => {
+            if (Array.isArray(path)) {
+                const out = [];
+                for (const p of path) {
+                    const k = toKey(evaluate(value, p));
+                    if (k === undefined) return undefined;
+                    out.push(k);
                 }
-                const at = place(s.records, k);
-                const exists = at < s.records.length && cmp(s.records[at].k, k) === 0;
-                if (exists && noOverwrite) throw error('ConstraintError', 'A record with the key already exists.');
-                const keys = [];
-                for (const index of s.indexes.values()) {
-                    const ks = indexKeys(index, clone);
-                    if (index.unique)
-                        for (const ik of ks) {
-                            const i = place(index.entries, ik);
-                            if (i < index.entries.length && cmp(index.entries[i].k, ik) === 0 && cmp(index.entries[i].pk, k) !== 0)
-                                throw error('ConstraintError', `Unable to add a key to the index '${index.name}': at least one key does not satisfy the uniqueness requirements.`);
-                        }
-                    keys.push([index, ks]);
-                }
-                if (exists) removeEntries(s, s.records[at]);
-                s.records.splice(at, exists ? 1 : 0, { k, v: clone });
-                for (const [index, ks] of keys)
-                    for (const ik of ks) index.entries.splice(entryPlace(index.entries, ik, k), 0, { k: ik, pk: k });
-                return outKey(k);
-            });
-        }
-        get(q) { const range = toRange(q, true); return request(this.__s.tx, this, () => { const s = this.__data, i = firstIn(s.records, range); return i < endIn(s.records, range) ? structuredClone(s.records[i].v) : undefined; }); }
-        getKey(q) { const range = toRange(q, true); return request(this.__s.tx, this, () => { const s = this.__data, i = firstIn(s.records, range); return i < endIn(s.records, range) ? outKey(s.records[i].k) : undefined; }); }
-        getAll(q, count) { return this.__all(q, count, (r) => structuredClone(r.v)); }
-        getAllKeys(q, count) { return this.__all(q, count, (r) => outKey(r.k)); }
-        __all(q, count, map) {
-            const range = toRange(q, false);
-            count = count === undefined || count === 0 ? Infinity : count >>> 0;
-            return request(this.__s.tx, this, () => {
-                const s = this.__data, end = endIn(s.records, range), out = [];
-                for (let i = firstIn(s.records, range); i < end && out.length < count; ++i) out.push(map(s.records[i]));
                 return out;
-            });
-        }
-        count(q) { const range = toRange(q, false); return request(this.__s.tx, this, () => { const s = this.__data; return Math.max(0, endIn(s.records, range) - firstIn(s.records, range)); }); }
-        delete(q) {
-            writable(this.__s.tx);
-            const range = toRange(q, true);
-            return request(this.__s.tx, this, () => {
-                const s = this.__data, first = firstIn(s.records, range), end = endIn(s.records, range);
-                for (let i = first; i < end; ++i) removeEntries(s, s.records[i]);
-                if (end > first) s.records.splice(first, end - first);
-            });
-        }
-        clear() {
-            writable(this.__s.tx);
-            return request(this.__s.tx, this, () => {
-                const s = this.__data;
-                s.records = [];
-                for (const index of s.indexes.values()) index.entries = [];
-            });
-        }
-        openCursor(q, direction) { return openCursor(this, toRange(q, false), direction, true); }
-        openKeyCursor(q, direction) { return openCursor(this, toRange(q, false), direction, false); }
-        index(name) {
-            if (this.__s.tx.__t.state === 'finished') throw error('InvalidStateError', 'The transaction has finished.');
-            if (!this.__data.indexes.has(String(name))) throw error('NotFoundError', 'The index was not found.');
-            return new IDBIndex(key, this, String(name));
-        }
-        createIndex(name, keyPath, options = {}) {
-            const tx = this.__s.tx;
-            if (tx.__t.mode !== 'versionchange') throw error('InvalidStateError', 'Indexes are made in a versionchange transaction.');
-            name = String(name);
-            const s = this.__data;
-            if (s.indexes.has(name)) throw error('ConstraintError', `An index named '${name}' already exists.`);
-            keyPath = checkPath(keyPath);
-            if (keyPath === null) throw error('SyntaxError', 'The keyPath argument contains an invalid key path.');
-            if (Array.isArray(keyPath) && options.multiEntry) throw error('InvalidAccessError', 'A multiEntry index cannot have an array key path.');
-            if (!tx.__t.before) tx.__t.before = snapshot(tx.__t.data);
-            const index = { name, keyPath, unique: !!options.unique, multiEntry: !!options.multiEntry, entries: [] };
-            addEntries(s, index);
-            s.indexes.set(name, index);
-            if (index.unique && index.entries.some((e, i) => i && cmp(index.entries[i - 1].k, e.k) === 0))
-                task(() => { if (tx.__t.state !== 'finished') abort(tx, error('ConstraintError', 'The index cannot be unique: keys repeat.')); });
-            return new IDBIndex(key, this, name);
-        }
-        deleteIndex(name) {
-            const tx = this.__s.tx;
-            if (tx.__t.mode !== 'versionchange') throw error('InvalidStateError', 'Indexes are deleted in a versionchange transaction.');
-            if (!this.__data.indexes.has(String(name))) throw error('NotFoundError', 'The index was not found.');
-            if (!tx.__t.before) tx.__t.before = snapshot(tx.__t.data);
-            this.__data.indexes.delete(String(name));
-        }
-        get [Symbol.toStringTag]() { return 'IDBObjectStore'; }
-    }
-    define('IDBObjectStore', IDBObjectStore);
-    const removeEntries = (s, record) => {
-        for (const index of s.indexes.values())
-            for (const ik of indexKeys(index, record.v)) {
-                const i = entryPlace(index.entries, ik, record.k);
-                if (i < index.entries.length && cmp(index.entries[i].k, ik) === 0 && cmp(index.entries[i].pk, record.k) === 0)
-                    index.entries.splice(i, 1);
             }
-    };
-
-    class IDBIndex {
-        constructor(k, store, name) { illegal(k); hidden(this, '__i', { store, name }); }
-        get __data() {
-            const data = this.__i.store.__data.indexes.get(this.__i.name);
-            if (!data) throw error('InvalidStateError', 'The index was deleted.');
-            return data;
-        }
-        get name() { return this.__i.name; }
-        get objectStore() { return this.__i.store; }
-        get keyPath() { const p = this.__data.keyPath; return Array.isArray(p) ? p.slice() : p; }
-        get unique() { return this.__data.unique; }
-        get multiEntry() { return this.__data.multiEntry; }
-        __value(pk) { const s = this.__i.store.__data; return structuredClone(s.records[place(s.records, pk)].v); }
-        get(q) { const range = toRange(q, true); return request(this.__i.store.__s.tx, this, () => { const e = this.__data.entries, i = firstIn(e, range); return i < endIn(e, range) ? this.__value(e[i].pk) : undefined; }); }
-        getKey(q) { const range = toRange(q, true); return request(this.__i.store.__s.tx, this, () => { const e = this.__data.entries, i = firstIn(e, range); return i < endIn(e, range) ? outKey(e[i].pk) : undefined; }); }
-        getAll(q, count) { return this.__all(q, count, (e) => this.__value(e.pk)); }
-        getAllKeys(q, count) { return this.__all(q, count, (e) => outKey(e.pk)); }
-        __all(q, count, map) {
-            const range = toRange(q, false);
-            count = count === undefined || count === 0 ? Infinity : count >>> 0;
-            return request(this.__i.store.__s.tx, this, () => {
-                const e = this.__data.entries, end = endIn(e, range), out = [];
-                for (let i = firstIn(e, range); i < end && out.length < count; ++i) out.push(map(e[i]));
+            if (path === '') return value;
+            let v = value;
+            for (const name of path.split('.')) {
+                if (typeof v === 'string' && name === 'length') v = v.length;
+                else if (v !== null && typeof v === 'object' && (Object.hasOwn(v, name) || (Array.isArray(v) && name === 'length') ||
+                         (v instanceof Blob && (name === 'size' || name === 'type')) || (v instanceof File && (name === 'name' || name === 'lastModified'))))
+                    v = v[name];
+                else return undefined;
+            }
+            return v;
+        };
+        // The keys of an index for a value: none, one, or each key of an array (multiEntry).
+        const indexKeys = (index, value) => {
+            const v = evaluate(value, index.keyPath);
+            if (index.multiEntry && Array.isArray(v)) {
+                const out = [];
+                for (const x of v) {
+                    const k = toKey(x);
+                    if (k !== undefined && !out.some((o) => cmp(o, k) === 0)) out.push(k);
+                }
                 return out;
-            });
-        }
-        count(q) { const range = toRange(q, false); return request(this.__i.store.__s.tx, this, () => { const e = this.__data.entries; return Math.max(0, endIn(e, range) - firstIn(e, range)); }); }
-        openCursor(q, direction) { return openCursor(this, toRange(q, false), direction, true); }
-        openKeyCursor(q, direction) { return openCursor(this, toRange(q, false), direction, false); }
-        get [Symbol.toStringTag]() { return 'IDBIndex'; }
-    }
-    define('IDBIndex', IDBIndex);
+            }
+            const k = toKey(v);
+            return k === undefined ? [] : [k];
+        };
 
-    // A cursor goes from its position (key and primary key) to the next record in its range and direction.
-    class IDBCursor {
-        constructor(k, source, range, direction, request) {
-            illegal(k);
-            hidden(this, '__c', { source, range, direction, request, key: undefined, pk: undefined, value: undefined, got: false });
-        }
-        get source() { return this.__c.source; }
-        get direction() { return this.__c.direction; }
-        get key() { return outKey(this.__c.key); }
-        get primaryKey() { return outKey(this.__c.pk); }
-        get request() { return this.__c.request; }
-        __again(run) {
-            const c = this.__c;
-            if (!c.got) throw error('InvalidStateError', 'The cursor is being iterated or has iterated past its end.');
-            c.got = false;
-            const tx = c.request.transaction, t = tx.__t;
-            if (t.state === 'finished') throw error('TransactionInactiveError', 'The transaction has finished.');
-            c.request.__state.done = false;
-            t.requests.push({ request: c.request, run, cursor: this });
-        }
-        continue(k) {
-            if (k !== undefined) {
+        class IDBKeyRange {
+            #lower; #upper; #lowerOpen; #upperOpen;
+            constructor(k, lower, upper, lowerOpen, upperOpen) {
+                illegal(k);
+                this.#lower = lower; this.#upper = upper; this.#lowerOpen = !!lowerOpen; this.#upperOpen = !!upperOpen;
+            }
+            get lower() { return outKey(this.#lower); }
+            get upper() { return outKey(this.#upper); }
+            get lowerOpen() { return this.#lowerOpen; }
+            get upperOpen() { return this.#upperOpen; }
+            includes(k) {
                 k = needKey(k);
-                const c = cmp(k, this.__c.key);
-                if (this.__c.direction.startsWith('next') ? c <= 0 : c >= 0) throw error('DataError', 'The key is not after the position of the cursor.');
+                if (this.#lower !== undefined) { const c = cmp(k, this.#lower); if (c < 0 || (c === 0 && this.#lowerOpen)) return false; }
+                if (this.#upper !== undefined) { const c = cmp(k, this.#upper); if (c > 0 || (c === 0 && this.#upperOpen)) return false; }
+                return true;
             }
-            this.__again(() => move(this, k, undefined));
-        }
-        continuePrimaryKey(k, pk) {
-            k = needKey(k); pk = needKey(pk);
-            this.__again(() => move(this, k, pk));
-        }
-        advance(n) {
-            n = Number(n);
-            if (!(n >= 1)) throw new TypeError('The count must be at least 1.');
-            this.__again(() => { for (let i = 0; i < n; ++i) if (!move(this)) return false; return true; });
-        }
-        update(value) {
-            const c = this.__c, store = c.source instanceof IDBIndex ? c.source.objectStore : c.source;
-            if (!c.got) throw error('InvalidStateError', 'The cursor is being iterated or has iterated past its end.');
-            if (store.keyPath !== null) {
-                const k = toKey(evaluate(structuredClone(value), store.__data.keyPath));
-                if (k === undefined || cmp(k, c.pk) !== 0) throw error('DataError', 'The key of the value does not match the position of the cursor.');
-                return store.put(value);
+            static only(v) { v = needKey(v); return new IDBKeyRange(key, v, v, false, false); }
+            static lowerBound(v, open) { return new IDBKeyRange(key, needKey(v), undefined, open, true); }
+            static upperBound(v, open) { return new IDBKeyRange(key, undefined, needKey(v), true, open); }
+            static bound(l, u, lo, uo) {
+                l = needKey(l); u = needKey(u);
+                const c = cmp(l, u);
+                if (c > 0 || (c === 0 && (lo || uo))) throw error('DataError', 'The lower key is greater than the upper key.');
+                return new IDBKeyRange(key, l, u, lo, uo);
             }
-            return store.put(value, c.pk);
+            get [Symbol.toStringTag]() { return 'IDBKeyRange'; }
         }
-        delete() {
-            const c = this.__c, store = c.source instanceof IDBIndex ? c.source.objectStore : c.source;
-            if (!c.got) throw error('InvalidStateError', 'The cursor is being iterated or has iterated past its end.');
-            return store.delete(c.pk);
-        }
-        get [Symbol.toStringTag]() { return 'IDBCursor'; }
-    }
-    class IDBCursorWithValue extends IDBCursor {
-        get value() { return this.__c.value; }
-        get [Symbol.toStringTag]() { return 'IDBCursorWithValue'; }
-    }
-    define('IDBCursor', IDBCursor);
-    define('IDBCursorWithValue', IDBCursorWithValue);
-    // To the next position after the cursor's (at or after `k` and `pk` when given); false at the end.
-    const move = (cursor, k, pk) => {
-        const c = cursor.__c, isIndex = c.source instanceof IDBIndex;
-        const list = isIndex ? c.source.__data.entries : c.source.__data.records;
-        const forward = c.direction.startsWith('next'), unique = c.direction.endsWith('unique');
-        const first = firstIn(list, c.range), end = endIn(list, c.range);
-        const pkOf = (e) => (isIndex ? e.pk : e.k);
-        let i;
-        if (forward) {
-            i = first;
-            if (c.key !== undefined)
-                i = Math.max(i, isIndex && !unique ? entryPlace(list, c.key, c.pk, true) : place(list, c.key, true));
-            if (k !== undefined) i = Math.max(i, pk !== undefined && isIndex ? entryPlace(list, k, pk, false) : place(list, k, false));
-            if (i >= end) i = -1;
-        } else {
-            i = end - 1;
-            if (c.key !== undefined)
-                i = Math.min(i, (isIndex && !unique ? entryPlace(list, c.key, c.pk, false) : place(list, c.key, false)) - 1);
-            if (k !== undefined) i = Math.min(i, (pk !== undefined && isIndex ? entryPlace(list, k, pk, true) : place(list, k, true)) - 1);
-            // prevunique: the first entry of its key.
-            if (unique && i >= first) i = Math.max(first, place(list, list[i].k, false));
-            if (i < first) i = -1;
-        }
-        if (i < 0) {
-            Object.assign(c, { key: undefined, pk: undefined, value: undefined, got: false });
-            return false;
-        }
-        const e = list[i];
-        c.key = e.k;
-        c.pk = pkOf(e);
-        if (cursor instanceof IDBCursorWithValue) {
-            const records = isIndex ? c.source.objectStore.__data.records : list;
-            c.value = structuredClone(isIndex ? records[place(records, c.pk)].v : e.v);
-        }
-        c.got = true;
-        return true;
-    };
-    const openCursor = (source, range, direction = 'next', withValue) => {
-        if (!['next', 'nextunique', 'prev', 'prevunique'].includes(direction))
-            throw new TypeError(`The provided value '${direction}' is not a valid enum value of type IDBCursorDirection.`);
-        const tx = source instanceof IDBIndex ? source.objectStore.transaction : source.transaction;
-        let cursor;
-        const r = request(tx, source, () => move(cursor), true);
-        cursor = new (withValue ? IDBCursorWithValue : IDBCursor)(key, source, range, direction, r);
-        tx.__t.requests[tx.__t.requests.length - 1].cursor = cursor;
-        return r;
-    };
+        define('IDBKeyRange', IDBKeyRange);
+        // A query: a range, a key (a range of one), or nothing (all).
+        const toRange = (q, required) => {
+            if (q instanceof IDBKeyRange) return q;
+            if (q === undefined || q === null) {
+                if (required) throw error('DataError', 'No key or key range specified.');
+                return null;
+            }
+            return IDBKeyRange.only(q);
+        };
+        const inRange = (range, k) => range === null || range.includes(k);
+        // The first place in a sorted list whose key is not below `k` (or above it, with `after`).
+        const place = (list, k, after) => {
+            let lo = 0, hi = list.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1, c = cmp(list[mid].k, k);
+                if (c < 0 || (after && c === 0)) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        };
+        // An index entry: (key, primary key) in order.
+        const entryPlace = (list, k, pk, after) => {
+            let lo = 0, hi = list.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                let c = cmp(list[mid].k, k);
+                if (c === 0) c = cmp(list[mid].pk, pk);
+                if (c < 0 || (after && c === 0)) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        };
+        const firstIn = (list, range) => (range && range.lower !== undefined ? place(list, range.lower, range.lowerOpen) : 0);
+        const endIn = (list, range) => (range && range.upper !== undefined ? place(list, range.upper, !range.upperOpen) : list.length);
 
-    class IDBDatabase extends EventTarget {
-        constructor(k, name, data) {
-            illegal(k);
-            super();
-            this.onabort = this.onclose = this.onerror = this.onversionchange = null;
-            hidden(this, '__db', { name, data, closed: false, upgrade: null });
-        }
-        get name() { return this.__db.name; }
-        get version() { return this.__db.data.version; }
-        get objectStoreNames() { return names(this.__db.data.stores.keys()); }
-        transaction(storeNames, mode = 'readonly', options = {}) {
-            const d = this.__db;
-            if (d.closed) throw error('InvalidStateError', 'The database connection is closing.');
-            if (d.upgrade && d.upgrade.__t.state !== 'finished') throw error('InvalidStateError', 'A version change transaction is running.');
-            if (!['readonly', 'readwrite'].includes(mode))
-                throw new TypeError(`The provided value '${mode}' is not a valid enum value of type IDBTransactionMode.`);
-            const scope = [...new Set(typeof storeNames === 'string' ? [storeNames] : [...storeNames].map(String))];
-            if (!scope.length) throw error('InvalidAccessError', 'The storeNames parameter was empty.');
-            for (const n of scope)
-                if (!d.data.stores.has(n)) throw error('NotFoundError', 'One of the specified object stores was not found.');
-            const tx = new IDBTransaction(key, this, d.data, scope, mode, options?.durability ?? 'default');
-            enqueue(d.name, () => step(tx));
-            return tx;
-        }
-        createObjectStore(name, options = {}) {
-            const up = this.__db.upgrade;
-            if (!up || up.__t.state === 'finished') throw error('InvalidStateError', 'Object stores are made in a versionchange transaction.');
-            name = String(name);
-            const data = this.__db.data;
-            if (data.stores.has(name)) throw error('ConstraintError', `An object store named '${name}' already exists.`);
-            const keyPath = checkPath(options?.keyPath);
-            const autoIncrement = !!options?.autoIncrement;
-            if (autoIncrement && (keyPath === '' || Array.isArray(keyPath)))
-                throw error('InvalidAccessError', 'An auto-increment store cannot have an empty or array key path.');
-            if (!up.__t.before) up.__t.before = snapshot(data);
-            data.stores.set(name, newStore(name, keyPath, autoIncrement));
-            return up.objectStore(name);
-        }
-        deleteObjectStore(name) {
-            const up = this.__db.upgrade;
-            if (!up || up.__t.state === 'finished') throw error('InvalidStateError', 'Object stores are deleted in a versionchange transaction.');
-            if (!this.__db.data.stores.has(String(name))) throw error('NotFoundError', 'The object store was not found.');
-            if (!up.__t.before) up.__t.before = snapshot(this.__db.data);
-            this.__db.data.stores.delete(String(name));
-            up.__t.stores.delete(String(name));
-        }
-        close() {
-            this.__db.closed = true;
-            connections.delete(this);
-        }
-        get [Symbol.toStringTag]() { return 'IDBDatabase'; }
-    }
-    define('IDBDatabase', IDBDatabase);
-    const connections = new Set();
-    // Open connections hear of a new version (or of the deletion): they should close.
-    const tellOthers = (name, oldVersion, newVersion) => {
-        for (const db of [...connections])
-            if (db.__db.name === name && !db.__db.closed)
-                fireAt(db, new IDBVersionChangeEvent('versionchange', { oldVersion, newVersion }));
-    };
-
-    const checkOrigin = () => {
-        if (!natives.read) throw error('SecurityError', 'IndexedDB is not open to this document.');
-    };
-    class IDBFactory {
-        constructor(k) { illegal(k); }
-        open(name, version) {
-            checkOrigin();
-            if (arguments.length < 1) throw new TypeError("Failed to execute 'open' on 'IDBFactory': 1 argument required, but only 0 present.");
-            name = String(name);
-            if (version !== undefined) {
-                version = Number(version);
-                if (!Number.isInteger(version) || version < 1 || version > 2 ** 53 - 1) throw new TypeError('The version must be a positive integer.');
+        // The data of the databases of this page: name → { version, stores: Map(name → store) }. A store has its records
+        // { k, v } in the order of their keys; an index has its entries { k, pk } in the order of (key, primary key).
+        const databases = new Map();
+        const newStore = (name, keyPath, autoIncrement) => ({ name, keyPath, autoIncrement, current: 1, records: [], indexes: new Map() });
+        const addEntries = (store, index) => {
+            for (const r of store.records)
+                for (const k of indexKeys(index, r.v)) index.entries.splice(entryPlace(index.entries, k, r.k), 0, { k, pk: r.k });
+        };
+        const base64 = (buffer) => {
+            const bytes = new Uint8Array(buffer);
+            let s = '';
+            for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+            return btoa(s);
+        };
+        const unbase64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0)).buffer;
+        const load = (name) => {
+            if (databases.has(name)) return databases.get(name);
+            const text = natives.read(name);
+            if (text === null) return undefined;
+            const saved = JSON.parse(text);
+            const data = decodeMessage(saved.j, saved.b.map(unbase64));
+            const db = { version: data.version, stores: new Map() };
+            for (const s of data.stores) {
+                const store = newStore(s.name, s.keyPath, s.autoIncrement);
+                store.current = s.current;
+                store.records = s.records.map(([k, v]) => ({ k, v }));
+                for (const i of s.indexes) {
+                    const index = { ...i, entries: [] };
+                    addEntries(store, index);
+                    store.indexes.set(index.name, index);
+                }
+                db.stores.set(s.name, store);
             }
-            const r = new IDBOpenDBRequest(key);
-            // The open waits for the transactions of the database before it; a version change runs in its place.
-            enqueue(name, () => {
-                let data = load(name);
-                const fresh = !data;
-                if (fresh) data = { version: 0, stores: new Map() };
-                const newVersion = version ?? (fresh ? 1 : data.version);
-                if (newVersion < data.version) {
-                    Object.assign(r.__state, { done: true, error: error('VersionError', `The requested version (${newVersion}) is less than the existing version (${data.version}).`) });
-                    fireAt(r, new Event('error', { bubbles: true, cancelable: true }));
-                    return next(name);
+            databases.set(name, db);
+            return db;
+        };
+        // A committed change writes its database a second later (the writes of many transactions go as one), or when the
+        // page goes. A worker (no document) writes it after the task: the page and other workers read it from there.
+        const saving = new Set();
+        let saveTimer = 0;
+        const flush = () => {
+            clearTimeout(saveTimer);
+            saveTimer = 0;
+            for (const name of saving) write(name);
+            saving.clear();
+        };
+        const save = (name) => {
+            saving.add(name);
+            if (!saveTimer) saveTimer = setTimeout(flush, Reflect.has(global, 'document') ? 1000 : 0);
+        };
+        addEventListener('pagehide', flush);
+        const write = (name) => {
+            const db = databases.get(name);
+            if (!db) return;
+            const stores = [...db.stores.values()].map((s) => ({
+                name: s.name, keyPath: s.keyPath, autoIncrement: s.autoIncrement, current: s.current,
+                indexes: [...s.indexes.values()].map(({ name, keyPath, unique, multiEntry }) => ({ name, keyPath, unique, multiEntry })),
+                records: s.records.map((r) => [r.k, r.v]),
+            }));
+            const [json, buffers] = encodeMessage({ version: db.version, stores });
+            natives.write(name, JSON.stringify({ j: json, b: buffers.map(base64) }));
+        };
+        // A copy of the stores of a transaction's scope (all of them for a version change) and their indexes, to go back
+        // to when it aborts.
+        const snapshot = (db, scope) => {
+            const stores = new Map();
+            for (const [n, s] of db.stores) {
+                if (scope && !scope.includes(n)) continue;
+                const indexes = new Map();
+                for (const [m, i] of s.indexes) indexes.set(m, { ...i, entries: i.entries.slice() });
+                stores.set(n, { ...s, records: s.records.slice(), indexes });
+            }
+            return { version: db.version, stores, all: !scope };
+        };
+
+        // Events: error and abort go on to the transaction and the database (their target stays the request or the
+        // transaction).
+        const fireUp = (targets, event) => {
+            for (const t of targets) {
+                if (event.cancelBubble) break;
+                fireAt(t, event, targets[0]);
+            }
+        };
+
+        class IDBVersionChangeEvent extends Event {
+            #old; #new;
+            constructor(type, init = {}) { super(type, init); this.#old = init.oldVersion ?? 0; this.#new = init.newVersion ?? null; }
+            get oldVersion() { return this.#old; }
+            get newVersion() { return this.#new; }
+        }
+        define('IDBVersionChangeEvent', IDBVersionChangeEvent);
+
+        class IDBRequest extends EventTarget {
+            constructor(k, source, transaction) {
+                illegal(k);
+                super();
+                this.onsuccess = this.onerror = null;
+                hidden(this, '__state', { source, transaction, done: false, result: undefined, error: null });
+            }
+            get result() {
+                if (!this.__state.done) throw error('InvalidStateError', 'The request has not finished.');
+                return this.__state.result;
+            }
+            get error() {
+                if (!this.__state.done) throw error('InvalidStateError', 'The request has not finished.');
+                return this.__state.error;
+            }
+            get source() { return this.__state.source; }
+            get transaction() { return this.__state.transaction; }
+            get readyState() { return this.__state.done ? 'done' : 'pending'; }
+            get [Symbol.toStringTag]() { return 'IDBRequest'; }
+        }
+        class IDBOpenDBRequest extends IDBRequest {
+            constructor(k) { super(k, null, null); this.onupgradeneeded = this.onblocked = null; }
+            get [Symbol.toStringTag]() { return 'IDBOpenDBRequest'; }
+        }
+        define('IDBRequest', IDBRequest);
+        define('IDBOpenDBRequest', IDBOpenDBRequest);
+        const succeed = (request, result) => {
+            Object.assign(request.__state, { done: true, result, error: null });
+            fireAt(request, new Event('success'));
+        };
+
+        // The transactions, opens and deletions of each database name, in the order they run: each starts when the one
+        // before it calls next().
+        const running = new Map();
+        const enqueue = (name, start) => {
+            const list = running.get(name) ?? [];
+            running.set(name, list);
+            list.push(start);
+            if (list.length === 1) task(start);
+        };
+        const next = (name) => {
+            const list = running.get(name);
+            list.shift();
+            if (list.length) task(list[0]);
+            else running.delete(name);
+        };
+        // One request of the transaction, or its end when none is left.
+        const step = (tx) => {
+            const t = tx.__t;
+            if (t.state === 'finished') return;
+            t.state = 'active';
+            const r = t.requests.shift();
+            if (!r) {
+                t.state = 'finished';
+                if (t.mode !== 'readonly') save(t.db.name);
+                fireAt(tx, new Event('complete'));
+                t.done?.(true);
+                next(t.db.name);
+                return;
+            }
+            let result;
+            try {
+                if (t.mode !== 'readonly' && !t.before) t.before = snapshot(t.data, t.scope);
+                result = r.run();
+            } catch (e) {
+                Object.assign(r.request.__state, { done: true, result: undefined, error: e });
+                const event = new Event('error', { bubbles: true, cancelable: true });
+                fireUp([r.request, tx, t.db], event);
+                if (!event.defaultPrevented && t.state !== 'finished') abort(tx, e);
+                else task(() => step(tx));
+                return;
+            }
+            if (r.cursor) {
+                Object.assign(r.request.__state, { done: true, result: result ? r.cursor : null, error: null });
+                fireAt(r.request, new Event('success'));
+            } else {
+                succeed(r.request, result);
+            }
+            task(() => step(tx));
+        };
+        const abort = (tx, reason) => {
+            const t = tx.__t;
+            t.state = 'finished';
+            t.error = reason ?? null;
+            if (t.before?.all) {
+                t.data.stores = t.before.stores;
+                t.data.version = t.before.version;
+            } else if (t.before) {
+                for (const [n, s] of t.before.stores) t.data.stores.set(n, s);
+            }
+            for (const r of t.requests.splice(0)) {
+                Object.assign(r.request.__state, { done: true, result: undefined, error: error('AbortError', 'The transaction was aborted.') });
+                fireUp([r.request, tx, t.db], new Event('error', { bubbles: true, cancelable: true }));
+            }
+            fireUp([tx, t.db], new Event('abort', { bubbles: true }));
+            t.done?.(false);
+            next(t.db.name);
+        };
+        // A request of a transaction: `run` gives its result or throws.
+        const request = (tx, source, run, cursor) => {
+            const t = tx.__t;
+            if (t.state === 'finished' || t.committing)
+                throw error('TransactionInactiveError', 'The transaction has finished.');
+            const r = new IDBRequest(key, source, tx);
+            t.requests.push({ request: r, run, cursor });
+            return r;
+        };
+        const writable = (tx) => {
+            if (tx.__t.mode === 'readonly') throw error('ReadOnlyError', 'The transaction is read-only.');
+        };
+
+        class IDBTransaction extends EventTarget {
+            constructor(k, db, data, scope, mode, durability) {
+                illegal(k);
+                super();
+                this.oncomplete = this.onerror = this.onabort = null;
+                hidden(this, '__t', { db, data, scope, mode, durability, state: 'active', requests: [], stores: new Map(), error: null });
+            }
+            get db() { return this.__t.db; }
+            get mode() { return this.__t.mode; }
+            get durability() { return this.__t.durability; }
+            get error() { return this.__t.error; }
+            get objectStoreNames() { return names(this.__t.mode === 'versionchange' ? this.__t.data.stores.keys() : this.__t.scope); }
+            objectStore(name) {
+                const t = this.__t;
+                if (t.state === 'finished') throw error('InvalidStateError', 'The transaction has finished.');
+                name = String(name);
+                const data = t.data.stores.get(name);
+                if (!data || (t.mode !== 'versionchange' && !t.scope.includes(name)))
+                    throw error('NotFoundError', 'The object store was not found.');
+                if (!t.stores.has(name)) t.stores.set(name, new IDBObjectStore(key, this, name));
+                return t.stores.get(name);
+            }
+            abort() {
+                if (this.__t.state === 'finished') throw error('InvalidStateError', 'The transaction has finished.');
+                abort(this, null);
+            }
+            commit() {
+                if (this.__t.state === 'finished') throw error('InvalidStateError', 'The transaction has finished.');
+                this.__t.committing = true;
+            }
+            get [Symbol.toStringTag]() { return 'IDBTransaction'; }
+        }
+        define('IDBTransaction', IDBTransaction);
+
+        // The records of a store or the entries of an index, in a range and a direction: [list, first, end].
+        class IDBObjectStore {
+            constructor(k, tx, name) { illegal(k); hidden(this, '__s', { tx, name }); }
+            get __data() {
+                const data = this.__s.tx.__t.data.stores.get(this.__s.name);
+                if (!data) throw error('InvalidStateError', 'The object store was deleted.');
+                return data;
+            }
+            get name() { return this.__s.name; }
+            get keyPath() { const p = this.__data.keyPath; return Array.isArray(p) ? p.slice() : p; }
+            get autoIncrement() { return this.__data.autoIncrement; }
+            get indexNames() { return names(this.__data.indexes.keys()); }
+            get transaction() { return this.__s.tx; }
+            put(value, k) { return this.__write(value, k, false); }
+            add(value, k) { return this.__write(value, k, true); }
+            __write(value, k, noOverwrite) {
+                const tx = this.__s.tx;
+                writable(tx);
+                const store = this.__data;
+                if (store.keyPath !== null && k !== undefined) throw error('DataError', 'The object store uses in-line keys and the key parameter was provided.');
+                if (store.keyPath === null && !store.autoIncrement && k === undefined) throw error('DataError', 'The object store uses out-of-line keys and has no key generator and the key parameter was not provided.');
+                if (k !== undefined) k = needKey(k);
+                const clone = structuredClone(value);
+                if (store.keyPath !== null) {
+                    k = toKey(evaluate(clone, store.keyPath));
+                    if (k === undefined && (!store.autoIncrement || evaluate(clone, store.keyPath) !== undefined))
+                        throw error('DataError', 'Evaluating the object store\'s key path did not yield a value.');
+                    if (k === undefined && (clone === null || typeof clone !== 'object'))
+                        throw error('DataError', 'The key cannot go into a value that is not an object.');
                 }
-                if (fresh) databases.set(name, data);
-                const db = new IDBDatabase(key, name, data);
-                connections.add(db);
-                if (newVersion === data.version) {
-                    succeed(r, db);
-                    return next(name);
-                }
-                const oldVersion = data.version;
-                tellOthers(name, oldVersion, newVersion);
-                const tx = new IDBTransaction(key, db, data, [], 'versionchange', 'default');
-                tx.__t.before = snapshot(data);
-                data.version = newVersion;
-                db.__db.upgrade = tx;
-                r.__state.transaction = tx;
-                tx.__t.done = (committed) => {
-                    r.__state.transaction = null;
-                    if (committed) {
-                        save(name);
-                        succeed(r, db);
-                    } else {
-                        if (fresh) databases.delete(name);
-                        db.__db.closed = true;
-                        connections.delete(db);
-                        Object.assign(r.__state, { done: true, result: undefined, error: error('AbortError', 'The version change transaction was aborted.') });
-                        fireAt(r, new Event('error', { bubbles: true, cancelable: true }));
+                return request(tx, this, () => {
+                    const s = this.__data;
+                    if (k === undefined) {
+                        if (s.current > 2 ** 53) throw error('ConstraintError', 'The key generator has reached its maximum.');
+                        k = s.current++;
+                        if (s.keyPath !== null) {
+                            // The new key goes into the value at the key path.
+                            const parts = s.keyPath.split('.');
+                            let o = clone;
+                            for (const p of parts.slice(0, -1)) o = Object.hasOwn(o, p) ? o[p] : (o[p] = {});
+                            o[parts[parts.length - 1]] = k;
+                        }
+                    } else if (s.autoIncrement && typeof k === 'number' && k >= s.current) {
+                        s.current = Math.floor(Math.min(k, 2 ** 53)) + 1;
                     }
-                };
-                Object.assign(r.__state, { done: true, result: db, error: null });
-                fireAt(r, new IDBVersionChangeEvent('upgradeneeded', { oldVersion, newVersion }));
-                task(() => step(tx));
-            });
+                    const at = place(s.records, k);
+                    const exists = at < s.records.length && cmp(s.records[at].k, k) === 0;
+                    if (exists && noOverwrite) throw error('ConstraintError', 'A record with the key already exists.');
+                    const keys = [];
+                    for (const index of s.indexes.values()) {
+                        const ks = indexKeys(index, clone);
+                        if (index.unique)
+                            for (const ik of ks) {
+                                const i = place(index.entries, ik);
+                                if (i < index.entries.length && cmp(index.entries[i].k, ik) === 0 && cmp(index.entries[i].pk, k) !== 0)
+                                    throw error('ConstraintError', `Unable to add a key to the index '${index.name}': at least one key does not satisfy the uniqueness requirements.`);
+                            }
+                        keys.push([index, ks]);
+                    }
+                    if (exists) removeEntries(s, s.records[at]);
+                    s.records.splice(at, exists ? 1 : 0, { k, v: clone });
+                    for (const [index, ks] of keys)
+                        for (const ik of ks) index.entries.splice(entryPlace(index.entries, ik, k), 0, { k: ik, pk: k });
+                    return outKey(k);
+                });
+            }
+            get(q) { const range = toRange(q, true); return request(this.__s.tx, this, () => { const s = this.__data, i = firstIn(s.records, range); return i < endIn(s.records, range) ? structuredClone(s.records[i].v) : undefined; }); }
+            getKey(q) { const range = toRange(q, true); return request(this.__s.tx, this, () => { const s = this.__data, i = firstIn(s.records, range); return i < endIn(s.records, range) ? outKey(s.records[i].k) : undefined; }); }
+            getAll(q, count) { return this.__all(q, count, (r) => structuredClone(r.v)); }
+            getAllKeys(q, count) { return this.__all(q, count, (r) => outKey(r.k)); }
+            __all(q, count, map) {
+                const range = toRange(q, false);
+                count = count === undefined || count === 0 ? Infinity : count >>> 0;
+                return request(this.__s.tx, this, () => {
+                    const s = this.__data, end = endIn(s.records, range), out = [];
+                    for (let i = firstIn(s.records, range); i < end && out.length < count; ++i) out.push(map(s.records[i]));
+                    return out;
+                });
+            }
+            count(q) { const range = toRange(q, false); return request(this.__s.tx, this, () => { const s = this.__data; return Math.max(0, endIn(s.records, range) - firstIn(s.records, range)); }); }
+            delete(q) {
+                writable(this.__s.tx);
+                const range = toRange(q, true);
+                return request(this.__s.tx, this, () => {
+                    const s = this.__data, first = firstIn(s.records, range), end = endIn(s.records, range);
+                    for (let i = first; i < end; ++i) removeEntries(s, s.records[i]);
+                    if (end > first) s.records.splice(first, end - first);
+                });
+            }
+            clear() {
+                writable(this.__s.tx);
+                return request(this.__s.tx, this, () => {
+                    const s = this.__data;
+                    s.records = [];
+                    for (const index of s.indexes.values()) index.entries = [];
+                });
+            }
+            openCursor(q, direction) { return openCursor(this, toRange(q, false), direction, true); }
+            openKeyCursor(q, direction) { return openCursor(this, toRange(q, false), direction, false); }
+            index(name) {
+                if (this.__s.tx.__t.state === 'finished') throw error('InvalidStateError', 'The transaction has finished.');
+                if (!this.__data.indexes.has(String(name))) throw error('NotFoundError', 'The index was not found.');
+                return new IDBIndex(key, this, String(name));
+            }
+            createIndex(name, keyPath, options = {}) {
+                const tx = this.__s.tx;
+                if (tx.__t.mode !== 'versionchange') throw error('InvalidStateError', 'Indexes are made in a versionchange transaction.');
+                name = String(name);
+                const s = this.__data;
+                if (s.indexes.has(name)) throw error('ConstraintError', `An index named '${name}' already exists.`);
+                keyPath = checkPath(keyPath);
+                if (keyPath === null) throw error('SyntaxError', 'The keyPath argument contains an invalid key path.');
+                if (Array.isArray(keyPath) && options.multiEntry) throw error('InvalidAccessError', 'A multiEntry index cannot have an array key path.');
+                if (!tx.__t.before) tx.__t.before = snapshot(tx.__t.data);
+                const index = { name, keyPath, unique: !!options.unique, multiEntry: !!options.multiEntry, entries: [] };
+                addEntries(s, index);
+                s.indexes.set(name, index);
+                if (index.unique && index.entries.some((e, i) => i && cmp(index.entries[i - 1].k, e.k) === 0))
+                    task(() => { if (tx.__t.state !== 'finished') abort(tx, error('ConstraintError', 'The index cannot be unique: keys repeat.')); });
+                return new IDBIndex(key, this, name);
+            }
+            deleteIndex(name) {
+                const tx = this.__s.tx;
+                if (tx.__t.mode !== 'versionchange') throw error('InvalidStateError', 'Indexes are deleted in a versionchange transaction.');
+                if (!this.__data.indexes.has(String(name))) throw error('NotFoundError', 'The index was not found.');
+                if (!tx.__t.before) tx.__t.before = snapshot(tx.__t.data);
+                this.__data.indexes.delete(String(name));
+            }
+            get [Symbol.toStringTag]() { return 'IDBObjectStore'; }
+        }
+        define('IDBObjectStore', IDBObjectStore);
+        const removeEntries = (s, record) => {
+            for (const index of s.indexes.values())
+                for (const ik of indexKeys(index, record.v)) {
+                    const i = entryPlace(index.entries, ik, record.k);
+                    if (i < index.entries.length && cmp(index.entries[i].k, ik) === 0 && cmp(index.entries[i].pk, record.k) === 0)
+                        index.entries.splice(i, 1);
+                }
+        };
+
+        class IDBIndex {
+            constructor(k, store, name) { illegal(k); hidden(this, '__i', { store, name }); }
+            get __data() {
+                const data = this.__i.store.__data.indexes.get(this.__i.name);
+                if (!data) throw error('InvalidStateError', 'The index was deleted.');
+                return data;
+            }
+            get name() { return this.__i.name; }
+            get objectStore() { return this.__i.store; }
+            get keyPath() { const p = this.__data.keyPath; return Array.isArray(p) ? p.slice() : p; }
+            get unique() { return this.__data.unique; }
+            get multiEntry() { return this.__data.multiEntry; }
+            __value(pk) { const s = this.__i.store.__data; return structuredClone(s.records[place(s.records, pk)].v); }
+            get(q) { const range = toRange(q, true); return request(this.__i.store.__s.tx, this, () => { const e = this.__data.entries, i = firstIn(e, range); return i < endIn(e, range) ? this.__value(e[i].pk) : undefined; }); }
+            getKey(q) { const range = toRange(q, true); return request(this.__i.store.__s.tx, this, () => { const e = this.__data.entries, i = firstIn(e, range); return i < endIn(e, range) ? outKey(e[i].pk) : undefined; }); }
+            getAll(q, count) { return this.__all(q, count, (e) => this.__value(e.pk)); }
+            getAllKeys(q, count) { return this.__all(q, count, (e) => outKey(e.pk)); }
+            __all(q, count, map) {
+                const range = toRange(q, false);
+                count = count === undefined || count === 0 ? Infinity : count >>> 0;
+                return request(this.__i.store.__s.tx, this, () => {
+                    const e = this.__data.entries, end = endIn(e, range), out = [];
+                    for (let i = firstIn(e, range); i < end && out.length < count; ++i) out.push(map(e[i]));
+                    return out;
+                });
+            }
+            count(q) { const range = toRange(q, false); return request(this.__i.store.__s.tx, this, () => { const e = this.__data.entries; return Math.max(0, endIn(e, range) - firstIn(e, range)); }); }
+            openCursor(q, direction) { return openCursor(this, toRange(q, false), direction, true); }
+            openKeyCursor(q, direction) { return openCursor(this, toRange(q, false), direction, false); }
+            get [Symbol.toStringTag]() { return 'IDBIndex'; }
+        }
+        define('IDBIndex', IDBIndex);
+
+        // A cursor goes from its position (key and primary key) to the next record in its range and direction.
+        class IDBCursor {
+            constructor(k, source, range, direction, request) {
+                illegal(k);
+                hidden(this, '__c', { source, range, direction, request, key: undefined, pk: undefined, value: undefined, got: false });
+            }
+            get source() { return this.__c.source; }
+            get direction() { return this.__c.direction; }
+            get key() { return outKey(this.__c.key); }
+            get primaryKey() { return outKey(this.__c.pk); }
+            get request() { return this.__c.request; }
+            __again(run) {
+                const c = this.__c;
+                if (!c.got) throw error('InvalidStateError', 'The cursor is being iterated or has iterated past its end.');
+                c.got = false;
+                const tx = c.request.transaction, t = tx.__t;
+                if (t.state === 'finished') throw error('TransactionInactiveError', 'The transaction has finished.');
+                c.request.__state.done = false;
+                t.requests.push({ request: c.request, run, cursor: this });
+            }
+            continue(k) {
+                if (k !== undefined) {
+                    k = needKey(k);
+                    const c = cmp(k, this.__c.key);
+                    if (this.__c.direction.startsWith('next') ? c <= 0 : c >= 0) throw error('DataError', 'The key is not after the position of the cursor.');
+                }
+                this.__again(() => move(this, k, undefined));
+            }
+            continuePrimaryKey(k, pk) {
+                k = needKey(k); pk = needKey(pk);
+                this.__again(() => move(this, k, pk));
+            }
+            advance(n) {
+                n = Number(n);
+                if (!(n >= 1)) throw new TypeError('The count must be at least 1.');
+                this.__again(() => { for (let i = 0; i < n; ++i) if (!move(this)) return false; return true; });
+            }
+            update(value) {
+                const c = this.__c, store = c.source instanceof IDBIndex ? c.source.objectStore : c.source;
+                if (!c.got) throw error('InvalidStateError', 'The cursor is being iterated or has iterated past its end.');
+                if (store.keyPath !== null) {
+                    const k = toKey(evaluate(structuredClone(value), store.__data.keyPath));
+                    if (k === undefined || cmp(k, c.pk) !== 0) throw error('DataError', 'The key of the value does not match the position of the cursor.');
+                    return store.put(value);
+                }
+                return store.put(value, c.pk);
+            }
+            delete() {
+                const c = this.__c, store = c.source instanceof IDBIndex ? c.source.objectStore : c.source;
+                if (!c.got) throw error('InvalidStateError', 'The cursor is being iterated or has iterated past its end.');
+                return store.delete(c.pk);
+            }
+            get [Symbol.toStringTag]() { return 'IDBCursor'; }
+        }
+        class IDBCursorWithValue extends IDBCursor {
+            get value() { return this.__c.value; }
+            get [Symbol.toStringTag]() { return 'IDBCursorWithValue'; }
+        }
+        define('IDBCursor', IDBCursor);
+        define('IDBCursorWithValue', IDBCursorWithValue);
+        // To the next position after the cursor's (at or after `k` and `pk` when given); false at the end.
+        const move = (cursor, k, pk) => {
+            const c = cursor.__c, isIndex = c.source instanceof IDBIndex;
+            const list = isIndex ? c.source.__data.entries : c.source.__data.records;
+            const forward = c.direction.startsWith('next'), unique = c.direction.endsWith('unique');
+            const first = firstIn(list, c.range), end = endIn(list, c.range);
+            const pkOf = (e) => (isIndex ? e.pk : e.k);
+            let i;
+            if (forward) {
+                i = first;
+                if (c.key !== undefined)
+                    i = Math.max(i, isIndex && !unique ? entryPlace(list, c.key, c.pk, true) : place(list, c.key, true));
+                if (k !== undefined) i = Math.max(i, pk !== undefined && isIndex ? entryPlace(list, k, pk, false) : place(list, k, false));
+                if (i >= end) i = -1;
+            } else {
+                i = end - 1;
+                if (c.key !== undefined)
+                    i = Math.min(i, (isIndex && !unique ? entryPlace(list, c.key, c.pk, false) : place(list, c.key, false)) - 1);
+                if (k !== undefined) i = Math.min(i, (pk !== undefined && isIndex ? entryPlace(list, k, pk, true) : place(list, k, true)) - 1);
+                // prevunique: the first entry of its key.
+                if (unique && i >= first) i = Math.max(first, place(list, list[i].k, false));
+                if (i < first) i = -1;
+            }
+            if (i < 0) {
+                Object.assign(c, { key: undefined, pk: undefined, value: undefined, got: false });
+                return false;
+            }
+            const e = list[i];
+            c.key = e.k;
+            c.pk = pkOf(e);
+            if (cursor instanceof IDBCursorWithValue) {
+                const records = isIndex ? c.source.objectStore.__data.records : list;
+                c.value = structuredClone(isIndex ? records[place(records, c.pk)].v : e.v);
+            }
+            c.got = true;
+            return true;
+        };
+        const openCursor = (source, range, direction = 'next', withValue) => {
+            if (!['next', 'nextunique', 'prev', 'prevunique'].includes(direction))
+                throw new TypeError(`The provided value '${direction}' is not a valid enum value of type IDBCursorDirection.`);
+            const tx = source instanceof IDBIndex ? source.objectStore.transaction : source.transaction;
+            let cursor;
+            const r = request(tx, source, () => move(cursor), true);
+            cursor = new (withValue ? IDBCursorWithValue : IDBCursor)(key, source, range, direction, r);
+            tx.__t.requests[tx.__t.requests.length - 1].cursor = cursor;
             return r;
+        };
+
+        class IDBDatabase extends EventTarget {
+            constructor(k, name, data) {
+                illegal(k);
+                super();
+                this.onabort = this.onclose = this.onerror = this.onversionchange = null;
+                hidden(this, '__db', { name, data, closed: false, upgrade: null });
+            }
+            get name() { return this.__db.name; }
+            get version() { return this.__db.data.version; }
+            get objectStoreNames() { return names(this.__db.data.stores.keys()); }
+            transaction(storeNames, mode = 'readonly', options = {}) {
+                const d = this.__db;
+                if (d.closed) throw error('InvalidStateError', 'The database connection is closing.');
+                if (d.upgrade && d.upgrade.__t.state !== 'finished') throw error('InvalidStateError', 'A version change transaction is running.');
+                if (!['readonly', 'readwrite'].includes(mode))
+                    throw new TypeError(`The provided value '${mode}' is not a valid enum value of type IDBTransactionMode.`);
+                const scope = [...new Set(typeof storeNames === 'string' ? [storeNames] : [...storeNames].map(String))];
+                if (!scope.length) throw error('InvalidAccessError', 'The storeNames parameter was empty.');
+                for (const n of scope)
+                    if (!d.data.stores.has(n)) throw error('NotFoundError', 'One of the specified object stores was not found.');
+                const tx = new IDBTransaction(key, this, d.data, scope, mode, options?.durability ?? 'default');
+                enqueue(d.name, () => step(tx));
+                return tx;
+            }
+            createObjectStore(name, options = {}) {
+                const up = this.__db.upgrade;
+                if (!up || up.__t.state === 'finished') throw error('InvalidStateError', 'Object stores are made in a versionchange transaction.');
+                name = String(name);
+                const data = this.__db.data;
+                if (data.stores.has(name)) throw error('ConstraintError', `An object store named '${name}' already exists.`);
+                const keyPath = checkPath(options?.keyPath);
+                const autoIncrement = !!options?.autoIncrement;
+                if (autoIncrement && (keyPath === '' || Array.isArray(keyPath)))
+                    throw error('InvalidAccessError', 'An auto-increment store cannot have an empty or array key path.');
+                if (!up.__t.before) up.__t.before = snapshot(data);
+                data.stores.set(name, newStore(name, keyPath, autoIncrement));
+                return up.objectStore(name);
+            }
+            deleteObjectStore(name) {
+                const up = this.__db.upgrade;
+                if (!up || up.__t.state === 'finished') throw error('InvalidStateError', 'Object stores are deleted in a versionchange transaction.');
+                if (!this.__db.data.stores.has(String(name))) throw error('NotFoundError', 'The object store was not found.');
+                if (!up.__t.before) up.__t.before = snapshot(this.__db.data);
+                this.__db.data.stores.delete(String(name));
+                up.__t.stores.delete(String(name));
+            }
+            close() {
+                this.__db.closed = true;
+                connections.delete(this);
+            }
+            get [Symbol.toStringTag]() { return 'IDBDatabase'; }
         }
-        deleteDatabase(name) {
-            checkOrigin();
-            name = String(name);
-            const r = new IDBOpenDBRequest(key);
-            enqueue(name, () => {
-                const data = load(name);
-                const oldVersion = data ? data.version : 0;
-                tellOthers(name, oldVersion, null);
-                for (const db of [...connections]) if (db.__db.name === name) { db.__db.closed = true; connections.delete(db); }
-                databases.delete(name);
-                saving.delete(name);
-                natives.write(name, null);
-                Object.assign(r.__state, { done: true, result: undefined, error: null });
-                fireAt(r, new IDBVersionChangeEvent('success', { oldVersion, newVersion: null }));
-                next(name);
-            });
-            return r;
+        define('IDBDatabase', IDBDatabase);
+        const connections = new Set();
+        // Open connections hear of a new version (or of the deletion): they should close.
+        const tellOthers = (name, oldVersion, newVersion) => {
+            for (const db of [...connections])
+                if (db.__db.name === name && !db.__db.closed)
+                    fireAt(db, new IDBVersionChangeEvent('versionchange', { oldVersion, newVersion }));
+        };
+
+        const checkOrigin = () => {
+            if (!natives.read) throw error('SecurityError', 'IndexedDB is not open to this document.');
+        };
+        class IDBFactory {
+            constructor(k) { illegal(k); }
+            open(name, version) {
+                checkOrigin();
+                if (arguments.length < 1) throw new TypeError("Failed to execute 'open' on 'IDBFactory': 1 argument required, but only 0 present.");
+                name = String(name);
+                if (version !== undefined) {
+                    version = Number(version);
+                    if (!Number.isInteger(version) || version < 1 || version > 2 ** 53 - 1) throw new TypeError('The version must be a positive integer.');
+                }
+                const r = new IDBOpenDBRequest(key);
+                // The open waits for the transactions of the database before it; a version change runs in its place.
+                enqueue(name, () => {
+                    let data = load(name);
+                    const fresh = !data;
+                    if (fresh) data = { version: 0, stores: new Map() };
+                    const newVersion = version ?? (fresh ? 1 : data.version);
+                    if (newVersion < data.version) {
+                        Object.assign(r.__state, { done: true, error: error('VersionError', `The requested version (${newVersion}) is less than the existing version (${data.version}).`) });
+                        fireAt(r, new Event('error', { bubbles: true, cancelable: true }));
+                        return next(name);
+                    }
+                    if (fresh) databases.set(name, data);
+                    const db = new IDBDatabase(key, name, data);
+                    connections.add(db);
+                    if (newVersion === data.version) {
+                        succeed(r, db);
+                        return next(name);
+                    }
+                    const oldVersion = data.version;
+                    tellOthers(name, oldVersion, newVersion);
+                    const tx = new IDBTransaction(key, db, data, [], 'versionchange', 'default');
+                    tx.__t.before = snapshot(data);
+                    data.version = newVersion;
+                    db.__db.upgrade = tx;
+                    r.__state.transaction = tx;
+                    tx.__t.done = (committed) => {
+                        r.__state.transaction = null;
+                        if (committed) {
+                            save(name);
+                            succeed(r, db);
+                        } else {
+                            if (fresh) databases.delete(name);
+                            db.__db.closed = true;
+                            connections.delete(db);
+                            Object.assign(r.__state, { done: true, result: undefined, error: error('AbortError', 'The version change transaction was aborted.') });
+                            fireAt(r, new Event('error', { bubbles: true, cancelable: true }));
+                        }
+                    };
+                    Object.assign(r.__state, { done: true, result: db, error: null });
+                    fireAt(r, new IDBVersionChangeEvent('upgradeneeded', { oldVersion, newVersion }));
+                    task(() => step(tx));
+                });
+                return r;
+            }
+            deleteDatabase(name) {
+                checkOrigin();
+                name = String(name);
+                const r = new IDBOpenDBRequest(key);
+                enqueue(name, () => {
+                    const data = load(name);
+                    const oldVersion = data ? data.version : 0;
+                    tellOthers(name, oldVersion, null);
+                    for (const db of [...connections]) if (db.__db.name === name) { db.__db.closed = true; connections.delete(db); }
+                    databases.delete(name);
+                    saving.delete(name);
+                    natives.write(name, null);
+                    Object.assign(r.__state, { done: true, result: undefined, error: null });
+                    fireAt(r, new IDBVersionChangeEvent('success', { oldVersion, newVersion: null }));
+                    next(name);
+                });
+                return r;
+            }
+            databases() {
+                checkOrigin();
+                const out = new Map();
+                for (const name of natives.names()) out.set(name, JSON.parse(natives.read(name)));
+                return Promise.resolve([...new Set([...out.keys(), ...databases.keys()])].map((name) => {
+                    const data = databases.get(name);
+                    return { name, version: data ? data.version : decodeMessage(out.get(name).j, out.get(name).b.map(unbase64)).version };
+                }).filter((d) => d.version > 0));
+            }
+            cmp(a, b) { return cmp(needKey(a), needKey(b)); }
+            get [Symbol.toStringTag]() { return 'IDBFactory'; }
         }
-        databases() {
-            checkOrigin();
-            const out = new Map();
-            for (const name of natives.names()) out.set(name, JSON.parse(natives.read(name)));
-            return Promise.resolve([...new Set([...out.keys(), ...databases.keys()])].map((name) => {
-                const data = databases.get(name);
-                return { name, version: data ? data.version : decodeMessage(out.get(name).j, out.get(name).b.map(unbase64)).version };
-            }).filter((d) => d.version > 0));
-        }
-        cmp(a, b) { return cmp(needKey(a), needKey(b)); }
-        get [Symbol.toStringTag]() { return 'IDBFactory'; }
-    }
-    define('IDBFactory', IDBFactory);
-    define('indexedDB', new IDBFactory(key));
+        define('IDBFactory', IDBFactory);
+        define('indexedDB', new IDBFactory(key));
+    });
 }
 
 // --------------------------------------------------------------------------------------------- DOM lists ---
