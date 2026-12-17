@@ -83,6 +83,8 @@ public:
     void nodeInserted(Node& node) override { bindings->nodeInserted(node); }
     void nodeRemoved(Node& node, Node& oldParent) override { bindings->nodeRemoved(node, oldParent); }
     void attributeChanged(Element& e, Atom name, const std::string* old) override { bindings->attributeChanged(e, name, old); }
+    void styleSheetsChanged() override { ++sheetChanges; }
+    int sheetChanges = 0;
     void characterDataChanged(CharacterData& node, const std::string& old) override { bindings->characterDataChanged(node, old); }
     void stateChanged(Element&) override {}
 
@@ -310,6 +312,11 @@ int main()
                        " 'toString' in ds.dataset, ds.dataset.nope, Object.prototype.toString.call(ds.dataset), ds.dataset instanceof DOMStringMap,"
                        " Object.keys(ds.dataset).join('+')].join())"),
                  "x,t,true,true,,[object DOMStringMap],true,token+hasOwnProperty");
+        // A new list of adopted sheets tells the page once; the same list again does not.
+        h.sheetChanges = 0;
+        h.run("const ah = document.createElement('div'), ar = ah.attachShadow({ mode: 'open' }), as1 = new CSSStyleSheet(), as2 = new CSSStyleSheet();"
+              " ar.adoptedStyleSheets = [as1, as2]; ar.adoptedStyleSheets = [as1, as2]; ar.adoptedStyleSheets.push(as2);");
+        CHECK(h.sheetChanges == 2);
         // window has its own getter of document.
         CHECK_EQ(h.run("const dd = Object.getOwnPropertyDescriptor(window, 'document'); console.log(dd.get.call(window) === document, dd.configurable, 'value' in dd)"),
                  "true false false");

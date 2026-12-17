@@ -371,11 +371,14 @@ hidden(global, '__makeStyleSheet', (element) => new CSSStyleSheet({ key: sheetOw
         if (!(sheet instanceof CSSStyleSheet) || sheet.__owner)
             throw new DOMException("Failed to set the 'adoptedStyleSheets' property: Can't adopt non-constructed stylesheets.", 'NotAllowedError');
     };
+    const raw = new WeakMap();  // node -> the array behind its list
     const listOf = node => {
         let list = lists.get(node);
         if (!list) {
-            const sync = () => adoptSheets(node, list.map(s => s.__box));
-            list = new Proxy([], {
+            const array = [];
+            const sync = () => adoptSheets(node, array.map(s => s.__box));
+            raw.set(node, { array, sync });
+            list = new Proxy(array, {
                 set(target, key, value) {
                     if (key !== 'length') check(value);
                     target[key] = value;
@@ -398,9 +401,11 @@ hidden(global, '__makeStyleSheet', (element) => new CSSStyleSheet({ key: sheetOw
             set(sheets) {
                 const next = [...sheets];
                 next.forEach(check);
-                const list = listOf(this);
-                list.length = 0;
-                list.push(...next);
+                listOf(this);
+                const { array, sync } = raw.get(this);
+                array.length = 0;
+                array.push(...next);
+                sync();
             },
             configurable: true,
             enumerable: true,

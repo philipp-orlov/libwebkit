@@ -1697,11 +1697,14 @@ void Bindings::Impl::installNodes()
                                                        : nullptr;
             if (!into)
                 return Value::undefined();
-            into->clear();
+            AdoptedSheets next;
             const Value list = c.arg(1);
             for (std::uint32_t i = 0, count = list.length(); i < count; ++i)
                 if (auto* box = static_cast<std::shared_ptr<ConstructedSheet>*>(list.get(i).nativeHandle(&kConstructedSheetKey)))
-                    into->push_back(*box);
+                    next.push_back(*box);
+            if (next == *into)
+                return Value::undefined();  // (no change: no style pass)
+            *into = std::move(next);
             Document& d = n->document();
             if (d.client)
                 d.client->styleSheetsChanged();
