@@ -213,6 +213,9 @@ Value Bindings::Impl::makeClass(std::string_view name, Value& proto, const Value
     c.defineProperty("prototype", proto, script::PropertyFlags::None);
     proto.defineProperty("constructor", c, script::PropertyFlags::Hidden);
     global.defineProperty(name, c, script::PropertyFlags::Hidden);
+    if (!classNames.empty())
+        classNames += ',';
+    classNames += n;
     return c;
 }
 

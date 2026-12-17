@@ -1219,6 +1219,14 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
 
     // The prelude: what is plainer in JavaScript.
     guarded([&] { ctx.eval(std::string_view(kScriptPrelude, kScriptPreludeSize), "webkit:prelude", script::Language::JavaScript); });
+    // Object.prototype.toString of a DOM object names its interface ([object HTMLDivElement]).
+    guarded([&] {
+        ctx.eval("for (const n of '" + classNames + "'.split(',')) { const c = globalThis[n];"
+                 " if (c && c.prototype && !Object.prototype.hasOwnProperty.call(c.prototype, Symbol.toStringTag))"
+                 " Object.defineProperty(c.prototype, Symbol.toStringTag, { value: n, configurable: true }); }",
+                 "webkit:tags", script::Language::JavaScript);
+    });
+    std::string().swap(classNames);
 }
 
 }  // namespace webkit
