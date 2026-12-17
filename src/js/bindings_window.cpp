@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <mutex>
 #include <random>
 
 #include "base/string.hpp"
@@ -1377,8 +1378,36 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         g.defineProperty("webkit", webkit, script::PropertyFlags::Hidden);
     }
 
-    // The prelude: what is plainer in JavaScript.
-    guarded([&] { ctx.eval(std::string_view(kScriptPrelude, kScriptPreludeSize), "webkit:prelude", script::Language::JavaScript); });
+    // The prelude: what is plainer in JavaScript. The first context makes the image of its code; the next ones read each
+    // function from the image at its first call, and the functions that a page never calls cost it nothing.
+    guarded([&] {
+        static std::mutex lock;
+        static std::vector<std::uint8_t> image;
+        static bool made = false;
+        const std::string_view source(kScriptPrelude, kScriptPreludeSize);
+        std::unique_lock<std::mutex> hold(lock);
+        script::Assembly code;
+        if (made && !image.empty())
+            code = ctx.loadImage(image.data(), image.size(), source, "webkit:prelude", true);
+        if (code) {
+            hold.unlock();
+            ctx.run(code);
+            return;
+        }
+        code = ctx.compile(source, "webkit:prelude", script::Language::JavaScript);
+        if (made) {
+            hold.unlock();
+            ctx.run(code);
+            return;
+        }
+        ctx.run(code);
+        made = true;
+        try {
+            image = code.serialize();
+        } catch (const std::exception&) {
+            image.clear();
+        }
+    });
     // Object.prototype.toString of a DOM object names its interface ([object HTMLDivElement]).
     guarded([&] {
         ctx.eval("for (const n of '" + classNames + "'.split(',')) { const c = globalThis[n];"
