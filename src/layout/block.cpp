@@ -69,10 +69,17 @@ void layoutBlock(LayoutContext& ctx, LayoutBox* b, const Space& space)
     FloatContext own;
     FloatContext* floats = bfc || !space.floats ? &own : space.floats;
     const float fixedHeight = space.forcedHeight >= 0 ? space.forcedHeight : specifiedHeight(b, space.height);
+    // An auto height and an aspect-ratio: the height from the width (of the box that box-sizing names).
+    float ratioHeight = -1;
+    if (fixedHeight < 0 && !b->anonymous && b->style->aspectRatio > 0)
+        ratioHeight = b->style->boxSizing == BoxSizing::BorderBox ? b->w / b->style->aspectRatio
+                                                                   : b->contentWidth() / b->style->aspectRatio + verticalExtras(b);
 
     Space inner;
     inner.width = std::max(0.f, b->contentWidth());
-    inner.height = fixedHeight >= 0 && !space.forcedHeightIndefinite ? std::max(0.f, fixedHeight - verticalExtras(b)) : -1;
+    inner.height = fixedHeight >= 0 && !space.forcedHeightIndefinite ? std::max(0.f, fixedHeight - verticalExtras(b))
+                   : ratioHeight >= 0                                ? std::max(0.f, ratioHeight - verticalExtras(b))
+                                                                     : -1;
     if (inner.height < 0 && b->kind == BoxKind::TableCell && space.height >= 0)
         inner.height = -1;
     inner.floats = floats;
@@ -90,7 +97,7 @@ void layoutBlock(LayoutContext& ctx, LayoutBox* b, const Space& space)
     if (b->childrenInline) {
         layoutInlineContent(ctx, b, inner, contentHeight);
         const ComputedStyle& s = *b->style;
-        if (b->lineCount == 0 && contentHeight == 0 && !bfc && verticalExtras(b) == 0 && fixedHeight < 0 &&
+        if (b->lineCount == 0 && contentHeight == 0 && !bfc && verticalExtras(b) == 0 && fixedHeight < 0 && ratioHeight < 0 &&
             !(s.minHeight.isSpecified() && s.minHeight.resolve(0, 0) > 0)) {
             // No lines: the margins collapse through the box.
             b->bottomPos = b->topPos = std::max(b->topPos, b->bottomPos);
@@ -107,6 +114,8 @@ void layoutBlock(LayoutContext& ctx, LayoutBox* b, const Space& space)
             contentHeight = std::max(contentHeight, f.bottom - b->contentY());
     }
     float h = fixedHeight >= 0 ? fixedHeight : contentHeight + verticalExtras(b);
+    if (ratioHeight >= 0)  // (content that does not fit makes the box taller, unless it scrolls or clips)
+        h = b->style->overflowY == Overflow::Visible ? std::max(ratioHeight, h) : ratioHeight;
     b->h = clampHeight(b, h, space.height);
     if (b->scrolls() && b->style->overflowY != Overflow::Visible) {
         // A scroll container's baseline is its bottom margin edge (for inline-block alignment).
@@ -231,7 +240,7 @@ void layoutBlockChildren(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
     (void)lastInFlow;
 
     const ComputedStyle& s = *b->style;
-    const bool heightAuto = b->anonymous || !s.height.isSpecified();
+    const bool heightAuto = b->anonymous || (!s.height.isSpecified() && !(s.aspectRatio > 0));
     const bool canCollapseBottom = !b->bfcRoot && b->border[2] == 0 && b->padding[2] == 0 && heightAuto;
     if (atTop) {
         // No in-flow content: an empty block lets its margins collapse through it.

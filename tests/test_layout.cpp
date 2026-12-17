@@ -146,6 +146,13 @@ int main()
         Page b("<style>body{margin:0} button{display:flex;padding:0;border:0;margin:0;font-size:16px}</style>"
                "<button><span>ab</span><i id=i style='display:block;width:20px;height:10px'></i></button>");
         CHECK_EQ(b.rect("#i").substr(0, b.rect("#i").find(',')), "16");
+        // An aspect-ratio gives a block of auto height its height, from a custom property too; content can make it taller.
+        Page ar("<style>body{margin:0} div{width:200px} .r{aspect-ratio:var(--r, auto);position:relative} .c{position:absolute;height:100%}"
+                " #b{aspect-ratio:2/1;padding:10px} #d{aspect-ratio:4;box-sizing:border-box;padding:10px} #o{aspect-ratio:10}</style>"
+                "<div class=r id=a style='--r: 0.5'><div class=c id=ac></div></div><div id=b></div><div id=d></div>"
+                "<div id=o><p style='height:50px;margin:0'></p></div>");
+        CHECK_EQ(ar.rect("#a") + " " + ar.rect("#ac") + " " + ar.rect("#b") + " " + ar.rect("#d") + " " + ar.rect("#o"),
+                 "0,0 200x400 0,0 200x400 0,400 220x120 0,520 200x50 0,570 200x50");
         // The children of a display:contents element in a <button> are its content; an <input> button has none.
         Page bc("<style>body{margin:0} button,input{display:flex;padding:0;border:0;margin:0;font-size:16px} span{display:contents}</style>"
                "<button id=b><span>ab<i id=i style='display:block;width:20px;height:10px'></i></span></button><input type=button id=n value=x>");
