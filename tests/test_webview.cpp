@@ -349,6 +349,16 @@ int main()
                    " wt.terminate(); wt.postMessage('x'); 0");
         runUntil([&] { return false; }, 300);
         CHECK_EQ(eval(view, "wk.slice(3).join()"), std::string("\"close\""));
+        // Ports of a MessageChannel go to a worker and from it: their messages go both ways. A port must be transferred.
+        eval(view, "window.pm = []; const pc = new MessageChannel(); pc.port1.onmessage = (e) => { pm.push(e.data); if (e.data === 'hitrue') pc.port1.postMessage('x'); };"
+                   " const pw = new Worker(URL.createObjectURL(new Blob(['onmessage = (e) => { const p = e.ports[0];"
+                   " p.onmessage = (m) => p.postMessage(\"echo:\" + m.data); p.postMessage(\"hi\" + (e.data.port === p));"
+                   " const c = new MessageChannel(); c.port1.onmessage = (m) => c.port1.postMessage(\"back:\" + m.data); postMessage(\"port\", [c.port2]); };'])));"
+                   " pw.onmessage = (e) => { pm.push(e.data + e.ports.length); e.ports[0].onmessage = (m) => pm.push(m.data); e.ports[0].postMessage('y'); };"
+                   " pw.postMessage({ port: pc.port2 }, [pc.port2]);"
+                   " try { pw.postMessage(new MessageChannel().port1); } catch (e) { pm.push(e.name); } 0");
+        runUntil([&] { return eval(view, "pm.length") == "5"; }, 5000);
+        CHECK_EQ(eval(view, "pm.slice().sort().join()"), std::string("\"DataCloneError,back:y,echo:x,hitrue,port1\""));
         // checkVisibility: no box, opacity 0 above, visibility.
         CHECK_EQ(eval(view, "document.body.insertAdjacentHTML('beforeend', '<div id=cv1 style=display:none><b>x</b></div><div id=cv2 style=opacity:0><b>x</b></div>"
                             "<i id=cv3 style=visibility:hidden>x</i><span id=cv4 style=display:contents></span><u id=cv5>x</u>');"

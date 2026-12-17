@@ -20,7 +20,7 @@ libwebkit is a web view for C++ applications. Its API has the shape of WebKit's 
 - Shadow DOM: `attachShadow`, declarative shadow roots (`<template shadowrootmode>`), slots, scoped styles with `:host` and `::slotted()`, and events that leave a shadow tree through its host.
 - SVG in a page (`<svg>`) and as an image (`<img>`, CSS backgrounds): paths, the basic shapes, transforms, `viewBox`, `<use>` and `<symbol>`, gradient fills, presentation attributes and CSS.
 - CSS: cascade, inheritance, custom properties, media queries, `@font-face`, `@import`; block, inline, float, positioned, flex, grid and table layout; transforms, opacity, shadows, gradients and rounded corners.
-- JavaScript: classic, `defer`, `async` and module scripts, import maps; timers, `requestAnimationFrame`, `MutationObserver`, `IntersectionObserver`, `ResizeObserver`; `fetch`, `XMLHttpRequest`, `URL`, `TextEncoder`, `localStorage`, `sessionStorage`, `Intl` (on the system ICU), custom elements, dedicated workers (they run on the thread of the page).
+- JavaScript: classic, `defer`, `async` and module scripts, import maps; timers, `requestAnimationFrame`, `MutationObserver`, `IntersectionObserver`, `ResizeObserver`; `fetch`, `XMLHttpRequest`, `URL`, `TextEncoder`, `localStorage`, `sessionStorage`, `Intl` (on the system ICU), custom elements, dedicated workers (they run on the thread of the page) and the ports of `MessageChannel` to and from them.
 - Networking: HTTP/1.1 and TLS through libhttp, redirects, cookies, `gzip`, `deflate` and `br` content encoding, `data:` and `file:` URLs.
 - The API: navigation and UI delegates, the back-forward list, user scripts, script message handlers, a website data store that saves cookies and `localStorage`, snapshots, find, and the clipboard.
 

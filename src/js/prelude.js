@@ -2279,6 +2279,7 @@ define('BroadcastChannel', class BroadcastChannel extends EventTarget {
     postMessage() {}
     close() {}
 });
+let makePort;
 {
     const key = {};
     class MessagePort extends EventTarget {
@@ -2287,8 +2288,13 @@ define('BroadcastChannel', class BroadcastChannel extends EventTarget {
             super();
             this.onmessage = null;
         }
-        postMessage(data) {
+        postMessage(data, transfer) {
             const to = this.__other;
+            if (to.__remote) {
+                // The other port is in a worker, or in the page of this worker.
+                to.__remote(...encodeMessage(data, transfer, to.__remote));
+                return;
+            }
             setTimeout(() => {
                 const e = new MessageEvent('message', { data });
                 if (typeof to.onmessage === 'function') to.onmessage(e);
@@ -2298,6 +2304,7 @@ define('BroadcastChannel', class BroadcastChannel extends EventTarget {
         start() {}
         close() {}
     }
+    makePort = () => new MessagePort(key);
     define('MessagePort', MessagePort);
     define('MessageChannel', class MessageChannel {
         constructor() {
@@ -2317,11 +2324,32 @@ const workerNatives = {
 };
 for (const name of ['__workerStart', '__workerPost', '__workerTerminate', '__workerPostToOwner', '__workerClose', '__workerImport'])
     delete global[name];
-function encodeMessage(value, transfer) {
+// A port that goes to the other side stays in the table of this side under an id, with the other port of its pair:
+// its messages to the other side go with 'P<id>\n' before the JSON, and the message that takes ports has
+// 'Q<[[id, id of the other port], ...]>\n' before it.
+const portTable = new Map();
+const portTag = Math.random().toString(36).slice(2);
+let portCount = 0;
+const portId = (port) => port.__id ?? hidden(port, '__id', portTag + '-' + ++portCount).__id;
+// The message `json` to the port `id` of this side: to its listeners, or on to the side where the port is now.
+const toPort = (json, buffers, back) => {
+    const nl = json.indexOf('\n');
+    const port = portTable.get(json.slice(1, nl));
+    if (!port) return;
+    if (port.__remote) {
+        port.__remote(json.slice(nl + 1), buffers, []);
+        return;
+    }
+    const e = messageFrom(json.slice(nl + 1), buffers, back);
+    if (typeof port.onmessage === 'function') port.onmessage(e);
+    port.dispatchEvent(e);
+};
+function encodeMessage(value, transfer, via) {
     const list = transfer === undefined ? [] : Array.isArray(transfer) ? transfer : [...(transfer?.transfer ?? [])];
     for (const t of list)
-        if (!(t instanceof ArrayBuffer))
+        if (!(t instanceof ArrayBuffer) && !(via && t instanceof MessagePort && !t.__remote))
             throw new DOMException(`${Object.prototype.toString.call(t)} could not be transferred.`, 'DataCloneError');
+    const ports = list.filter((t) => t instanceof MessagePort);
     const seen = new Map(), buffers = [], moved = [];
     const bufferAt = (b, move) => { buffers.push(b); moved.push(move); return buffers.length - 1; };
     const walk = (v) => {
@@ -2353,6 +2381,7 @@ function encodeMessage(value, transfer) {
         if (v instanceof Map) return { $: 'm', v: [...v].map(([k, x]) => [walk(k), walk(x)]) };
         if (v instanceof Set) return { $: 's', v: [...v].map(walk) };
         if (v instanceof Error) return { $: 'e', n: v.name, m: String(v.message), k: v.stack === undefined ? undefined : String(v.stack) };
+        if (v instanceof MessagePort && ports.includes(v)) return { $: 'P', i: ports.indexOf(v) };
         if (v instanceof EventTarget || v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet || v instanceof WeakRef)
             throw notCloneable(Object.prototype.toString.call(v));
         if (Array.isArray(v)) {
@@ -2364,9 +2393,31 @@ function encodeMessage(value, transfer) {
         for (const k of Object.keys(v)) o[k] = walk(v[k]);
         return { $: 'o', v: o };
     };
-    return [JSON.stringify(walk(value)), buffers, moved];
+    const json = JSON.stringify(walk(value));
+    if (!ports.length)
+        return [json, buffers, moved];
+    // The ports go: their messages from the other port of their pair go to the other side.
+    const pairs = ports.map((port) => {
+        const id = portId(port), other = port.__other;
+        portTable.set(portId(other), other);
+        hidden(port, '__remote', (j, b, m) => via('P' + id + '\n' + j, b, m));
+        return [id, other.__id];
+    });
+    return ['Q' + JSON.stringify(pairs) + '\n' + json, buffers, moved];
 }
-function decodeMessage(json, buffers) {
+// `back` sends a message to the side that sent this one; the ports of the message go to `ports`.
+function decodeMessage(json, buffers, back, ports = []) {
+    if (json[0] === 'Q') {
+        const nl = json.indexOf('\n');
+        for (const [id, otherId] of JSON.parse(json.slice(1, nl))) {
+            const port = makePort();
+            hidden(port, '__id', id);
+            hidden(port, '__other', { __remote: (j, b, m) => back('P' + otherId + '\n' + j, b, m) });
+            portTable.set(id, port);
+            ports.push(port);
+        }
+        json = json.slice(nl + 1);
+    }
     const made = [];
     const keep = (x) => { made.push(x); return x; };
     // An object made from its parts: its place first (the parts come after it in the walk).
@@ -2397,6 +2448,7 @@ function decodeMessage(json, buffers) {
             return e;
         }
         case 'a': { const a = keep(new Array(n.v.length)); for (let i = 0; i < n.v.length; ++i) a[i] = read(n.v[i]); return a; }
+        case 'P': return keep(ports[n.i]);
         default: {
             const o = keep({});
             for (const k of Object.keys(n.v))
@@ -2413,9 +2465,12 @@ const fireAt = (target, event) => {
     if (typeof handler === 'function') handler.call(target, event);
     target.dispatchEvent(event);
 };
-const messageFrom = (json, buffers) => {
+const messageFrom = (json, buffers, back) => {
     try {
-        return new MessageEvent('message', { data: decodeMessage(json, buffers) });
+        const ports = [];
+        const e = new MessageEvent('message', { data: decodeMessage(json, buffers, back, ports) });
+        if (ports.length) Object.defineProperty(e, 'ports', { value: Object.freeze(ports), enumerable: true });
+        return e;
     } catch {
         return new MessageEvent('messageerror');
     }
@@ -2428,11 +2483,18 @@ class Worker extends EventTarget {
         const href = new URL(String(url), typeof document === 'undefined' ? location.href : document.baseURI).href;
         this.onmessage = this.onerror = this.onmessageerror = null;
         this.#id = workerNatives.start(href, options?.type === 'module', String(options?.name ?? ''),
-            (json, buffers) => fireAt(this, messageFrom(json, buffers)),
+            (json, buffers) => {
+                const back = (j, b, m) => workerNatives.post(this.#id, j, b, m);
+                if (json[0] === 'P') toPort(json, buffers, back);
+                else fireAt(this, messageFrom(json, buffers, back));
+            },
             (message, filename, lineno, colno) => fireAt(this, message === undefined ? new Event('error', { cancelable: true })
                 : new ErrorEvent('error', { message, filename, lineno, colno, cancelable: true })));
     }
-    postMessage(message, transfer) { workerNatives.post(this.#id, ...encodeMessage(message, transfer)); }
+    postMessage(message, transfer) {
+        const via = (j, b, m) => workerNatives.post(this.#id, j, b, m);
+        via(...encodeMessage(message, transfer, via));
+    }
     terminate() { workerNatives.terminate(this.#id); }
 }
 define('Worker', Worker);
@@ -2455,13 +2517,16 @@ hidden(global, '__setUpWorker', (name) => {
     }
     Object.defineProperty(global, Symbol.toStringTag, { value: 'DedicatedWorkerGlobalScope', configurable: true });
     define('name', String(name));
-    define('postMessage', function postMessage(message, transfer) { workerNatives.toOwner(...encodeMessage(message, transfer)); });
+    define('postMessage', function postMessage(message, transfer) { workerNatives.toOwner(...encodeMessage(message, transfer, workerNatives.toOwner)); });
     define('close', function close() { workerNatives.close(); });
     define('importScripts', function importScripts(...urls) {
         for (const url of urls) workerNatives.load(new URL(String(url), location.href).href);
     });
 });
-hidden(global, '__workerReceive', (json, buffers) => { global.dispatchEvent(messageFrom(json, buffers)); });
+hidden(global, '__workerReceive', (json, buffers) => {
+    if (json[0] === 'P') toPort(json, buffers, workerNatives.toOwner);
+    else global.dispatchEvent(messageFrom(json, buffers, workerNatives.toOwner));
+});
 define('WebSocket', class WebSocket extends EventTarget {
     constructor(url) {
         super();
