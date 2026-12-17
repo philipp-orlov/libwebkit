@@ -23,6 +23,8 @@ public:
     virtual void attributeChanged(Element& element, Atom name, const std::string* oldValue) = 0;
     virtual void characterDataChanged(CharacterData& node, const std::string& oldValue) = 0;
     virtual void stateChanged(Element& element) = 0;
+    /// The adopted style sheets of the document or of a shadow root changed, or one of them.
+    virtual void styleSheetsChanged() {}
 };
 
 enum class ReadyState : std::uint8_t
@@ -48,6 +50,7 @@ public:
     ReadyState readyState = ReadyState::Loading;
     bool quirksMode = false;
     DocumentClient* client = nullptr;
+    AdoptedSheets adoptedSheets;  ///< they come after the sheets of the document's elements
     EventTarget* window = nullptr;  ///< the next stop of events after the document
     void* page = nullptr;           ///< the page that shows the document, if any
 

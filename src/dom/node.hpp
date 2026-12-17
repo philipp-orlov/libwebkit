@@ -12,8 +12,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/atom.hpp"
 #include "base/heap.hpp"
@@ -29,7 +31,16 @@ struct ComputedStyle;
 struct LayoutBox;
 namespace css {
 struct DeclarationBlock;
+struct StyleSheet;
 }
+
+/// A constructed style sheet (new CSSStyleSheet()): the rules of its text as parsed last. Documents and shadow roots
+/// adopt it.
+struct ConstructedSheet
+{
+    std::shared_ptr<css::StyleSheet> sheet;
+};
+using AdoptedSheets = std::vector<std::shared_ptr<ConstructedSheet>>;
 
 enum class NodeType : std::uint8_t
 {
@@ -239,6 +250,8 @@ public:
     Element* host() const noexcept { return host_; }
     /// A shadow root of mode "open": element.shadowRoot gives it.
     bool isOpen() const noexcept { return open_; }
+
+    AdoptedSheets adoptedSheets;  ///< of a shadow root: they come after its own sheets
 
 protected:
     Node* cloneSelf(Document& into) const override;

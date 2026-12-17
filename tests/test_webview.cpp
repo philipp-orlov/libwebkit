@@ -346,6 +346,18 @@ int main()
         runUntil([] { return false; }, 200);
         CHECK_EQ(eval(view, "ml + ' ' + getComputedStyle(document.getElementById('ml')).width"), std::string("\"1 33px\""));
         CHECK(mediaLoads.load() == 1);
+        // Constructed sheets that the document and shadow roots adopt style them; a change of the sheet shows.
+        CHECK_EQ(eval(view, "document.body.insertAdjacentHTML('beforeend', '<b id=ad1>x</b><div id=ad2></div>');"
+                            " const cs1 = new CSSStyleSheet(); cs1.replaceSync('#ad1 { width: 41px; display: block }');"
+                            " document.adoptedStyleSheets = [...document.adoptedStyleSheets, cs1];"
+                            " const sr = document.getElementById('ad2').attachShadow({ mode: 'open' }); sr.innerHTML = '<i>y</i>';"
+                            " const cs2 = new CSSStyleSheet(); cs2.replaceSync('i { display: block; width: 42px }'); sr.adoptedStyleSheets.push(cs2);"
+                            " const w = () => document.getElementById('ad1').getBoundingClientRect().width + ',' + sr.firstChild.getBoundingClientRect().width;"
+                            " const r = [w()]; cs1.insertRule('#ad1 { width: 43px }', 1); r.push(w()); document.adoptedStyleSheets = [];"
+                            " r.push(getComputedStyle(document.getElementById('ad1')).display);"
+                            " let bad = ''; try { document.adoptedStyleSheets = [document.styleSheets[0]]; } catch (e) { bad = e.name; }"
+                            " r.concat(bad, sr.adoptedStyleSheets.length).join(' ')"),
+                 std::string("\"41,42 43,42 inline NotAllowedError 1\""));
         // A rejection that nothing handles fires unhandledrejection at window.
         eval(view, "window.ur = null; addEventListener('unhandledrejection', e => { ur = [e.reason.message, e instanceof PromiseRejectionEvent,"
                    " e.cancelable].join(); e.preventDefault(); }); Promise.reject(new Error('boom')); 0");

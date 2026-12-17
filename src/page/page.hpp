@@ -129,6 +129,7 @@ public:
     void attributeChanged(Element& element, Atom name, const std::string* oldValue) override;
     void characterDataChanged(CharacterData& node, const std::string& oldValue) override;
     void stateChanged(Element& element) override;
+    void styleSheetsChanged() override;
 
     /// A change that needs a new frame (style, layout and paint).
     void invalidate();

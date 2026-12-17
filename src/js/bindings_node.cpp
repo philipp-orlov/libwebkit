@@ -1673,6 +1673,40 @@ void Bindings::Impl::installNodes()
             host.focusElement(&elementThis(c));
             return Value::undefined();
         }, 0);
+        // Constructed style sheets for the prelude: a new one, its text, and the sheets a document or shadow root adopts.
+        static const char kConstructedSheetKey = 0;
+        method(global, "__newConstructedSheet", [this](CallInfo&) {
+            auto* box = new std::shared_ptr<ConstructedSheet>(std::make_shared<ConstructedSheet>());
+            return ctx.native(&kConstructedSheetKey, box, [](void* p) { delete static_cast<std::shared_ptr<ConstructedSheet>*>(p); }, box);
+        });
+        method(global, "__setConstructedSheet", [this](CallInfo& c) {
+            auto* box = static_cast<std::shared_ptr<ConstructedSheet>*>(c.arg(0).nativeHandle(&kConstructedSheetKey));
+            if (!box)
+                return Value::undefined();
+            Document& d = host.document();
+            (*box)->sheet = css::parseStyleSheet(c.arg(1).toString(), d.baseUrl(), d.atoms());
+            if (d.client)
+                d.client->styleSheetsChanged();
+            return Value::undefined();
+        }, 2);
+        method(global, "__adoptSheets", [this](CallInfo& c) {
+            Node* n = nodeOf(c.arg(0));
+            AdoptedSheets* into = !n ? nullptr
+                                  : n->nodeType() == NodeType::Document ? &static_cast<Document*>(n)->adoptedSheets
+                                  : n->isShadowRoot() ? &static_cast<DocumentFragment*>(n)->adoptedSheets
+                                                       : nullptr;
+            if (!into)
+                return Value::undefined();
+            into->clear();
+            const Value list = c.arg(1);
+            for (std::uint32_t i = 0, count = list.length(); i < count; ++i)
+                if (auto* box = static_cast<std::shared_ptr<ConstructedSheet>*>(list.get(i).nativeHandle(&kConstructedSheetKey)))
+                    into->push_back(*box);
+            Document& d = n->document();
+            if (d.client)
+                d.client->styleSheetsChanged();
+            return Value::undefined();
+        }, 2);
         // The prelude's popover state of an element: (element) reads it, (element, on) sets it.
         method(global, "__popoverOpen", [this](CallInfo& c) {
             Element* e = elementOf(c.arg(0));

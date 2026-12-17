@@ -2776,6 +2776,9 @@ struct StyleResolver::Impl
                     list.push_back(r->sheet.get());
             }
         }
+        for (const auto& adopted : shadow.adoptedSheets)
+            if (adopted->sheet)
+                list.push_back(adopted->sheet.get());
         std::unique_ptr<RuleSet>& shared = scopeSets[list];
         if (!shared) {
             shared = std::make_unique<RuleSet>();

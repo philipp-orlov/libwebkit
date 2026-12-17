@@ -274,10 +274,23 @@ Object.defineProperty(global.SVGElement.prototype, 'className', {
 class CSSRuleList extends Array {
     item(i) { return this[i] ?? null; }
 }
+const newConstructedSheet = global.__newConstructedSheet, setConstructedSheet = global.__setConstructedSheet;
+const adoptSheets = global.__adoptSheets;
+delete global.__newConstructedSheet;
+delete global.__setConstructedSheet;
+delete global.__adoptSheets;
+const sheetOwnerKey = {};
 class CSSStyleSheet {
     constructor(owner) {
+        // new CSSStyleSheet(): a constructed sheet, which documents and shadow roots adopt.
+        if (owner !== undefined && (typeof owner !== 'object' || owner === null || owner.key !== sheetOwnerKey)) owner = undefined;
+        else if (owner) owner = owner.element;
         hidden(this, '__owner', owner || null);
         hidden(this, '__rules', []);
+        if (!owner) {
+            hidden(this, '__text', '');
+            hidden(this, '__box', newConstructedSheet());
+        }
         this.disabled = false;
         this.href = owner && owner.localName === 'link' ? owner.href : null;
         this.title = null;
@@ -289,7 +302,7 @@ class CSSStyleSheet {
         const list = new CSSRuleList();
         // A <link>'s sheet as loaded (rules inserted into it do not change it), a <style>'s text.
         const owner = this.__owner;
-        const text = !owner ? '' : owner.localName === 'link' ? owner.__sheetText() || ''
+        const text = !owner ? this.__text : owner.localName === 'link' ? owner.__sheetText() || ''
             : owner.firstChild && !this.__rules.length ? owner.textContent : '';
         // The rules of the text, split at the top level.
         let depth = 0, start = 0;
@@ -325,14 +338,19 @@ class CSSStyleSheet {
     }
     removeRule(index) { this.deleteRule(index ?? 0); }
     replaceSync(text) {
+        if (this.__owner) throw new DOMException("Failed to execute 'replaceSync' on 'CSSStyleSheet': Can't call replaceSync on non-constructed CSSStyleSheets.", 'NotAllowedError');
         this.__rules.length = 0;
-        if (this.__owner) this.__owner.textContent = String(text);
-        else this.__rules.push(String(text));
+        this.__text = String(text);
+        this.__sync();
     }
     replace(text) { this.replaceSync(text); return Promise.resolve(this); }
     __sync() {
+        if (!this.__owner) {
+            setConstructedSheet(this.__box, this.__text + '\n' + this.__rules.slice().reverse().join('\n'));
+            return;
+        }
         // The rules go into a text node of the element of their own: the page's style pass reads them from there.
-        if (!this.__owner || this.__owner.localName === 'link') return;
+        if (this.__owner.localName === 'link') return;
         let node = this.__owner.__rulesNode;
         if (!node || node.parentNode !== this.__owner) {
             node = document.createTextNode('');
@@ -345,7 +363,50 @@ class CSSStyleSheet {
 define('CSSStyleSheet', CSSStyleSheet);
 define('StyleSheet', CSSStyleSheet);
 define('CSSRuleList', CSSRuleList);
-hidden(global, '__makeStyleSheet', (owner) => new CSSStyleSheet(owner));
+hidden(global, '__makeStyleSheet', (element) => new CSSStyleSheet({ key: sheetOwnerKey, element }));
+// adoptedStyleSheets of documents and shadow roots: an array that takes constructed sheets.
+{
+    const lists = new WeakMap();
+    const check = sheet => {
+        if (!(sheet instanceof CSSStyleSheet) || sheet.__owner)
+            throw new DOMException("Failed to set the 'adoptedStyleSheets' property: Can't adopt non-constructed stylesheets.", 'NotAllowedError');
+    };
+    const listOf = node => {
+        let list = lists.get(node);
+        if (!list) {
+            const sync = () => adoptSheets(node, list.map(s => s.__box));
+            list = new Proxy([], {
+                set(target, key, value) {
+                    if (key !== 'length') check(value);
+                    target[key] = value;
+                    sync();
+                    return true;
+                },
+                deleteProperty(target, key) {
+                    delete target[key];
+                    sync();
+                    return true;
+                },
+            });
+            lists.set(node, list);
+        }
+        return list;
+    };
+    for (const C of [Document, ShadowRoot]) {
+        Object.defineProperty(C.prototype, 'adoptedStyleSheets', {
+            get() { return listOf(this); },
+            set(sheets) {
+                const next = [...sheets];
+                next.forEach(check);
+                const list = listOf(this);
+                list.length = 0;
+                list.push(...next);
+            },
+            configurable: true,
+            enumerable: true,
+        });
+    }
+}
 hidden(global, '__makeFontFaceSet', () => {
     const set = new EventTarget();
     set.status = 'loaded';

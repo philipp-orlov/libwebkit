@@ -1132,6 +1132,9 @@ void Page::collectSheets(std::vector<std::shared_ptr<css::StyleSheet>>& out)
                 out.push_back(r->sheet);
         }
     }
+    for (const auto& adopted : doc_->adoptedSheets)
+        if (adopted->sheet)
+            out.push_back(adopted->sheet);
 }
 
 void Page::watchSubtree(Node& node)
@@ -1238,6 +1241,12 @@ void Page::characterDataChanged(CharacterData& node, const std::string& oldValue
 }
 
 void Page::stateChanged(Element&)
+{
+    ++epoch_;
+    invalidate();
+}
+
+void Page::styleSheetsChanged()
 {
     ++epoch_;
     invalidate();
