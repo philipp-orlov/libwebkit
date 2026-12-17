@@ -238,6 +238,14 @@ int main()
         CHECK_EQ(h.run("console.log(btoa('hello'), atob('aGVsbG8='), atob(btoa('\\xff\\x00')).charCodeAt(0))"), "aGVsbG8= hello 255");
         CHECK_EQ(h.run("const b = new TextEncoder().encode('é€'); console.log(b.length, new TextDecoder().decode(b))"), "5 é€");
         CHECK_EQ(h.run("const o = { a: [1, { b: 2 }] }; const c = structuredClone(o); console.log(c !== o, c.a[1].b)"), "true 2");
+        // A page that replaces URLSearchParams (a polyfill) does not change url.searchParams.
+        CHECK_EQ(h.run("const P = URLSearchParams; window.URLSearchParams = class {};"
+                       " const sp = new URL('https://a/?q=1').searchParams; console.log(sp instanceof P, sp.get('q'));"
+                       " window.URLSearchParams = P"),
+                 "true 1");
+        CHECK_EQ(h.run("const u = new URL('https://a/?a=1&b=2&c=3'); let seen = '';"
+                       " u.searchParams.forEach((v, k) => { u.searchParams.delete('b'); seen += k + v; }); console.log(seen, u.href)"),
+                 "a1c3 https://a/?a=1&c=3");
         // What the fast native copy leaves out: many shared objects, Date, Map, Set, RegExp, typed arrays, errors, a cycle.
         CHECK_EQ(h.run("const big = Array.from({ length: 100 }, (_, i) => ({ i })); const two = { a: big, b: [...big] };"
                        " const cb = structuredClone(two); console.log(cb.a.length, cb.b[99].i, cb.a[7] === cb.b[7], cb.a[7] !== big[7])"),

@@ -711,7 +711,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
 
     // URL
     {
-        Value urlProto, paramsProto;
+        Value urlProto, paramsProto = ctx.object();  // (made now: url.searchParams has it, whatever a page sets)
         auto urlRef = [this](CallInfo& c) -> Url& {
             auto* r = static_cast<UrlRef*>(c.thisValue().nativeHandle(&kUrlKey));
             if (!r)
@@ -803,7 +803,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             u.hasFragment = !v.empty();
         });
         accessor(urlProto, "origin", [this, urlRef](CallInfo& c) { return str(urlRef(c).origin()); });
-        accessor(urlProto, "searchParams", [this, paramsProto](CallInfo& c) mutable {
+        accessor(urlProto, "searchParams", [this, paramsProto](CallInfo& c) {
             Value self = c.thisValue();
             Value cached = self.get("__searchParams");
             if (cached.isObject())
@@ -813,9 +813,8 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                 throwType("Illegal invocation");
             auto* r = new ParamsRef{ur->url, {}};
             Value v = ctx.native(&kParamsKey, r, finalizeParams, r);
-            v.setPrototype(global.get("URLSearchParams").get("prototype"));
+            v.setPrototype(paramsProto);
             self.defineProperty("__searchParams", v, script::PropertyFlags::None);
-            (void)paramsProto;
             return v;
         });
         method(urlProto, "toString", [this, urlRef](CallInfo& c) { return str(urlRef(c).href()); });
@@ -926,9 +925,13 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         method(paramsProto, "toString", [this, params](CallInfo& c) { return str(ParamsRef::serialize(params(c).list())); });
         accessor(paramsProto, "size", [params](CallInfo& c) { return Value(std::uint32_t(params(c).list().size())); });
         method(paramsProto, "forEach", [this, params](CallInfo& c) {
-            Pairs p = params(c).list();
-            for (const auto& kv : p)
-                c.arg(0).callWithThis(c.arg(1), {str(kv.second), str(kv.first), c.thisValue()});
+            // The live list, by index: the callback may change it.
+            for (std::size_t i = 0;; ++i) {
+                const Pairs p = params(c).list();
+                if (i >= p.size())
+                    break;
+                c.arg(0).callWithThis(c.arg(1), {str(p[i].second), str(p[i].first), c.thisValue()});
+            }
             return Value::undefined();
         }, 1);
         method(paramsProto, "__entries", [this, params](CallInfo& c) {
