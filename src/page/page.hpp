@@ -63,6 +63,7 @@ public:
     float zoom = 1, deviceScale = 1;
     float pageScrollX = 0, pageScrollY = 0;
     LayoutResult layoutResult;
+    std::uint64_t fullStylePasses = 0;  ///< the passes that computed every style of the document
     const DisplayList& paint();
     Document* currentDocument() { return doc_.get(); }
 
@@ -268,6 +269,8 @@ private:
     /// and the count of those changes.
     std::vector<std::pair<Ref<Element>, Atom>> styleChanged_;
     std::uint64_t styleChanges_ = 0;
+    /// The changes since the last style pass to nodes out of the document: they change no style and no box.
+    std::uint64_t outsideChanges_ = 0;
     bool restyleChanged();
     bool measureContainers();
     css::MediaEnvironment media_;

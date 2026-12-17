@@ -453,6 +453,7 @@ void Page::tearDown()
     resolverSheets_.clear();
     styleChanged_.clear();
     styleChanges_ = 0;
+    outsideChanges_ = 0;
     doc_.reset();
     layoutResult = LayoutResult();
     layoutArena_.reset();
@@ -1160,6 +1161,8 @@ void Page::watchSubtree(Node& node)
 
 void Page::nodeInserted(Node& node)
 {
+    if (!node.isConnected())
+        ++outsideChanges_;
     const std::uint64_t gen = generation_;
     if (bindings_)
         bindings_->nodeInserted(node);
@@ -1172,6 +1175,8 @@ void Page::nodeInserted(Node& node)
 
 void Page::nodeRemoved(Node& node, Node& oldParent)
 {
+    if (!oldParent.isConnected())
+        ++outsideChanges_;
     if (focused_ && (focused_.get() == &node || node.contains(focused_.get())))
         focused_.reset();
     if (hover_ && (hover_.get() == &node || node.contains(hover_.get())))
@@ -1189,8 +1194,10 @@ void Page::attributeChanged(Element& element, Atom name, const std::string* oldV
 {
     // The style attribute, and the attributes of SVG elements (presentation hints, geometry) other than those that
     // name or link them, change the element's own style at most; unless a selector tests them (restyleChanged).
-    if (name == names::style_attr || (element.ns() == Namespace::Svg && name != names::class_ && name != names::id &&
-                                      name.view().find("href") == std::string_view::npos)) {
+    if (!element.isConnected()) {
+        ++outsideChanges_;
+    } else if (name == names::style_attr || (element.ns() == Namespace::Svg && name != names::class_ && name != names::id &&
+                                             name.view().find("href") == std::string_view::npos)) {
         // (Many changes before a layout: the document is computed again.)
         if (styleChanged_.size() < 256)
             styleChanged_.emplace_back(&element, name);
@@ -1226,6 +1233,8 @@ void Page::attributeChanged(Element& element, Atom name, const std::string* oldV
 
 void Page::characterDataChanged(CharacterData& node, const std::string& oldValue)
 {
+    if (!node.isConnected())
+        ++outsideChanges_;
     const std::uint64_t gen = generation_;
     if (bindings_)
         bindings_->characterDataChanged(node, oldValue);
@@ -1240,8 +1249,10 @@ void Page::characterDataChanged(CharacterData& node, const std::string& oldValue
     invalidate();
 }
 
-void Page::stateChanged(Element&)
+void Page::stateChanged(Element& element)
 {
+    if (!element.isConnected())
+        return;  // (no style to change)
     ++epoch_;
     invalidate();
 }
@@ -1556,12 +1567,17 @@ LayoutBox* Page::updateLayout()
 {
     if (!doc_)
         return nullptr;
+    if (doc_->version - laidOutVersion_ == outsideChanges_) {
+        laidOutVersion_ = doc_->version;  // (only nodes out of the document changed)
+        outsideChanges_ = 0;
+    }
     const bool stylesValid = doc_->version == laidOutVersion_ && epoch_ == laidOutEpoch_;
     if (stylesValid && layoutEpoch_ == laidOutLayoutEpoch_)
         return layoutResult.root;
     const bool restyled = !stylesValid && restyleChanged();
     styleChanged_.clear();
     styleChanges_ = 0;
+    outsideChanges_ = 0;
     // A layout that changes the size of a query container computes the styles again (at most twice more).
     for (int pass = 0;; ++pass) {
         layoutResult = LayoutResult();
@@ -1583,6 +1599,7 @@ LayoutBox* Page::updateLayout()
             resolverSheets_ = std::move(sheets);
             resolver_ = std::make_unique<StyleResolver>(*doc_, env, styleArena_, resolverSheets_);
             resolver_->resolveDocument();
+            ++fullStylePasses;
             usesContainerQueries_ = resolver_->usesContainerQueries();
             fullStyleBytes_ = styleArena_.usedBytes();
         }
@@ -1603,7 +1620,7 @@ bool Page::restyleChanged()
 {
     // Only such attributes changed since the last pass, the sheets do not test them, and the old styles in the arena
     // are not more than the live ones.
-    if (!resolver_ || epoch_ != laidOutEpoch_ || doc_->version - laidOutVersion_ != styleChanges_ ||
+    if (!resolver_ || epoch_ != laidOutEpoch_ || doc_->version - laidOutVersion_ != styleChanges_ + outsideChanges_ ||
         styleChanged_.size() != styleChanges_ || styleArena_.usedBytes() > 2 * fullStyleBytes_ + 65536)
         return false;
     for (const auto& [e, name] : styleChanged_)

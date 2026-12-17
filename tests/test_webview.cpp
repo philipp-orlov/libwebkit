@@ -11,6 +11,7 @@
 
 #include <http/server.hpp>
 
+#include "page/page.hpp"
 #include "webkit/webkit.hpp"
 
 #include "check.hpp"
@@ -346,6 +347,18 @@ int main()
         runUntil([] { return false; }, 200);
         CHECK_EQ(eval(view, "ml + ' ' + getComputedStyle(document.getElementById('ml')).width"), std::string("\"1 33px\""));
         CHECK(mediaLoads.load() == 1);
+        // Changes to nodes out of the document do not compute the document's styles again.
+        {
+            eval(view, "window.off = document.createElement('div'); off.attachShadow({ mode: 'open' }); document.body.offsetWidth");
+            const std::uint64_t passes = view.page().fullStylePasses;
+            CHECK_EQ(eval(view, "off.setAttribute('class', 'x'); off.appendChild(document.createElement('p')).textContent = 't';"
+                                " off.firstChild.firstChild.data = 'u'; off.removeChild(off.firstChild); document.body.offsetWidth > 0"),
+                     std::string("true"));
+            CHECK(view.page().fullStylePasses == passes);
+            eval(view, "document.body.appendChild(off); document.body.offsetWidth");
+            CHECK(view.page().fullStylePasses == passes + 1);
+            eval(view, "off.remove()");
+        }
         // Constructed sheets that the document and shadow roots adopt style them; a change of the sheet shows.
         CHECK_EQ(eval(view, "document.body.insertAdjacentHTML('beforeend', '<b id=ad1>x</b><div id=ad2></div>');"
                             " const cs1 = new CSSStyleSheet(); cs1.replaceSync('#ad1 { width: 41px; display: block }');"
