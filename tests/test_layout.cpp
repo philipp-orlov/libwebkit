@@ -576,6 +576,29 @@ int main()
         CHECK_EQ(clips, "5,5 10x10;0,0 100x100;");
     }
     {
+        // A mask shows nothing outside the border box of its element, also of a positioned descendant.
+        Page p("<style>body{margin:0} #m{display:inline-block;position:relative;width:50px;height:20px;"
+               "mask-image:linear-gradient(black,transparent)} #a{position:absolute;top:100%;left:0;width:50px;height:20px;"
+               "background:rgb(0,0,7)}</style><span id=m><div id=a></div></span>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string clips;
+        std::vector<const DisplayItem*> stack;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Clip || item.kind == DisplayItem::Kind::Opacity ||
+                item.kind == DisplayItem::Kind::Transform)
+                stack.push_back(&item);
+            else if (item.kind == DisplayItem::Kind::Restore)
+                stack.pop_back();
+            else if (item.kind == DisplayItem::Kind::Rect && item.color.b == 7) {
+                const DisplayItem* c = stack.empty() ? nullptr : stack.back();
+                clips += c && c->kind == DisplayItem::Kind::Clip ? std::to_string(int(c->x)) + "," + std::to_string(int(c->y)) + " " +
+                                                                     std::to_string(int(c->w)) + "x" + std::to_string(int(c->h)) + ";"
+                                                                 : std::string("none;");
+            }
+        CHECK_EQ(clips, "0,0 50x20;");
+    }
+    {
         // The ::placeholder color and opacity.
         Page p("<style>#b::placeholder{color:rgb(0,0,9)} #c::placeholder{opacity:0.5}</style>"
                "<input placeholder=a><input id=b placeholder=b><input id=c placeholder=c><input id=d value=d placeholder=x>");

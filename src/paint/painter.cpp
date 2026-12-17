@@ -99,7 +99,7 @@ private:
     {
         const ComputedStyle& s = *b->style;
         return b->isOutOfFlow() || s.position == Position::Relative || s.position == Position::Sticky ||
-               s.opacity < 1 || s.transform || s.hasFilterOrClip || (!s.zIndexAuto && flexOrGridItem(b));
+               s.opacity < 1 || s.transform || s.hasFilterOrClip || s.masked || (!s.zIndexAuto && flexOrGridItem(b));
     }
 
     // (A flex or grid item with a z-index makes a stacking context also when it is static.)
@@ -116,7 +116,7 @@ private:
     {
         const ComputedStyle& s = *b->style;
         return b->parent && s.zIndexAuto && (s.position == Position::Absolute || s.position == Position::Relative) &&
-               !(s.opacity < 1 || s.transform || s.hasFilterOrClip);
+               !(s.opacity < 1 || s.transform || s.hasFilterOrClip || s.masked);
     }
 
     // The scroll offset of a box's children.
@@ -236,6 +236,17 @@ private:
             s.transform->matrix(b->w, b->h, s.transformOriginX.resolve(b->w, 0), s.transformOriginY.resolve(b->h, 0), item.m);
             item.m[4] += bx - (item.m[0] * bx + item.m[2] * by);
             item.m[5] += by - (item.m[1] * bx + item.m[3] * by);
+            out_.items.push_back(item);
+            ++restores;
+        }
+        if (s.masked && b->kind != BoxKind::Inline) {
+            // Nothing of a masked box shows outside its border box (the mask's area); the mask's own shape is not drawn.
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Clip;
+            item.x = bx;
+            item.y = by;
+            item.w = b->w;
+            item.h = b->h;
             out_.items.push_back(item);
             ++restores;
         }

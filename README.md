@@ -24,7 +24,7 @@ libwebkit is a web view for C++ applications. Its API has the shape of WebKit's 
 - Networking: HTTP/1.1 and TLS through libhttp, redirects, cookies, `gzip`, `deflate` and `br` content encoding, `data:` and `file:` URLs.
 - The API: navigation and UI delegates, the back-forward list, user scripts, script message handlers, a website data store that saves cookies and `localStorage`, snapshots, find, and the clipboard.
 
-These are not done: SVG text, clip paths, masks, filters and markers, SVG documents as pages, WebGL (a `<canvas>` has the 2D context only), `<video>` and `<audio>`, CSS masks other than an SVG image over a color (icons), shared workers and service workers (`navigator.serviceWorker` refuses to register one), WebSocket, frames (`<iframe>` shows an empty box), and HTTP/2.
+These are not done: SVG text, clip paths, masks, filters and markers, SVG documents as pages, WebGL (a `<canvas>` has the 2D context only), `<video>` and `<audio>`, CSS masks other than an SVG image over a color (icons; other masks only cut their element at its border box), shared workers and service workers (`navigator.serviceWorker` refuses to register one), WebSocket, frames (`<iframe>` shows an empty box), and HTTP/2.
 
 ## Build
 
