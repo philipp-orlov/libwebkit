@@ -264,6 +264,9 @@ int main()
                        " Object.prototype.toString.call(p), di === document.implementation, di instanceof DOMImplementation,"
                        " di.createHTMLDocument('t').title].join())"),
                  "true,true,true,true,true,[object SVGPathElement],true,true,t");
+        CHECK_EQ(h.run("const sv = document.createElementNS('http://www.w3.org/2000/svg', 'g'); sv.dataset.fooBar = 'z';"
+                       " console.log(sv.getAttribute('data-foo-bar'), typeof Object.getOwnPropertyDescriptor(SVGElement.prototype, 'dataset').get)"),
+                 "z function");
         // Media elements have empty track lists, one of each kind, that take listeners.
         CHECK_EQ(h.run("const v = document.createElement('video'), t = v.textTracks; t.addEventListener('change', () => {});"
                        " console.log([t === v.textTracks, t.length, t.getTrackById('x'), t instanceof TextTrackList, [...v.audioTracks].length,"

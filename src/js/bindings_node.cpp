@@ -1676,16 +1676,18 @@ void Bindings::Impl::installNodes()
                 host.focusElement(nullptr);
             return Value::undefined();
         });
-        accessor(p, "dataset", [this](CallInfo& c) {
-            Value self = c.thisValue();
-            Value cached = self.get("__dataset");
-            if (cached.isObject())
-                return cached;
-            Value make = global.get("__makeDataset");
-            Value v = make.isFunction() ? make.call({self}) : ctx.object();
-            self.defineProperty("__dataset", v, script::PropertyFlags::None);
-            return v;
-        });
+        // HTML and SVG elements have a dataset.
+        for (Value* pr : {&p, &svgElementProto})
+            accessor(*pr, "dataset", [this](CallInfo& c) {
+                Value self = c.thisValue();
+                Value cached = self.get("__dataset");
+                if (cached.isObject())
+                    return cached;
+                Value make = global.get("__makeDataset");
+                Value v = make.isFunction() ? make.call({self}) : ctx.object();
+                self.defineProperty("__dataset", v, script::PropertyFlags::None);
+                return v;
+            });
 
         // The element interfaces with properties of their own.
         auto iface = [&](const char* name, std::initializer_list<const char*> tags) -> Value& {
