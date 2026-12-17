@@ -194,6 +194,9 @@ private:
     std::uint32_t refs_ = 0;
     NodeType type_;
     bool connected_ = false;
+
+public:
+    bool hasLiveLists = false;  ///< for the bindings: the wrapper holds the `childNodes` or `children` a script read
 };
 
 class CharacterData : public Node

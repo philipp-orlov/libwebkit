@@ -350,6 +350,27 @@ int main()
                        " console.log([lists.map(Array.isArray).join(' '), Array.isArray([]), Array.isArray(new Proxy([], {})), Array.isArray.name, Array.isArray.length,"
                        " lists[0][1].localName, [...lists[1]].length, Object.prototype.toString.call(lists[5]), Object.prototype.toString.call(lists[4])].join())"),
                  "false false false false false false false false false,true,true,isArray,1,p,2,[object CSSRuleList],[object StyleSheetList]");
+        // childNodes and children are one live list each: a loop that moves the first child until none is left ends.
+        CHECK_EQ(h.run("const lv = document.createElement('div'); lv.innerHTML = '<br>a<p>b</p><i></i>'; const kids = lv.childNodes, els = lv.children;"
+                       " lv.removeChild(kids[0]); const fr = document.createDocumentFragment(); let moves = 0;"
+                       " while (kids.length && moves < 10) { fr.appendChild(kids[0]); ++moves; }"
+                       " const mid = [moves, kids.length, els.length, kids === lv.childNodes, els === lv.children].join();"
+                       " lv.append(fr); lv.insertBefore(document.createElement('b'), lv.firstChild); lv.lastChild.remove();"
+                       " const tp = document.createElement('template'); tp.innerHTML = '<a></a>'; const tk = tp.content.childNodes;"
+                       " tp.content.appendChild(document.createElement('u'));"
+                       " console.log(mid, [...kids].map((n) => n.nodeName).join(' '), [...els].map((n) => n.nodeName).join(' '),"
+                       " tp.content.childNodes.length, tk.length)"),
+                 "3,0,0,true,true B #text P B P 2 2");
+        // A list that a script keeps lives on with its node; the node's own list is the same after a collection.
+        h.run("window.keptKids = document.createElement('div').childNodes; window.keptKids.expando = 1;"
+              " window.bodyKids = document.body.childNodes; bodyKids.expando = 2;");
+        h.bindings->context().collectGarbage();
+        h.run("for (let i = 0; i < 20000; ++i) ({ a: [i] });");
+        h.bindings->context().collectGarbage();
+        CHECK_EQ(h.run("const lk = document.createElement('p'); keptKids.length; document.body.appendChild(lk);"
+                       " console.log(keptKids.length, document.body.childNodes === bodyKids, bodyKids.expando, bodyKids[bodyKids.length - 1] === lk);"
+                       " lk.remove()"),
+                 "0 true 2 true");
         // window has its own getter of document.
         CHECK_EQ(h.run("const dd = Object.getOwnPropertyDescriptor(window, 'document'); console.log(dd.get.call(window) === document, dd.configurable, 'value' in dd)"),
                  "true false false");

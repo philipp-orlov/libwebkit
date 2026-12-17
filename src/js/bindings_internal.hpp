@@ -176,6 +176,19 @@ struct Bindings::Impl
     std::string domString(const Value& v) { return v.toString(); }
     Value array(const std::vector<Element*>& elements, bool live = false);
     Value nodeList(const std::vector<Node*>& nodes);
+    // `childNodes` and `children`: one list each for a node, made when a script first reads it and held by the node's
+    // wrapper. A change of the children changes it (a node of a document with no client: a read fills it again).
+    struct LiveLists
+    {
+        Ref<Node> node;  ///< the key stays valid until the entry goes (with `Node::hasLiveLists` false)
+        const void* nodes = nullptr;
+        const void* elements = nullptr;
+    };
+    std::unordered_map<const Node*, LiveLists> liveLists;
+    std::size_t liveListsKept = 0;  ///< entries after the last sweep
+    Value spliceFn;                 ///< Array.prototype.splice as it was at the start
+    Value liveList(Node& node, bool elements);
+    void liveListsChanged(Node& parent, Node* added, Node* removed);
     Value rect(float x, float y, float w, float h);
 
     // Definitions.

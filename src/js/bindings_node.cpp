@@ -233,12 +233,7 @@ void Bindings::Impl::installNodes()
         });
         accessor(p, "isConnected", [nodeThis](CallInfo& c) { return Value(nodeThis(c).isConnected()); });
         accessor(p, "baseURI", [this, nodeThis](CallInfo& c) { return str(nodeThis(c).document().baseUrl().href()); });
-        accessor(p, "childNodes", [this, nodeThis](CallInfo& c) {
-            std::vector<Node*> list;
-            for (Node* n = nodeThis(c).firstChild(); n; n = n->nextSibling())
-                list.push_back(n);
-            return nodeList(list);
-        });
+        accessor(p, "childNodes", [this, nodeThis](CallInfo& c) { return liveList(nodeThis(c), false); });
         method(p, "hasChildNodes", [nodeThis](CallInfo& c) { return Value(nodeThis(c).firstChild() != nullptr); });
         method(p, "appendChild", [nodeThis, argNode, insert](CallInfo& c) {
             Node* child = argNode(c, 0);
@@ -345,13 +340,7 @@ void Bindings::Impl::installNodes()
 
     // ------------------------------------------------------------------------------ ParentNode, ChildNode ---
     auto parentNode = [&](Value& p) {
-        accessor(p, "children", [this, nodeThis](CallInfo& c) {
-            std::vector<Element*> list;
-            for (Node* n = nodeThis(c).firstChild(); n; n = n->nextSibling())
-                if (Element* e = toElement(n))
-                    list.push_back(e);
-            return array(list);
-        });
+        accessor(p, "children", [this, nodeThis](CallInfo& c) { return liveList(nodeThis(c), true); });
         accessor(p, "childElementCount", [nodeThis](CallInfo& c) {
             int count = 0;
             for (Node* n = nodeThis(c).firstChild(); n; n = n->nextSibling())
@@ -1378,6 +1367,7 @@ void Bindings::Impl::installNodes()
     // ------------------------------------------------------------------------------- NodeList, HTMLCollection ---
     {
         Value arrayProto = global.get("Array").get("prototype");
+        spliceFn = arrayProto.get("splice");
         makeClass("NodeList", nodeListProto, arrayProto);
         makeClass("HTMLCollection", collectionProto, arrayProto);
         makeClass("StyleSheetList", styleSheetListProto, arrayProto);

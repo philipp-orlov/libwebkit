@@ -42,6 +42,7 @@ void finalizeNode(void* owner)
     Node* node = static_cast<Node*>(owner);
     node->wrapper = nullptr;
     node->heldBy = nullptr;
+    node->hasLiveLists = false;
     if (node->hasListeners())
         node->listeners().clear();
     if (!node->parent()) {
@@ -131,6 +132,68 @@ Value Bindings::Impl::wrap(Event* event)
 }
 
 // A new wrapper of a node that is not a root: the root's wrapper holds it.
+Value Bindings::Impl::liveList(Node& node, bool elements)
+{
+    auto fill = [&](Value& list) {
+        list.set("length", Value(0));
+        for (Node* n = node.firstChild(); n; n = n->nextSibling())
+            if (!elements || n->isElement())
+                list.push(wrap(n));
+    };
+    const Value own = wrap(&node);
+    LiveLists* entry = nullptr;
+    if (node.hasLiveLists) {
+        entry = &liveLists.find(&node)->second;
+        if (const void* id = elements ? entry->elements : entry->nodes) {
+            Value list = Value::fromIdentity(script::Type::Object, id);
+            if (!node.document().client)
+                fill(list);
+            return list;
+        }
+    } else {
+        if (liveLists.size() >= 2 * std::max<std::size_t>(liveListsKept, 64)) {
+            for (auto it = liveLists.begin(); it != liveLists.end();)
+                it = it->second.node->hasLiveLists ? std::next(it) : liveLists.erase(it);
+            liveListsKept = liveLists.size();
+        }
+        entry = &liveLists.insert_or_assign(&node, LiveLists{Ref<Node>(&node)}).first->second;
+        node.hasLiveLists = true;
+    }
+    Value list = ctx.array();
+    list.setPrototype(elements ? collectionProto : nodeListProto);
+    fill(list);
+    ctx.holdAt(own, list);
+    (elements ? entry->elements : entry->nodes) = list.identity();
+    return list;
+}
+
+void Bindings::Impl::liveListsChanged(Node& parent, Node* added, Node* removed)
+{
+    if (!parent.hasLiveLists)
+        return;
+    const LiveLists& entry = liveLists.find(&parent)->second;
+    Node* child = added ? added : removed;
+    for (const void* id : {entry.nodes, child->isElement() ? entry.elements : nullptr}) {
+        if (!id)
+            continue;
+        const bool elements = id == entry.elements;
+        Value list = Value::fromIdentity(script::Type::Object, id);
+        std::uint32_t at = 0;
+        if (added) {
+            for (Node* n = parent.firstChild(); n != added; n = n->nextSibling())
+                at += !elements || n->isElement();
+            spliceFn.callWithThis(list, {Value(double(at)), Value(0), wrap(added)});
+            continue;
+        }
+        // The node was in the list, so it has a wrapper.
+        const std::uint32_t count = list.length();
+        while (at < count && list.get(at).identity() != removed->wrapper)
+            ++at;
+        if (at < count)
+            spliceFn.callWithThis(list, {Value(double(at)), Value(1)});
+    }
+}
+
 void Bindings::Impl::holdInTree(Node* node)
 {
     Node* root = node->root();
@@ -564,6 +627,8 @@ void Bindings::nodeInserted(Node& node)
 {
     Impl& d = *impl_;
     d.rehome(node);
+    if (node.parent())
+        d.liveListsChanged(*node.parent(), &node, nullptr);
     for (Node* n = &node; n; n = n->traverseNext(&node)) {
         Element* e = toElement(n);
         if (!e)
@@ -595,6 +660,7 @@ void Bindings::nodeInserted(Node& node)
 void Bindings::nodeRemoved(Node& node, Node& oldParent)
 {
     impl_->rehome(node);
+    impl_->liveListsChanged(oldParent, nullptr, &node);
     impl_->connected(node, false);
     impl_->childListChanged(oldParent, nullptr, &node);
     impl_->slotsMayChange(oldParent, &node);
