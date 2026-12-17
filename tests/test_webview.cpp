@@ -306,6 +306,11 @@ int main()
                    " sc = out.join(); })(); 0");
         runUntil([&] { return eval(view, "sc !== null") == "true"; }, 2000);
         CHECK_EQ(eval(view, "sc"), std::string("\"x,|,default,|,x,y\""));
+        // A message goes from one port of a channel to the other.
+        eval(view, "window.mc = null; const ch = new MessageChannel(); ch.port2.addEventListener('message', e => { mc = e.data; });"
+                   " MessagePort.prototype.postMessage.call(ch.port1, 'hi'); 0");
+        runUntil([&] { return eval(view, "mc !== null") == "true"; }, 2000);
+        CHECK_EQ(eval(view, "mc"), std::string("\"hi\""));
         // cookieStore reads and writes the cookies of document.cookie.
         eval(view, "window.cs2 = null; (async () => { await cookieStore.set('k', 'v1'); await cookieStore.set({ name: 'm', value: '2' });"
                    " const a = (await cookieStore.get('k')).value, b = (await cookieStore.getAll()).length >= 2;"

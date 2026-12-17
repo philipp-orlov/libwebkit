@@ -1742,21 +1742,35 @@ define('BroadcastChannel', class BroadcastChannel extends EventTarget {
     postMessage() {}
     close() {}
 });
-define('MessageChannel', class MessageChannel {
-    constructor() {
-        const make = () => { const p = new EventTarget(); p.onmessage = null; p.start = () => {}; p.close = () => {}; return p; };
-        this.port1 = make(); this.port2 = make();
-        const link = (from, to) => {
-            from.postMessage = (data) => setTimeout(() => {
+{
+    const key = {};
+    class MessagePort extends EventTarget {
+        constructor(k) {
+            if (k !== key) throw new TypeError('Illegal constructor');
+            super();
+            this.onmessage = null;
+        }
+        postMessage(data) {
+            const to = this.__other;
+            setTimeout(() => {
                 const e = new MessageEvent('message', { data });
                 if (typeof to.onmessage === 'function') to.onmessage(e);
                 to.dispatchEvent(e);
             }, 0);
-        };
-        link(this.port1, this.port2);
-        link(this.port2, this.port1);
+        }
+        start() {}
+        close() {}
     }
-});
+    define('MessagePort', MessagePort);
+    define('MessageChannel', class MessageChannel {
+        constructor() {
+            this.port1 = new MessagePort(key);
+            this.port2 = new MessagePort(key);
+            hidden(this.port1, '__other', this.port2);
+            hidden(this.port2, '__other', this.port1);
+        }
+    });
+}
 define('Worker', class Worker extends EventTarget {
     constructor() { super(); throw new DOMException('Workers are not supported.', 'NotSupportedError'); }
 });
@@ -2154,6 +2168,35 @@ define('WebKitCSSMatrix', DOMMatrix);
         has(target, key) { return key in target || lookup(key) !== null; },
     });
     Object.setPrototypeOf(Window.prototype, windowProperties);
+}
+
+// ------------------------------------------------------------------------------------------- interfaces ---
+// The interfaces of the single objects: their members move to the prototype, so that pages can wrap them there
+// (History.prototype.pushState) and test with instanceof.
+{
+    const iface = (name, instance, Parent) => {
+        const Interface = { [name]: function () { throw new TypeError('Illegal constructor'); } }[name];
+        const proto = Object.create(Parent ? Parent.prototype : Object.prototype);
+        Object.defineProperty(proto, 'constructor', { value: Interface, writable: true, configurable: true });
+        Object.defineProperty(proto, Symbol.toStringTag, { value: name, configurable: true });
+        Object.defineProperty(Interface, 'prototype', { value: proto, writable: false });
+        if (Parent) Object.setPrototypeOf(Interface, Parent);
+        for (const key of Reflect.ownKeys(instance)) {
+            const d = Object.getOwnPropertyDescriptor(instance, key);
+            if (!d.configurable) continue;
+            Object.defineProperty(proto, key, d);
+            delete instance[key];
+        }
+        Object.setPrototypeOf(instance, proto);
+        define(name, Interface);
+    };
+    iface('Clipboard', navigator.clipboard);
+    iface('Navigator', navigator);
+    iface('History', history);
+    iface('Performance', performance);
+    iface('Screen', screen);
+    iface('Crypto', crypto);
+    iface('VisualViewport', visualViewport, EventTarget);
 }
 
 // Pages test for these before they use them; leave them out, so the test fails cleanly.

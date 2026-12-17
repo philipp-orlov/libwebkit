@@ -384,6 +384,15 @@ int main()
                  "http://example.test/page/index.html /page/index.html http://example.test");
         CHECK_EQ(h.run("location.hash = 'x'"), "navigate http://example.test/page/index.html#x");
         CHECK_EQ(h.run("history.pushState({ a: 1 }, '', 'next?q=1'); console.log(history.state.a)"), "1");
+        // The single objects have interfaces: a wrapper on the prototype takes effect, instanceof holds.
+        CHECK_EQ(h.run("const seen = []; const push = History.prototype.pushState;"
+                       " History.prototype.pushState = function (...a) { seen.push(a[2]); return push.apply(this, a); };"
+                       " history.pushState(null, '', 'next?q=1'); History.prototype.pushState = push;"
+                       " const c = new MessageChannel(), { postMessage } = MessagePort.prototype;"
+                       " console.log([seen[0], history instanceof History, navigator instanceof Navigator,"
+                       " Object.prototype.toString.call(performance), screen.width > 0, typeof Navigator.prototype.userAgent,"
+                       " c.port1 instanceof MessagePort, typeof postMessage, visualViewport instanceof EventTarget].join())"),
+                 "next?q=1,true,true,[object Performance],true,string,true,function,true");
         CHECK_EQ(h.pushed.href(), "http://example.test/page/next?q=1");
         CHECK_EQ(h.run("localStorage.setItem('k', 'v'); localStorage.other = 5; console.log(localStorage.getItem('k'), localStorage.other, localStorage.length, Object.keys(localStorage).join())"),
                  "v 5 2 k,other");
