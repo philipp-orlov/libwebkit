@@ -1,0 +1,9 @@
+[submodule "deps/libcore"]
+	path = deps/libcore
+	url = https://github.com/philipp-orlov/libcore.git
+[submodule "deps/libhttp"]
+	path = deps/libhttp
+	url = https://github.com/philipp-orlov/libhttp.git
+[submodule "deps/libscript"]
+	path = deps/libscript
+	url = https://github.com/philipp-orlov/libscript.git

@@ -1,0 +1,106 @@
+<!-- Copyright (c) 2026 Philipp Orlov -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# libwebkit
+
+libwebkit is a web view for C++ applications. Its API has the shape of WebKit's `WKWebView`. The engine is native C++ (HTML, CSS, layout, painting, the DOM and events) on a small memory budget. JavaScript runs on libscript through a thin binding layer.
+
+`examples/webbrowser` is a small macOS browser that uses the library.
+
+## Design
+
+- **Native C++.** The parser, the DOM, style, layout, painting and the event dispatch are C++. Script sees the DOM through bindings. A small prelude (`src/js/prelude.js`) adds the web APIs that are thin wrappers, such as `fetch` and `Headers`.
+- **Memory.** DOM nodes come from a local heap. Style and layout use arenas, which the engine resets on each pass, so the heap does not fragment. A page with large layout (an encyclopedia article) uses about 120 MB of resident memory in total, with the process, the system fonts and ICU included.
+- **One thread.** The view, the DOM and script run on the main thread. The network runs on libcore's I/O threads and posts its results to the main run loop.
+- **Ports.** Fonts, images, drawing and the run loop are behind `webkit::platform::Platform`. macOS is done. Linux and Windows use the headless platform until their ports exist. See [docs/porting.md](docs/porting.md).
+
+## What it supports
+
+- HTML parsing (the HTML5 tree construction with quirks mode), the DOM, events, forms and their submission, history and same-document navigation.
+- CSS: cascade, inheritance, custom properties, media queries, `@font-face`, `@import`; block, inline, float, positioned, flex, grid and table layout; transforms, opacity, shadows, gradients and rounded corners.
+- JavaScript: classic, `defer`, `async` and module scripts; timers, `requestAnimationFrame`, `MutationObserver`, `IntersectionObserver`, `ResizeObserver`; `fetch`, `XMLHttpRequest`, `URL`, `TextEncoder`, `localStorage`, `sessionStorage`, `Intl` (on the system ICU), custom elements.
+- Networking: HTTP/1.1 and TLS through libhttp, redirects, cookies, `gzip`, `deflate` and `br` content encoding, `data:` and `file:` URLs.
+- The API: navigation and UI delegates, the back-forward list, user scripts, script message handlers, a website data store that saves cookies and `localStorage`, snapshots, find, and the clipboard.
+
+These are not done: SVG documents and SVG images, `<canvas>`, `<video>` and `<audio>`, CSS masks, Web Workers, WebSocket, frames (`<iframe>` shows an empty box), and HTTP/2.
+
+## Build
+
+The library uses libcore, libhttp and libscript. They are git submodules in `deps/`.
+
+1. Get the submodules:
+
+   ```sh
+   git submodule update --init
+   ```
+
+2. Configure and build:
+
+   ```sh
+   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+   cmake --build build
+   ```
+
+3. Run the tests:
+
+   ```sh
+   ctest --test-dir build
+   ```
+
+4. Start the browser (macOS):
+
+   ```sh
+   open build/examples/webbrowser/WebBrowser.app
+   ```
+
+To use checkouts of the libraries in one folder instead of the submodules, set `-DWEBKIT_LIBS_DIR=<folder>`.
+
+The options:
+
+| Option                  | Default | What it does                                          |
+| ----------------------- | ------- | ----------------------------------------------------- |
+| `WEBKIT_BUILD_TESTS`    | `ON`    | Build the tests in `tests/`.                          |
+| `WEBKIT_BUILD_EXAMPLES` | `ON`    | Build the example browser (macOS).                    |
+| `WEBKIT_WITH_TLS`       | `ON`    | Load `https:` URLs (OpenSSL; SChannel on Windows).    |
+
+## Use
+
+```cpp
+#include <webkit/webkit.hpp>
+
+struct Delegate : webkit::NavigationDelegate {
+    void didFinishNavigation(webkit::WebView& view, const webkit::Navigation&) override {
+        view.evaluateJavaScript("document.title", [](const std::string& json, const webkit::Error* error) {
+            // json is the result as JSON, for example "\"Example Domain\"".
+        });
+    }
+};
+
+webkit::WebViewConfiguration config;
+webkit::WebView view(config);
+Delegate delegate;
+view.navigationDelegate = &delegate;
+view.setFrame(1024, 768);
+view.load(webkit::URLRequest("https://example.com/"));
+
+// macOS: put the view in a window.
+NSView* nsView = (__bridge NSView*)view.nativeView();
+```
+
+The application runs the main run loop (`NSApplication` on macOS). Without a GUI, call `webkit::platform::defaultPlatform().runLoop().run()`.
+
+Pages talk to the application through `window.webkit.messageHandlers.<name>.postMessage(value)`:
+
+```cpp
+struct Handler : webkit::ScriptMessageHandler {
+    void didReceiveScriptMessage(webkit::UserContentController&, const webkit::ScriptMessage& message) override {
+        // message.body is the value as JSON.
+    }
+};
+Handler handler;
+config.userContentController->addScriptMessageHandler(&handler, "native");
+```
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
