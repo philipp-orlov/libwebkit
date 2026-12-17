@@ -260,7 +260,11 @@ Value Bindings::Impl::holderOf(EventTarget& target)
 
 void Bindings::Impl::method(Value& object, std::string_view name, script::NativeFunction fn, int arity)
 {
-    object.defineProperty(name, ctx.function(name, std::move(fn), arity), script::PropertyFlags::Hidden);
+    // (An operation of an interface is enumerable, as an attribute is: code that wraps a class lists them with for-in.
+    // A name with two underscores is the engine's own.)
+    const bool own = name.size() > 2 && name[0] == '_' && name[1] == '_';
+    object.defineProperty(name, ctx.function(name, std::move(fn), arity),
+                          own ? script::PropertyFlags::Hidden : script::PropertyFlags::Hidden | script::PropertyFlags::Enumerable);
 }
 
 void Bindings::Impl::accessor(Value& object, std::string_view name, script::NativeFunction get, script::NativeFunction set)
@@ -552,8 +556,8 @@ Atom handlerEventType(Document& doc, std::string_view name)
         "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "offline", "online",
         "pagehide", "pageshow", "paste", "pointercancel", "pointerdown", "pointerenter", "pointerleave", "pointermove",
         "pointerout", "pointerover", "pointerup", "popstate", "progress", "reset", "resize", "scroll", "scrollend",
-        "select", "selectionchange", "storage", "submit", "toggle", "touchcancel", "touchend", "touchmove",
-        "touchstart", "transitionend", "unhandledrejection", "unload", "wheel", "visibilitychange", "readystatechange",
+        "select", "selectionchange", "storage", "submit", "toggle",
+        "transitionend", "unhandledrejection", "unload", "wheel", "visibilitychange", "readystatechange",
         "DOMContentLoaded", "timeout",
     };
     if (name.size() < 3 || !startsWithIgnoringCase(name, "on"))

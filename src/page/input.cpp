@@ -265,14 +265,24 @@ void Page::setHover(Element* element)
     for (Element* p : entering)
         p->setState(StateHover, true);
     const std::uint64_t gen = generation_;
+    // The pointer events go before the mouse events of the same change.
     if (old && old->isConnected()) {
-        dispatchMouse(old.get(), "mouseout", lastX_, lastY_, 0, 0, 0, 0, element);
+        dispatchMouse(old.get(), "pointerout", lastX_, lastY_, -1, 0, 0, 0, element);
         for (Element* p : leaving)
-            if (gen == generation_)
+            if (gen == generation_ && p->isConnected())
+                dispatchMouse(p, "pointerleave", lastX_, lastY_, -1, 0, 0, 0, element);
+        if (gen == generation_ && old->isConnected())
+            dispatchMouse(old.get(), "mouseout", lastX_, lastY_, 0, 0, 0, 0, element);
+        for (Element* p : leaving)
+            if (gen == generation_ && p->isConnected())
                 dispatchMouse(p, "mouseleave", lastX_, lastY_, 0, 0, 0, 0, element);
     }
     if (element && gen == generation_) {
-        dispatchMouse(element, "mouseover", lastX_, lastY_, 0, 0, 0, 0, old.get());
+        dispatchMouse(element, "pointerover", lastX_, lastY_, -1, 0, 0, 0, old.get());
+        for (auto it = entering.rbegin(); it != entering.rend() && gen == generation_; ++it)
+            dispatchMouse(*it, "pointerenter", lastX_, lastY_, -1, 0, 0, 0, old.get());
+        if (gen == generation_)
+            dispatchMouse(element, "mouseover", lastX_, lastY_, 0, 0, 0, 0, old.get());
         for (auto it = entering.rbegin(); it != entering.rend() && gen == generation_; ++it)
             dispatchMouse(*it, "mouseenter", lastX_, lastY_, 0, 0, 0, 0, old.get());
     }

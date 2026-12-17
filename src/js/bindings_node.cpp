@@ -920,10 +920,40 @@ void Bindings::Impl::installNodes()
             if (!elementRect(e, r))
                 return Value::undefined();
             bool alignTop = true;
+            std::string block;
+            if (c.arg(0).isObject() && c.arg(0).get("block").isString())
+                block = c.arg(0).get("block").toString();
+            else if (c.arg(0).isBool() && !c.arg(0).toBool())
+                block = "end";
+            // The scroll containers around the element first, from the nearest out; then the page.
+            for (Element* a = e.parentElement(); a; a = a->parentElement()) {
+                LayoutBox* box = a->box;
+                Rect ar;
+                if (!box || !box->scrolls() || !box->parent || !elementRect(*a, ar))
+                    continue;
+                const float view = box->h - box->border[0] - box->border[2];
+                const float max = std::max(0.f, box->scrollHeight - view);
+                if (max <= 0)
+                    continue;
+                const float top = r.y - (ar.y + box->border[0]);  // the element in the view of the container, now
+                float delta = top;
+                if (block == "end")
+                    delta = top + r.h - view;
+                else if (block == "center")
+                    delta = top + r.h / 2 - view / 2;
+                else if (block == "nearest")
+                    delta = top < 0 ? top : (top + r.h > view ? top + r.h - view : 0);
+                const float before = a->rare().scrollTop;
+                const float after = std::clamp(before + delta, 0.f, max);
+                if (after != before) {
+                    a->rare().scrollTop = after;
+                    host.elementScrolled(*a);
+                    r.y -= after - before;
+                }
+            }
             if (c.arg(0).isBool())
                 alignTop = c.arg(0).toBool();
-            else if (c.arg(0).isObject() && c.arg(0).get("block").isString()) {
-                const std::string block = c.arg(0).get("block").toString();
+            else if (!block.empty()) {
                 if (block == "end")
                     alignTop = false;
                 else if (block == "center") {
@@ -3347,7 +3377,7 @@ void Bindings::Impl::installNodes()
             "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "paste", "pointercancel",
             "pointerdown", "pointerenter", "pointerleave", "pointermove", "pointerout", "pointerover", "pointerup",
             "progress", "reset", "resize", "scroll", "scrollend", "select", "selectionchange", "submit", "toggle",
-            "touchcancel", "touchend", "touchmove", "touchstart", "transitionend", "wheel",
+            "transitionend", "wheel",
         };
         static const char* const kWindowOnly[] = {"beforeunload", "hashchange", "message", "offline", "online",
                                                   "pagehide", "pageshow", "popstate", "storage", "unload",
