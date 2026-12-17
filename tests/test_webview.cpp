@@ -312,6 +312,7 @@ int main()
         runUntil([&] { return eval(view, "mc !== null") == "true"; }, 2000);
         // performance is an event target.
         CHECK_EQ(eval(view, "let pe = 0; performance.addEventListener('x', () => ++pe); performance.dispatchEvent(new Event('x'));"
+                            " Performance.prototype.setResourceTimingBufferSize.call(performance, 10); performance.clearResourceTimings();"
                             " [pe, performance instanceof EventTarget, performance instanceof Performance, typeof performance.now()].join()"),
                  std::string("\"1,true,true,number\""));
         CHECK_EQ(eval(view, "mc"), std::string("\"hi\""));

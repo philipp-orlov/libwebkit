@@ -1668,6 +1668,9 @@ performance.getEntries = () => marks.slice();
 performance.getEntriesByType = (type) => marks.filter((m) => m.entryType === type);
 performance.getEntriesByName = (name, type) => marks.filter((m) => m.name === name && (!type || m.entryType === type));
 performance.clearMarks = (name) => { for (let i = marks.length - 1; i >= 0; --i) if (marks[i].entryType === 'mark' && (!name || marks[i].name === name)) marks.splice(i, 1); };
+// No resource timing entries are kept.
+performance.setResourceTimingBufferSize = () => {};
+performance.clearResourceTimings = () => {};
 performance.clearMeasures = (name) => { for (let i = marks.length - 1; i >= 0; --i) if (marks[i].entryType === 'measure' && (!name || marks[i].name === name)) marks.splice(i, 1); };
 // The old Navigation Timing interfaces: scripts read the type of navigation and compare it with the constants.
 class PerformanceTiming { toJSON() { return { navigationStart: this.navigationStart }; } }
