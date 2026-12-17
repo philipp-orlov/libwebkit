@@ -5,6 +5,8 @@
 // boxes with their text, list markers, and the anonymous boxes that the formatting rules need (inline runs among
 // blocks, items of flex and grid containers, the missing parts of tables).
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "base/string.hpp"
@@ -478,8 +480,14 @@ private:
         // A field shows its value on one line, as written.
         ComputedStyle* ts = anonymousStyle(ctx_, *s, Display::Inline);
         ts->whiteSpace = c == Control::TextArea ? WhiteSpace::PreWrap : WhiteSpace::Pre;
-        if (placeholder)
-            ts->color = Color::rgb(117, 117, 117);
+        if (placeholder) {
+            // The ::placeholder color, faded by its opacity.
+            const ElementRare* r = e.rareIfExists();
+            const ComputedStyle* ps = r ? r->placeholderStyle : nullptr;
+            ts->color = ps ? ps->color : Color::rgb(117, 117, 117);
+            if (ps)
+                ts->color.a = std::uint8_t(std::lround(ts->color.a * std::clamp(ps->opacity, 0.f, 1.f)));
+        }
         t->style = ts;
         t->text = copyText(ctx_, text);
         t->textLength = std::uint32_t(text.size());

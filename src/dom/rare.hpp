@@ -30,6 +30,7 @@ struct ElementRare
     std::uint32_t caret = 0;    ///< in bytes of `value`
     std::uint32_t selectionStart = 0;
     std::uint32_t selectionEnd = 0;
+    const ComputedStyle* placeholderStyle = nullptr;  ///< the ::placeholder style, when a rule matches
 
     // <template>: the contents, not in the tree.
     Ref<DocumentFragment> templateContent;

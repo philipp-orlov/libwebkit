@@ -2391,7 +2391,7 @@ struct StyleResolver::Impl
 
     // Per element; kept to reuse their memory.
     std::vector<const RuleRef*> matched;
-    std::vector<const RuleRef*> before, after;
+    std::vector<const RuleRef*> before, after, placeholder;
     std::vector<Applied> applied;
     std::vector<Token> substituted;
 
@@ -2524,6 +2524,7 @@ struct StyleResolver::Impl
         matched.clear();
         before.clear();
         after.clear();
+        placeholder.clear();
         // The rules of the element's tree: the document's, or those of the shadow tree it is in.
         const RuleSet* own = &author;
         css::MatchContext context;
@@ -2542,6 +2543,7 @@ struct StyleResolver::Impl
                 case css::Pseudo::None: into = &matched; break;
                 case css::Pseudo::Before: into = &before; break;
                 case css::Pseudo::After: into = &after; break;
+                case css::Pseudo::Placeholder: into = &placeholder; break;
                 default: break;
                 }
                 if (into && (!r.multi || std::none_of(into->begin(), into->end(), [&](const RuleRef* m) { return m->order == r.order; })))
@@ -3112,6 +3114,8 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
         m.rootFontSize = style->fontSize;
     element.style = style;
     element.beforeStyle = element.afterStyle = nullptr;
+    if (ElementRare* r = element.rareIfExists())
+        r->placeholderStyle = nullptr;
     if (style->display == Display::None)
         return style;
     auto pseudo = [&](std::vector<const RuleRef*>& rules) -> const ComputedStyle* {
@@ -3128,6 +3132,11 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
     std::vector<const RuleRef*> before = m.before, after = m.after;
     element.beforeStyle = pseudo(before);
     element.afterStyle = pseudo(after);
+    if (!m.placeholder.empty() && element.hasAttribute(names::placeholder)) {
+        std::vector<const RuleRef*> rules = m.placeholder;
+        Impl::sortRules(rules);
+        element.rare().placeholderStyle = m.compute(element, style, rules, nullptr, nullptr, true);
+    }
     return style;
 }
 

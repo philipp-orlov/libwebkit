@@ -342,5 +342,17 @@ int main()
             }
         CHECK_EQ(clips, "[][0+20;][20+20;]");  // (the z-index auto box goes first)
     }
+    {
+        // The ::placeholder color and opacity.
+        Page p("<style>#b::placeholder{color:rgb(0,0,9)} #c::placeholder{opacity:0.5}</style>"
+               "<input placeholder=a><input id=b placeholder=b><input id=c placeholder=c><input id=d value=d placeholder=x>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string colors;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Text)
+                colors += std::to_string(item.color.r) + "," + std::to_string(item.color.b) + "," + std::to_string(item.color.a) + " ";
+        CHECK_EQ(colors, "117,117,255 0,9,255 117,117,128 0,0,255 ");
+    }
     return check::finish("layout");
 }

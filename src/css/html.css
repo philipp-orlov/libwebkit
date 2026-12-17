@@ -93,6 +93,7 @@ input, select, button, textarea { font-family: system-ui; font-size: 13.333px; l
   color: FieldText; }
 input, textarea { background-color: Field; border: 2px inset #767676; padding: 1px 2px; cursor: text; }
 input { width: 150px; }
+input::placeholder, textarea::placeholder { color: rgb(117, 117, 117); }
 textarea { font-family: monospace; white-space: pre-wrap; width: 200px; height: 32px; overflow: auto; vertical-align: text-bottom; }
 input[type=checkbox i], input[type=radio i] { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; border: 1px solid #767676;
   background-color: white; cursor: default; }
