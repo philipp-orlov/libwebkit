@@ -201,6 +201,18 @@ int main()
                  "true a b a b [object SVGAnimatedString] true|svg http://www.w3.org/2000/svg 0 0 4 4 path true");
     }
     {
+        // The CSS properties of a style declaration, by each of their names: camelCase, dashed, the -webkit- forms and
+        // cssFloat; the names of one property share its accessors; the helpers that make them are gone.
+        Host h("<p>x</p>");
+        CHECK_EQ(h.run("const s = document.createElement('p').style;"
+                       " const d = (n) => Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, n);"
+                       " s.cssFloat = 'left'; s['background-color'] = 'red'; s.WebkitTransform = 'scale(2)'; s.opacity = 0.5; s.width = 5;"
+                       " console.log(s.float, s.backgroundColor, s.transform, s.opacity, s.width === '', d('cssFloat').get === d('float').get,"
+                       " d('marginTop').set === d('margin-top').set, d('color').enumerable, typeof __styleRead, typeof __styleNames,"
+                       " 'gridTemplateColumns' in s, s.getPropertyValue('float'), s.cssText)"),
+                 "left red scale(2) 0.5 true true true false undefined undefined true left float: left; background-color: red; transform: scale(2); opacity: 0.5;");
+    }
+    {
         // The interfaces of the lazy parts of the prelude are accessors on the global until a script reads one: then
         // the part runs and they are its values. A write replaces one; crypto.subtle makes its part too.
         Host h("<p>x</p>");

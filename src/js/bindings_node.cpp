@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 
 #include "base/string.hpp"
 #include "css/parser.hpp"
@@ -1177,12 +1178,13 @@ void Bindings::Impl::installNodes()
     {
         makeClass("CSSStyleDeclaration", styleProto, Value());
         Value& p = styleProto;
-        auto ref = [this](CallInfo& c) -> StyleRef& {
-            auto* r = static_cast<StyleRef*>(c.thisValue().nativeHandle(&kStyleKey));
+        auto refOf = [this](const Value& v) -> StyleRef& {
+            auto* r = static_cast<StyleRef*>(v.nativeHandle(&kStyleKey));
             if (!r)
                 throwType("Illegal invocation");
             return *r;
         };
+        auto ref = [refOf](CallInfo& c) -> StyleRef& { return refOf(c.thisValue()); };
         auto computedStyleOf = [this](StyleRef& r) -> const ComputedStyle* {
             host.updateStyle();
             Element* e = static_cast<Element*>(r.element.get());
@@ -1288,19 +1290,23 @@ void Bindings::Impl::installNodes()
             return str(i >= 0 && std::size_t(i) < list.size() ? list[std::size_t(i)] : std::string());
         }, 1);
         accessor(p, "parentRule", [](CallInfo&) { return Value::null(); });
-        // A property of each name: camelCase, dashed and the -webkit- forms (webkitTransform and WebkitTransform).
+        // A property of each name: camelCase, dashed and the -webkit- forms (webkitTransform and WebkitTransform). The
+        // prelude makes their accessors, over __styleRead(declaration, name) and __styleWrite(declaration, name, value),
+        // from __styleNames: [dashed name, its other names...] for each property. (A native function of each would cost
+        // a context ten times as much.)
+        Value names = ctx.array();
+        std::unordered_set<std::string> named;
         auto define = [&](const std::string& dashed) {
             const std::string camel = dashedToCamel(dashed);
-            Value getter = ctx.function(camel, [this, ref, read, dashed](CallInfo& c) -> Value { return str(read(ref(c), dashed)); });
-            Value setter = ctx.function(camel, [ref, write, dashed](CallInfo& c) -> Value {
-                write(ref(c), dashed, c.arg(0), false);
-                return Value::undefined();
-            }, 1);
-            p.defineAccessor(camel, getter, setter, script::PropertyFlags::Configurable);
+            std::vector<Value> entry{str(dashed)};
+            named.insert(camel);
             if (camel != dashed)
-                p.defineAccessor(dashed, getter, setter, script::PropertyFlags::Configurable);
+                entry.push_back(str(camel));
             if (dashed.rfind("-webkit-", 0) == 0)
-                p.defineAccessor("W" + camel.substr(1), getter, setter, script::PropertyFlags::Configurable);
+                entry.push_back(str("W" + camel.substr(1)));
+            if (dashed == "float")
+                entry.push_back(str("cssFloat"));  // (the name jQuery sets)
+            names.push(ctx.array(entry));
         };
         for (int i = 0; i < int(css::PropertyId::LonghandCount); ++i)
             define(std::string(css::propertyName(css::PropertyId(i))));
@@ -1322,16 +1328,15 @@ void Bindings::Impl::installNodes()
                                   "-webkit-transition-timing-function", "-webkit-transition-delay",
                                   "-webkit-backface-visibility", "-webkit-perspective", "-webkit-transform-style",
                                   "-webkit-transform-origin"}) {
-            if (!p.hasOwn(dashedToCamel(alias)))
+            if (!named.count(dashedToCamel(alias)))
                 define(alias);
         }
-        // float is also cssFloat (the name jQuery sets).
-        p.defineAccessor("cssFloat", ctx.function("cssFloat", [this, ref, read](CallInfo& c) -> Value { return str(read(ref(c), "float")); }),
-                         ctx.function("cssFloat", [ref, write](CallInfo& c) -> Value {
-                             write(ref(c), "float", c.arg(0), false);
-                             return Value::undefined();
-                         }, 1),
-                         script::PropertyFlags::Configurable);
+        global.defineProperty("__styleNames", names, script::PropertyFlags::Hidden);
+        method(global, "__styleRead", [this, refOf, read](CallInfo& c) { return str(read(refOf(c.arg(0)), c.arg(1).toString())); }, 2);
+        method(global, "__styleWrite", [refOf, write](CallInfo& c) {
+            write(refOf(c.arg(0)), c.arg(1).toString(), c.arg(2), false);
+            return Value::undefined();
+        }, 3);
         auto styleOf = [this](Element& e, bool computed, std::string pseudo) {
             auto* r = new StyleRef{Ref<Node>(&e), computed, std::move(pseudo)};
             Value v = ctx.native(&kStyleKey, r, finalizeStyle, r);

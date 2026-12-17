@@ -311,6 +311,18 @@ Object.defineProperty(global.SVGElement.prototype, 'className', {
 }
 
 // ------------------------------------------------------------------------------------- style sheets, fonts ---
+// The CSS properties of a style declaration, by each of their names (bindings_node.cpp gives them).
+{
+    const read = global.__styleRead, write = global.__styleWrite, proto = CSSStyleDeclaration.prototype;
+    for (const [name, ...others] of global.__styleNames) {
+        const get = function () { return read(this, name); };
+        const set = function (value) { write(this, name, value); };
+        for (const n of [name, ...others]) Object.defineProperty(proto, n, { get, set, configurable: true });
+    }
+    delete global.__styleRead;
+    delete global.__styleWrite;
+    delete global.__styleNames;
+}
 class CSSRuleList extends Array {
     item(i) { return this[i] ?? null; }
     get [Symbol.toStringTag]() { return 'CSSRuleList'; }
