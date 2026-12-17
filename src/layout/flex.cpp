@@ -272,6 +272,13 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
     }
     if (lines.size() == 1 && crossSizeDefinite >= 0)
         lines[0].cross = crossSizeDefinite;
+    // The line of a single-line row of auto height is as tall as the container's min-height and max-height allow
+    // (Flexbox 9.4 step 8), so its items stretch to a min-height. (A percentage of a height not known here counts as
+    // none.)
+    if (lines.size() == 1 && !wrap && row && crossSizeDefinite < 0) {
+        const float vx = verticalExtras(b);
+        lines[0].cross = std::max(0.f, clampHeight(b, lines[0].cross + vx, -1) - vx);
+    }
 
     // align-content: the lines in the cross space.
     float totalCross = 0;

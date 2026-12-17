@@ -129,6 +129,12 @@ int main()
         CHECK_EQ(c.rect("#m").substr(0, c.rect("#m").find(' ')), "160,12");
         CHECK_EQ(c.rect("#l").substr(0, c.rect("#l").find(' ')), "0,22");
         CHECK_EQ(c.rect("#b").substr(0, c.rect("#b").find(' ')), "100,32");
+        // A single-line row of auto height stretches its items to its min-height.
+        Page m("<style>body{margin:0}</style><div style='display:flex;min-height:100px;padding:5px'><div id=a "
+               "style='display:flex;flex-direction:column;justify-content:flex-end'><i id=t style='display:block;"
+               "height:10px;width:10px'></i></div></div>");
+        CHECK_EQ(m.rect("#a"), "5,5 10x100");
+        CHECK_EQ(m.rect("#t"), "5,95 10x10");
         // A <button> with display:flex lays out its children as flex items.
         Page b("<style>body{margin:0} button{display:flex;padding:0;border:0;margin:0;font-size:16px}</style>"
                "<button><span>ab</span><i id=i style='display:block;width:20px;height:10px'></i></button>");
