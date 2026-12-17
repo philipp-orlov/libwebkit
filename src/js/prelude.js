@@ -1246,6 +1246,71 @@ define('scheduler', {
         setTimeout(() => { try { resolve(fn()); } catch (e) { reject(e); } }, options.delay || 0)),
     yield: () => new Promise((resolve) => setTimeout(resolve, 0)),
 });
+// ------------------------------------------------------------------------------------------- structuredClone ---
+// The native copy is fast, for plain objects and arrays of a usual size. The rest of the algorithm is here: other
+// built-in types, many shared objects, cycles, and objects with many properties.
+const fastClone = global.structuredClone;
+const typedArrays = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
+    Float32Array, Float64Array, BigInt64Array, BigUint64Array];
+const errorTypes = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
+const notCloneable = (what) => new DOMException(`${what} could not be cloned.`, 'DataCloneError');
+function cloneValue(value, memory) {
+    if (typeof value === 'symbol' || typeof value === 'function')
+        throw notCloneable(String(typeof value === 'function' ? value.name || 'A function' : 'A symbol'));
+    if (value === null || typeof value !== 'object')
+        return value;
+    if (memory.has(value))
+        return memory.get(value);
+    let copy;
+    const keep = (made) => { memory.set(value, made); return made; };
+    if (value instanceof Boolean || value instanceof Number || value instanceof String || value instanceof BigInt)
+        return keep(Object(value.valueOf()));
+    if (value instanceof Date)
+        return keep(new Date(value.getTime()));
+    if (value instanceof RegExp)
+        return keep(new RegExp(value.source, value.flags));
+    if (value instanceof ArrayBuffer)
+        return keep(value.slice(0));
+    if (value instanceof DataView)
+        return keep(new DataView(cloneValue(value.buffer, memory), value.byteOffset, value.byteLength));
+    if (ArrayBuffer.isView(value)) {
+        const Type = typedArrays.find((T) => value instanceof T);
+        return keep(new Type(cloneValue(value.buffer, memory), value.byteOffset, value.length));
+    }
+    if (value instanceof Blob)
+        return value;  // (it cannot change)
+    if (value instanceof Map) {
+        copy = keep(new Map());
+        for (const [k, v] of value) copy.set(cloneValue(k, memory), cloneValue(v, memory));
+        return copy;
+    }
+    if (value instanceof Set) {
+        copy = keep(new Set());
+        for (const v of value) copy.add(cloneValue(v, memory));
+        return copy;
+    }
+    if (value instanceof Error) {
+        const Type = Object.hasOwn(errorTypes, value.name) ? errorTypes[value.name] : Error;
+        copy = keep(new Type(String(value.message)));
+        if (value.stack !== undefined) hidden(copy, 'stack', String(value.stack));
+        if (Object.hasOwn(value, 'cause')) hidden(copy, 'cause', cloneValue(value.cause, memory));
+        return copy;
+    }
+    if (value instanceof EventTarget || value instanceof Promise || value instanceof WeakMap ||
+        value instanceof WeakSet || value instanceof WeakRef)
+        throw notCloneable(Object.prototype.toString.call(value));
+    copy = keep(Array.isArray(value) ? new Array(value.length) : {});
+    for (const k of Object.keys(value)) copy[k] = cloneValue(value[k], memory);
+    return copy;
+}
+define('structuredClone', function structuredClone(value) {
+    try {
+        return fastClone(value);
+    } catch {
+        return cloneValue(value, new Map());
+    }
+});
+
 // Pages test for these before they use them; leave them out, so the test fails cleanly.
 delete global.__localStorage;
 delete global.__sessionStorage;

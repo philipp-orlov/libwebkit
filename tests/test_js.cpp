@@ -238,6 +238,18 @@ int main()
         CHECK_EQ(h.run("console.log(btoa('hello'), atob('aGVsbG8='), atob(btoa('\\xff\\x00')).charCodeAt(0))"), "aGVsbG8= hello 255");
         CHECK_EQ(h.run("const b = new TextEncoder().encode('é€'); console.log(b.length, new TextDecoder().decode(b))"), "5 é€");
         CHECK_EQ(h.run("const o = { a: [1, { b: 2 }] }; const c = structuredClone(o); console.log(c !== o, c.a[1].b)"), "true 2");
+        // What the fast native copy leaves out: many shared objects, Date, Map, Set, RegExp, typed arrays, errors, a cycle.
+        CHECK_EQ(h.run("const big = Array.from({ length: 100 }, (_, i) => ({ i })); const two = { a: big, b: [...big] };"
+                       " const cb = structuredClone(two); console.log(cb.a.length, cb.b[99].i, cb.a[7] === cb.b[7], cb.a[7] !== big[7])"),
+                 "100 99 true true");
+        CHECK_EQ(h.run("const r = { d: new Date(5), m: new Map([[1, { x: 2 }]]), t: new Set(['a']), re: /a+/gi,"
+                       " u: new Uint16Array([1, 2]), e: new RangeError('bad') }; r.self = r; const k = structuredClone(r);"
+                       " console.log(k.d.getTime(), k.m.get(1).x, k.t.has('a'), String(k.re), k.u[1], k.u instanceof Uint16Array,"
+                       " k.e instanceof RangeError, k.e.message, k.self === k, k.d !== r.d)"),
+                 "5 2 true /a+/gi 2 true true bad true true");
+        CHECK_EQ(h.run("try { structuredClone({ f() {} }); } catch (e) { console.log(e.name) }"
+                       " try { structuredClone(document.body); } catch (e) { console.log(e.name) }"),
+                 "DataCloneError|DataCloneError");
         h.run("webkit.messageHandlers.native.postMessage({ hi: [1, 2] })");
         CHECK(h.messages.size() == 1 && h.messages[0] == "native:{\"hi\":[1,2]}");
         CHECK_EQ(h.run("console.log(typeof crypto.randomUUID(), crypto.randomUUID().length, crypto.getRandomValues(new Uint8Array(4)).length)"),
