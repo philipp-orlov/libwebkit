@@ -217,13 +217,13 @@ void addFragment(LayoutContext& ctx, LayoutBox* b, const Fragment& f)
 struct Metrics
 {
     float ascent, descent;  ///< of the font
-    float half;             ///< half-leading
+    float over, under;      ///< the half-leading above the ascent and below the descent
 };
 
 Metrics metricsOf(LayoutContext& ctx, const ComputedStyle& s)
 {
     platform::Font* font = fontFor(s, ctx.platform);
-    Metrics m{s.fontSize * 0.8f, s.fontSize * 0.2f, 0};
+    Metrics m{s.fontSize * 0.8f, s.fontSize * 0.2f, 0, 0};
     if (font) {
         m.ascent = font->metrics.ascent;
         m.descent = font->metrics.descent;
@@ -235,7 +235,9 @@ Metrics metricsOf(LayoutContext& ctx, const ComputedStyle& s)
         lh = float(std::floor(double(float(double(s.lineHeightFactor) * 100)) * s.fontSize / 100));
     else if (s.lineHeight >= 0)
         lh = std::floor(lh);
-    m.half = (lh - (m.ascent + m.descent)) / 2;
+    // An odd leading: the part above is the smaller one, as Safari has it (the ascent with it is a whole number).
+    m.over = std::floor((lh - (m.ascent + m.descent)) / 2 + 0.001f);
+    m.under = lh - (m.ascent + m.descent) - m.over;
     return m;
 }
 
@@ -247,7 +249,7 @@ float baselineShift(LayoutContext& ctx, const ComputedStyle& s, const ComputedSt
     case VerticalAlign::Super: return -parent.fontSize * 0.34f;
     case VerticalAlign::Length: {
         const Metrics m = metricsOf(ctx, s);
-        return -s.verticalAlignLength.resolve(m.ascent + m.descent + 2 * m.half, 0);
+        return -s.verticalAlignLength.resolve(m.ascent + m.descent + m.over + m.under, 0);
     }
     default: return 0;
     }
@@ -301,8 +303,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
 
     const ComputedStyle& cs = *b->style;
     const Metrics strut = metricsOf(ctx, cs);
-    const float strutAscent = strut.ascent + strut.half;
-    const float strutDescent = strut.descent + strut.half;
+    const float strutAscent = strut.ascent + strut.over;
+    const float strutDescent = strut.descent + strut.under;
     // text-box-trim: the first line starts at the top edge of the text (text-box-edge), the last one ends at its bottom.
     const int trim = textBoxTrimOf(b);
     float trimOver = strut.ascent;
@@ -544,8 +546,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
             if (!strut && lineBreak && !content && lineBreak->box && lineBreak->box->style) {
                 // (An empty line is a line of the text around the break.)
                 const Metrics m = metricsOf(ctx, *lineBreak->box->style);
-                ascent = m.ascent + m.half;
-                descent = m.descent + m.half;
+                ascent = m.ascent + m.over;
+                descent = m.descent + m.under;
             } else if (!strut) {
                 ascent = descent = 0;
             }
@@ -570,8 +572,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
             if (it.type == Item::Text) {
                 p.shift = shiftOf(it.box->parent);
                 const Metrics m = metricsOf(ctx, *it.box->style);
-                ascent = std::max(ascent, m.ascent + m.half - p.shift);
-                descent = std::max(descent, m.descent + m.half + p.shift);
+                ascent = std::max(ascent, m.ascent + m.over - p.shift);
+                descent = std::max(descent, m.descent + m.under + p.shift);
             } else if (it.type == Item::Start) {
                 p.shift = shiftOf(it.box);
                 const Metrics m = metricsOf(ctx, *it.box->style);
@@ -580,8 +582,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                     lineHasContent = true;
                 if (quirk && it.box->padding[3] + it.box->border[3] + it.box->padding[1] + it.box->border[1] == 0)
                     continue;
-                ascent = std::max(ascent, m.ascent + m.half - p.shift);
-                descent = std::max(descent, m.descent + m.half + p.shift);
+                ascent = std::max(ascent, m.ascent + m.over - p.shift);
+                descent = std::max(descent, m.descent + m.under + p.shift);
             } else if (it.type == Item::Atomic) {
                 LayoutBox* a = it.box;
                 p.shift = shiftOf(a->parent) + (a->style ? baselineShift(ctx, *a->style, *a->parent->style) : 0);
@@ -753,6 +755,15 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
             }
         }
         flushRun();
+        if (lineEnd > 0 && items[lineEnd - 1].type == Item::Break && items[lineEnd - 1].box->kind == BoxKind::LineBreak) {
+            // The <br> that ends the line: a box of no width at the end of the content, as tall as its font.
+            LayoutBox* br = items[lineEnd - 1].box;
+            const Metrics m = metricsOf(ctx, *br->style);
+            br->x = left + used;
+            br->y = originY + baseline - m.ascent;
+            br->w = 0;
+            br->h = m.ascent + m.descent;
+        }
         // Inline boxes still open at the end of the line: a fragment to the line's end, continued on the next line.
         for (auto& s : starts) {
             LayoutBox* ib = s.first;

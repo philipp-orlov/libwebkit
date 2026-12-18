@@ -939,5 +939,12 @@ int main()
         CHECK_EQ(p.rect("#c"), "0,80 100x10");
         CHECK_EQ(p.rect("#d"), "0,100 0x10");
     }
+    {
+        // A <br> has a box of no width at the end of its line, as tall as its font. A leading of 3 px (19 - 16): 1 px
+        // of it is above the text and 2 px below.
+        Page p("<!doctype html><body style='margin:0;font-size:16px;line-height:19px'>one<br id=a>two<br id=b>");
+        CHECK_EQ(p.rect("#a"), "24,1 0x16");
+        CHECK_EQ(p.rect("#b"), "24,20 0x16");
+    }
     return check::finish("layout");
 }
