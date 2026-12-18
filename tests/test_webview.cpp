@@ -368,6 +368,11 @@ int main()
         view.setPrefersDarkColorScheme(true);
         CHECK_EQ(eval(view, "dks()"), std::string("\"true|rgb(255, 255, 255)|rgb(34, 34, 34)|rgb(0, 0, 0)|rgb(0, 0, 0)|light dark\""));
         view.setPrefersDarkColorScheme(false);
+        // font-feature-settings is kept and inherited; a <source> reflects its attributes.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<p style=\"font-feature-settings:\\'numr\\', \\'tnum\\' 0\"><b id=ffb>1</b></p>"
+                            "<picture><source id=psrc media=\"(min-width:1px)\" srcset=\"a.png 2x\"><img></picture>';"
+                            " getComputedStyle(ffb).fontFeatureSettings + '|' + psrc.srcset + '|' + psrc.media"),
+                 std::string("\"\\\"numr\\\", \\\"tnum\\\" 0|a.png 2x|(min-width:1px)\""));
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),

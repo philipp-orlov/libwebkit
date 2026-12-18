@@ -351,6 +351,7 @@ struct ComputedStyle
     bool userSelectNone = false;
     const Shadow* textShadow = nullptr;
     float tabSize = 8;
+    const char* fontFeatures = nullptr;  ///< font-feature-settings as "tag=value,tag=value"; null: normal
     std::uint8_t colorScheme = 0;  ///< color-scheme: 1 light, 2 dark; 0: normal (the schemes of the page)
     bool dark = false;             ///< the used color scheme is dark (system colors, light-dark())
     const CustomProperties* vars = nullptr;

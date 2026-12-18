@@ -48,6 +48,8 @@ platform::Font* fontFor(const ComputedStyle& style, platform::Platform& platform
     d.size = style.fontSize;
     d.weight = style.fontWeight;
     d.italic = style.italic;
+    if (style.fontFeatures)
+        d.features = style.fontFeatures;
     style.font = platform.fonts().font(d);
     return style.font;
 }

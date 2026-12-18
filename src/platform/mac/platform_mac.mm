@@ -181,7 +181,7 @@ public:
     Font* font(const FontDescription& d) override
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        const std::string key = d.family + "|" + std::to_string(d.size) + "|" + std::to_string(d.weight) + (d.italic ? "i" : "");
+        const std::string key = d.family + "|" + std::to_string(d.size) + "|" + std::to_string(d.weight) + (d.italic ? "i" : "") + "|" + d.features;
         auto it = cache_.find(key);
         if (it != cache_.end())
             return it->second;
@@ -195,6 +195,8 @@ public:
             ct = create("Times", d);
         if (!ct)
             ct = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, d.size, nullptr);
+        if (!d.features.empty())
+            ct = withFeatures(ct, d.features);
         auto font = std::make_unique<MacFont>(d, ct);
         Font* out = font.get();
         all_.push_back(std::move(font));
@@ -352,6 +354,37 @@ private:
             font = slantedFont(font, d.size);
         }
         return font;
+    }
+
+    /// The font with the OpenType features "tag=value,tag=value" set. Takes the font over.
+    static CTFontRef withFeatures(CTFontRef base, const std::string& features)
+    {
+        CF<CFMutableArrayRef> list(CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks));
+        for (std::string_view rest = features; !rest.empty();) {
+            const std::size_t comma = rest.find(',');
+            const std::string_view one = rest.substr(0, comma);
+            rest.remove_prefix(comma == std::string_view::npos ? rest.size() : comma + 1);
+            if (one.size() < 6)
+                continue;
+            CF<CFStringRef> tag(makeString(one.substr(0, 4)));
+            const int v = std::atoi(std::string(one.substr(5)).c_str());
+            CF<CFNumberRef> value(CFNumberCreate(nullptr, kCFNumberIntType, &v));
+            const void* keys[2] = {kCTFontOpenTypeFeatureTag, kCTFontOpenTypeFeatureValue};
+            const void* values[2] = {tag.ref, value.ref};
+            CF<CFDictionaryRef> setting(CFDictionaryCreate(nullptr, keys, values, 2, &kCFTypeDictionaryKeyCallBacks,
+                                                           &kCFTypeDictionaryValueCallBacks));
+            CFArrayAppendValue(list, setting.ref);
+        }
+        const void* key = kCTFontFeatureSettingsAttribute;
+        const void* value = list.ref;
+        CF<CFDictionaryRef> attrs(CFDictionaryCreate(nullptr, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks,
+                                                     &kCFTypeDictionaryValueCallBacks));
+        CF<CTFontDescriptorRef> descriptor(CTFontDescriptorCreateWithAttributes(attrs));
+        CTFontRef copy = CTFontCreateCopyWithAttributes(base, 0, nullptr, descriptor);
+        if (!copy)
+            return base;
+        CFRelease(base);
+        return copy;
     }
 
     static CTFontRef withTraits(CTFontRef base, const FontDescription& d)

@@ -66,9 +66,10 @@ bool isJavaScriptType(std::string_view type)
 
 /// The source to load from a srcset: the candidate nearest to the screen's density (x), or the narrowest that
 /// covers the viewport (w).
-std::string pickSrcset(std::string_view srcset, float density, float viewportWidth)
+std::string pickSrcset(std::string_view srcset, float density, float viewportWidth, float& pickedDensity)
 {
     std::string best;
+    pickedDensity = 1;
     float bestScore = 1e9f;
     while (!srcset.empty()) {
         while (!srcset.empty() && (isAsciiSpace(srcset[0]) || srcset[0] == ','))
@@ -96,6 +97,7 @@ std::string pickSrcset(std::string_view srcset, float density, float viewportWid
                 continue;
             bestScore = score;
             best = url;
+            pickedDensity = kind == 'x' && value > 0 ? value : 1;
             continue;
         }
         if (url.empty())
@@ -104,6 +106,7 @@ std::string pickSrcset(std::string_view srcset, float density, float viewportWid
         if (score < bestScore) {
             bestScore = score;
             best = url;
+            pickedDensity = 1;
         }
     }
     return best;
@@ -1088,12 +1091,33 @@ void Page::loadImage(Element& img)
     // (Also a video's poster, which has no events.)
     const bool poster = img.hasTag(names::video);
     std::string src(trimSpace(img.attribute(poster ? names::poster : names::src)));
-    if (!poster && img.hasAttribute(names::srcset)) {
-        const std::string picked = pickSrcset(img.attribute(names::srcset), deviceScale * zoom, viewportWidth());
-        if (!picked.empty())
-            src = picked;
+    float density = 1;
+    if (!poster) {
+        // The srcset of the first <source> of a <picture> parent whose media matches; else the image's own.
+        const Element* from = img.hasAttribute(names::srcset) ? &img : nullptr;
+        const Element* picture = toElement(img.parent());
+        if (picture && picture->isHtml() && picture->hasTag(names::picture)) {
+            for (Node* n = picture->firstChild(); n && n != &img; n = n->nextSibling()) {
+                const Element* s = toElement(n);
+                if (!s || !s->isHtml() || !s->hasTag(names::source) || !s->hasAttribute(names::srcset))
+                    continue;
+                if (s->hasAttribute(names::media) && !css::evaluate(css::parseMediaQueryList(s->attribute(names::media)), media()))
+                    continue;
+                from = s;
+                break;
+            }
+        }
+        if (from) {
+            float d = 1;
+            const std::string picked = pickSrcset(from->attribute(names::srcset), deviceScale * zoom, viewportWidth(), d);
+            if (!picked.empty()) {
+                src = picked;
+                density = d;
+            }
+        }
     }
     ElementRare& rare = img.rare();
+    rare.imageDensity = density;
     if (src.empty()) {
         if (rare.image) {
             rare.image.reset();
@@ -1328,6 +1352,12 @@ void Page::attributeChanged(Element& element, Atom name, const std::string* oldV
         &element.document() == doc_.get()) {
         // An image loads out of the tree as well (new Image() preloads it).
         loadImage(element);
+    } else if (element.isHtml() && element.hasTag(names::source) && (name == names::srcset || name == names::media) &&
+               &element.document() == doc_.get() && element.parent()) {
+        // A source of a picture changed: its images choose again.
+        for (Node* n = element.parent()->firstChild(); n; n = n->nextSibling())
+            if (Element* e = toElement(n); e && e->isHtml() && e->hasTag(names::img))
+                loadImage(*e);
     } else if (element.isConnected() && element.isHtml()) {
         if (element.hasTag(names::link) && (name == names::href || name == names::rel)) {
             element.rare().sheet.reset();

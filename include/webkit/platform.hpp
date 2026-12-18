@@ -44,9 +44,10 @@ struct FontDescription
     float size = 16;
     int weight = 400;
     bool italic = false;
+    std::string features;  ///< OpenType features as "tag=value,tag=value" (font-feature-settings); empty: the defaults
     bool operator==(const FontDescription& o) const
     {
-        return family == o.family && size == o.size && weight == o.weight && italic == o.italic;
+        return family == o.family && size == o.size && weight == o.weight && italic == o.italic && features == o.features;
     }
 };
 

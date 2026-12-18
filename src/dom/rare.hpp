@@ -49,6 +49,7 @@ struct ElementRare
     bool sheetEdited = false;
     std::string editedSheet, editedFrom;
     std::shared_ptr<ImageResource> image;
+    float imageDensity = 1;  ///< image pixels per CSS px (the x descriptor of the srcset candidate)
 
     // <script>
     bool scriptStarted = false;

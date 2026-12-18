@@ -80,7 +80,7 @@ float minimumWidth(const LayoutBox* b)
 {
     const ComputedStyle& s = *b->style;
     if (s.minWidth.isSpecified() && !(s.width.isSpecified() && !s.width.hasPercent()))
-        return s.minWidth.isFixed() ? s.minWidth.px : 0;
+        return s.minWidth.isFixed() ? s.minWidth.px + (s.boxSizing == BoxSizing::ContentBox ? horizontalExtras(b) : 0) : 0;
     if (s.overflowX == Overflow::Visible || s.overflowX == Overflow::Clip || (s.width.isSpecified() && !s.width.hasPercent()))
         return b->minContent;
     return 0;
@@ -421,6 +421,14 @@ std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::v
             }
             continue;
         }
+        if (t.kind == GridTrack::MinContent) {
+            // A min-content track has the min-content size of its items (a min-width that is larger counts); it does not grow.
+            const float margins = isRow ? 0 : p.box->margin[1] + p.box->margin[3];
+            const float c = std::max(content(p, true), isRow ? 0 : p.box->minContent + margins);
+            size[std::size_t(start)] = std::max(size[std::size_t(start)], c);
+            growLimit[std::size_t(start)] = std::max(growLimit[std::size_t(start)], size[std::size_t(start)]);
+            continue;
+        }
         // An auto track starts at the min-content size, and grows to the max-content size into free space.
         const bool minOnly = t.kind != GridTrack::MaxContent;
         if (t.kind == GridTrack::Fr) {
@@ -655,6 +663,16 @@ void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
                 layoutItem(ctx, c, cs);
             }
         }
+        else if (!c->anonymous && c->style->height.hasPercent() && c->kind != BoxKind::Replaced) {
+            // A percentage height is a part of the height of the grid area, which is known now.
+            Space cs;
+            cs.width = w;
+            cs.height = h;
+            FloatContext floats;
+            cs.floats = &floats;
+            cs.forcedWidth = c->w;
+            layoutItem(ctx, c, cs);
+        }
         float x = x0 + c->margin[3], y = y0 + c->margin[0];
         const float fx = w - c->w - c->margin[1] - c->margin[3];
         const float fy = h - c->h - c->margin[0] - c->margin[2];
@@ -683,6 +701,7 @@ void gridIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, fl
     const float gap = s.columnGap.isFixed() ? s.columnGap.px : 0;
     std::vector<float> mins = sizeTracks(g.colTracks, g.items, false, -1, gap, false, [&](const Placement& p, bool) {
         intrinsicWidths(ctx, p.box);
+        resolveBoxModel(ctx, p.box, 0);
         return minimumWidth(p.box);
     }, true);
     std::vector<float> maxs = sizeTracks(g.colTracks, g.items, false, -1, gap, false, [&](const Placement& p, bool) {

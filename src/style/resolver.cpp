@@ -2016,6 +2016,35 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
             return false;
         s.lineClamp = std::uint8_t(std::min(k, 255));
         return true;
+    case P::FontFeatureSettings: {
+        // normal, or a list of "tag" [on | off | integer]: kept as tag=value,tag=value.
+        std::string out;
+        bool expectTag = true;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (isWs(t[i]))
+                continue;
+            if (expectTag) {
+                if (out.empty() && isIdent(t[i], "normal"))
+                    continue;
+                if (t[i].type != TokenType::String || t[i].text.size() != 4)
+                    return false;
+                out += (out.empty() ? "" : ",") + std::string(t[i].text) + "=1";
+                expectTag = false;
+            } else if (t[i].type == TokenType::Comma) {
+                expectTag = true;
+            } else if (isIdent(t[i], "off")) {
+                out.back() = '0';
+            } else if (t[i].type == TokenType::Number) {
+                out.pop_back();
+                out += std::to_string(int(t[i].number));
+            } else if (!isIdent(t[i], "on")) {
+                return false;
+            }
+        }
+        s.fontFeatures = out.empty() ? nullptr : arenaString(c.arena, out);
+        s.font = nullptr;
+        return true;
+    }
     case P::TabSize: {
         double v;
         if (css::parseNumber(t, n, v) && v >= 0) {
@@ -2385,6 +2414,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::UserSelect: d.userSelectNone = s.userSelectNone; break;
     case P::WebkitLineClamp: d.lineClamp = s.lineClamp; break;
     case P::TabSize: d.tabSize = s.tabSize; break;
+    case P::FontFeatureSettings: d.fontFeatures = s.fontFeatures; break;
     case P::ColorScheme: d.colorScheme = s.colorScheme; break;
     case P::Filter:
     case P::ClipPath: d.hasFilterOrClip = s.hasFilterOrClip; break;
@@ -2429,6 +2459,7 @@ void inheritFrom(ComputedStyle& d, const ComputedStyle& p)
     d.userSelectNone = p.userSelectNone;
     d.textShadow = p.textShadow;
     d.tabSize = p.tabSize;
+    d.fontFeatures = p.fontFeatures;
     d.colorScheme = p.colorScheme;
     d.dark = p.dark;
     d.vars = p.vars;
@@ -4441,7 +4472,7 @@ const std::vector<std::pair<std::string_view, std::string_view>>& unusedInitials
         {"backdrop-filter", "none"}, {"mix-blend-mode", "normal"}, {"object-position", "50% 50%"}, {"scroll-behavior", "auto"},
         {"overscroll-behavior", "auto"}, {"overscroll-behavior-x", "auto"}, {"overscroll-behavior-y", "auto"},
         {"touch-action", "auto"}, {"writing-mode", "horizontal-tb"}, {"text-rendering", "auto"},
-        {"font-feature-settings", "normal"}, {"font-variation-settings", "normal"}, {"font-variant-numeric", "normal"},
+        {"font-variation-settings", "normal"}, {"font-variant-numeric", "normal"},
         {"font-variant-ligatures", "normal"}, {"font-variant-caps", "normal"}, {"font-stretch", "100%"}, {"font-kerning", "auto"},
         {"font-optical-sizing", "auto"}, {"text-underline-offset", "auto"}, {"text-underline-position", "auto"},
         {"text-decoration-thickness", "auto"}, {"text-decoration-skip-ink", "auto"}, {"zoom", "1"}, {"transform-style", "flat"},
@@ -4679,6 +4710,20 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
     case P::OutlineOffset: return px(s.outlineOffset);
     case P::BorderCollapse: return s.borderCollapse ? "collapse" : "separate";
     case P::TabSize: return formatNumber(s.tabSize);
+    case P::FontFeatureSettings: {
+        if (!s.fontFeatures)
+            return "normal";
+        std::string out;
+        for (std::string_view rest = s.fontFeatures; !rest.empty();) {
+            const std::size_t comma = rest.find(',');
+            const std::string_view one = rest.substr(0, comma);
+            out += (out.empty() ? "\"" : ", \"") + std::string(one.substr(0, 4)) + "\"";
+            if (one.substr(5) != "1")
+                out += " " + std::string(one.substr(5));
+            rest.remove_prefix(comma == std::string_view::npos ? rest.size() : comma + 1);
+        }
+        return out;
+    }
     case P::FontSmoothing: return s.fontSmoothing ? "auto" : "antialiased";
     default: break;
     }

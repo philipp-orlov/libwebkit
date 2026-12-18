@@ -364,8 +364,8 @@ private:
         if (e.hasTag(names::img) || (e.hasTag(names::input))) {
             if (const ElementRare* r = e.rareIfExists(); r && r->image && r->image->image) {
                 b->image = r->image->image.get();
-                b->intrinsicWidth = float(b->image->width);
-                b->intrinsicHeight = float(b->image->height);
+                b->intrinsicWidth = float(b->image->width) / r->imageDensity;
+                b->intrinsicHeight = float(b->image->height) / r->imageDensity;
                 b->hasIntrinsicSize = true;
             }
             return;

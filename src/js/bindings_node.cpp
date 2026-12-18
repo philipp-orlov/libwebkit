@@ -1938,6 +1938,16 @@ void Bindings::Impl::installNodes()
             method(a, "toString", [](CallInfo& c) { return c.thisValue().get("href"); });
         }
 
+        // source
+        {
+            Value& source = iface("HTMLSourceElement", {"source"});
+            reflectUrl(source, "src", "src");
+            reflectString(source, "srcset", "srcset");
+            reflectString(source, "sizes", "sizes");
+            reflectString(source, "media", "media");
+            reflectString(source, "type", "type");
+        }
+
         // img
         {
             Value& img = iface("HTMLImageElement", {"img"});
@@ -1955,7 +1965,7 @@ void Bindings::Impl::installNodes()
                 const ElementRare* r = e.rareIfExists();
                 if (!r || !r->image || !r->image->image)
                     return 0;
-                return width ? r->image->image->width : r->image->image->height;
+                return std::round((width ? r->image->image->width : r->image->image->height) / r->imageDensity);
             };
             auto dimension = [this, elementThis, natural](CallInfo& c, bool width) {
                 Element& e = elementThis(c);
@@ -1982,7 +1992,10 @@ void Bindings::Impl::installNodes()
                 const ElementRare* r = e.rareIfExists();
                 return Value(!e.hasAttribute(names::src) || !r || !r->image || !r->image->loading);
             });
-            accessor(img, "currentSrc", [](CallInfo& c) { return c.thisValue().get("src"); });
+            accessor(img, "currentSrc", [this, elementThis](CallInfo& c) {
+                const ElementRare* r = elementThis(c).rareIfExists();
+                return r && r->image ? Value(str(r->image->url)) : c.thisValue().get("src");
+            });
             method(img, "decode", [this](CallInfo&) { return ctx.resolvedPromise(Value::undefined()); });
         }
 

@@ -749,5 +749,21 @@ int main()
         CHECK_EQ(p.rect("#b").substr(p.rect("#b").find('x')), "x80");
         CHECK_EQ(p.rect("#c").substr(p.rect("#c").find('x')), "x0");
     }
+    {
+        // A min-content column has the min-content width of its item; a smaller min-width of the item does not shrink it.
+        Page p("<style>body{margin:0} i{display:inline-block;width:60px;height:10px}</style>"
+               "<div style='display:grid;grid-template-columns:min-content min-content;justify-content:center;width:400px'>"
+               "<a id=a style='display:block;min-width:10px;padding:0 5px;white-space:nowrap'><i></i></a>"
+               "<a id=b style='display:block;min-width:100px;padding:0 5px'><i></i></a></div>");
+        CHECK_EQ(p.rect("#a"), "110,0 70x16");
+        CHECK_EQ(p.rect("#b"), "180,0 110x16");
+    }
+    {
+        // A percentage height of a grid item is a part of the height of its grid area.
+        Page p("<style>body{margin:0}</style><div style='display:grid;height:200px;width:100px'>"
+               "<div id=a style='grid-area:1/1;height:100%'></div><div id=b style='grid-area:1/1;height:50%'>x</div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 100x200");
+        CHECK_EQ(p.rect("#b"), "0,0 100x100");
+    }
     return check::finish("layout");
 }
