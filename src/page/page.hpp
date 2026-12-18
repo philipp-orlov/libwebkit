@@ -68,6 +68,7 @@ public:
     void setDeviceScale(float scale);
     /// The user prefers a dark color scheme (prefers-color-scheme, and the pages that take a dark scheme).
     void setDark(bool dark);
+    void pictureChanged(Node& source, Node& picture);
     float viewWidth = 800, viewHeight = 600;  ///< in view points
     float zoom = 1, deviceScale = 1;
     float pageScrollX = 0, pageScrollY = 0;

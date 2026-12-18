@@ -4710,6 +4710,10 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
     case P::OutlineOffset: return px(s.outlineOffset);
     case P::BorderCollapse: return s.borderCollapse ? "collapse" : "separate";
     case P::TabSize: return formatNumber(s.tabSize);
+    case P::ObjectFit: {
+        static const char* const names[] = {"fill", "contain", "cover", "none", "scale-down"};
+        return names[std::size_t(s.objectFit)];
+    }
     case P::FontFeatureSettings: {
         if (!s.fontFeatures)
             return "normal";

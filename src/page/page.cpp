@@ -1298,7 +1298,22 @@ void Page::nodeInserted(Node& node)
         return;
     if (node.isConnected())
         watchSubtree(node);
+    if (node.parent())
+        pictureChanged(node, *node.parent());
     invalidate();
+}
+
+void Page::pictureChanged(Node& source, Node& picture)
+{
+    // A <source> came to a <picture> or left it: the images of the picture choose their source again.
+    const Element* s = toElement(&source);
+    const Element* p = toElement(&picture);
+    if (!s || !p || !s->isHtml() || !s->hasTag(names::source) || !p->isHtml() || !p->hasTag(names::picture) ||
+        &p->document() != doc_.get())
+        return;
+    for (Node* n = picture.firstChild(); n; n = n->nextSibling())
+        if (Element* e = toElement(n); e && e->isHtml() && e->hasTag(names::img))
+            loadImage(*e);
 }
 
 void Page::nodeRemoved(Node& node, Node& oldParent)
@@ -1310,6 +1325,7 @@ void Page::nodeRemoved(Node& node, Node& oldParent)
             resolver_->forgetScopes(node);
         treeChanged(node, oldParent);
     }
+    pictureChanged(node, oldParent);
     if (focused_ && (focused_.get() == &node || node.contains(focused_.get())))
         focused_.reset();
     if (hover_ && (hover_.get() == &node || node.contains(hover_.get())))
