@@ -49,4 +49,9 @@ ScrollThumbs scrollThumbs(const LayoutBox& box);
 
 void paintDocument(LayoutBox* root, platform::Platform& platform, const PaintOptions& options, DisplayList& out);
 
+/// Makes the list cheap to draw: takes away the items that are outside the viewport of the list (0, 0, width, height)
+/// or outside the clip around them, and the groups (Clip, Opacity, Transform, Mask ... Restore) that have nothing left
+/// to draw. Each Opacity item that stays gets the bounds of its content in x, y, w, h.
+void cullDisplayList(DisplayList& list);
+
 }  // namespace webkit

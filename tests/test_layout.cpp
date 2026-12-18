@@ -946,5 +946,30 @@ int main()
         CHECK_EQ(p.rect("#a"), "24,1 0x16");
         CHECK_EQ(p.rect("#b"), "24,20 0x16");
     }
+    {
+        // cullDisplayList: what is outside the viewport or its clip goes, with the groups that then draw nothing; a
+        // layer of opacity gets the bounds of its content.
+        Page p("<!doctype html><style>body{margin:0} div{height:50px}</style>"
+               "<div style='background:red'></div><div style='opacity:.5;width:40px;margin-left:20px;background:blue'></div>"
+               "<div style='overflow:hidden;height:20px'><p style='margin:30px 0 0;height:10px;background:green'></p></div>"
+               "<div style='margin-top:500px;opacity:.5;background:red'>below</div><div style='opacity:0;background:red'></div>");
+        DisplayList list;
+        PaintOptions options;
+        options.viewportWidth = 200;
+        options.viewportHeight = 300;
+        paintDocument(p.result.root, platform::headlessPlatform(), options, list);
+        const std::size_t before = list.items.size();
+        cullDisplayList(list);
+        std::string kinds;
+        const DisplayItem* layer = nullptr;
+        for (const DisplayItem& item : list.items) {
+            kinds += "RBTIGSLCOXrPKM"[int(item.kind)];
+            if (item.kind == DisplayItem::Kind::Opacity)
+                layer = &item;
+        }
+        CHECK(before > list.items.size());
+        CHECK_EQ(kinds, "RORr");
+        CHECK(layer && layer->x == 19 && layer->y == 49 && layer->w == 42 && layer->h == 52);
+    }
     return check::finish("layout");
 }

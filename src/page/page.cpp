@@ -2349,6 +2349,7 @@ const DisplayList& Page::paint()
     if (options.scrollbarsAlways || barViewport_)
         options.viewportThumbs = &thumbs;
     paintDocument(layoutResult.root, platform_, options, displayList_);
+    cullDisplayList(displayList_);
     return displayList_;
 }
 

@@ -1757,7 +1757,11 @@ static void drawItems(CGContextRef context, const DisplayList& list, std::size_t
         case DisplayItem::Kind::Opacity:
             CGContextSaveGState(context);
             CGContextSetAlpha(context, std::clamp(it.alpha, 0.f, 1.f));
-            CGContextBeginTransparencyLayer(context, nullptr);
+            // (A layer without bounds is as large as the clip: the bounds of the content make it small and fast.)
+            if (it.w > 0 && it.h > 0)
+                CGContextBeginTransparencyLayerWithRect(context, CGRectMake(it.x, it.y, it.w, it.h), nullptr);
+            else
+                CGContextBeginTransparencyLayer(context, nullptr);
             layers.push_back(true);
             break;
         case DisplayItem::Kind::Transform:

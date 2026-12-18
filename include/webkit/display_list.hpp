@@ -81,7 +81,8 @@ struct DisplayItem
         Shadow,           ///< box shadow of the box x, y, w, h: dx, dy, blur, spread, inset; radii
         Line,             ///< a text decoration line from x, y, length w, thickness h
         Clip,             ///< save, then clip to x, y, w, h (rounded with radii); ends at Restore
-        Opacity,          ///< save, then draw into a layer with alpha; ends at Restore
+        Opacity,          ///< save, then draw into a layer with alpha; ends at Restore. With a w above 0: x, y, w, h are
+                          ///< the bounds of what the layer holds (make the layer that small: a layer is costly)
         Transform,        ///< save, then apply the matrix m (about the origin); ends at Restore
         Restore,
         Path,             ///< the path `index` in paths; x, y, w, h: its bounds (where a gradient fill goes)

@@ -1361,6 +1361,177 @@ ScrollThumbs scrollThumbs(const LayoutBox& b)
     return t;
 }
 
+namespace {
+
+struct CullRect
+{
+    float l, t, r, b;
+    bool empty() const { return !(l < r && t < b); }
+};
+
+CullRect intersect(const CullRect& a, const CullRect& b)
+{
+    return CullRect{std::max(a.l, b.l), std::max(a.t, b.t), std::min(a.r, b.r), std::min(a.b, b.b)};
+}
+
+/// The box around the rectangle after the matrix m (x' = m0 x + m2 y + m4, y' = m1 x + m3 y + m5).
+CullRect mapRect(const float m[6], const CullRect& r)
+{
+    CullRect out{1e30f, 1e30f, -1e30f, -1e30f};
+    for (const float x : {r.l, r.r})
+        for (const float y : {r.t, r.b}) {
+            const float px = m[0] * x + m[2] * y + m[4], py = m[1] * x + m[3] * y + m[5];
+            out.l = std::min(out.l, px), out.t = std::min(out.t, py), out.r = std::max(out.r, px), out.b = std::max(out.b, py);
+        }
+    return out;
+}
+
+/// Where the item can draw, in its own coordinates: not smaller than the drawing (text has no known width).
+CullRect drawBounds(const DisplayList& list, const DisplayItem& it)
+{
+    CullRect r{it.x, it.y, it.x + it.w, it.y + it.h};
+    switch (it.kind) {
+    case DisplayItem::Kind::Text: {
+        const float size = it.font ? it.font->description.size : 16;
+        return CullRect{-1e9f, it.y - 3 * size - 4, 1e9f, it.y + 2 * size + 4};
+    }
+    case DisplayItem::Kind::Shadow: {
+        if (it.inset)
+            return r;
+        const float grow = std::max(0.f, it.spread) + 3 * it.blur + 1;
+        return CullRect{r.l + it.dx - grow, r.t + it.dy - grow, r.r + it.dx + grow, r.b + it.dy + grow};
+    }
+    case DisplayItem::Kind::Line: return CullRect{r.l - 4, r.t - 2 * it.h - 4, r.r + 4, r.b + 2 * it.h + 4};
+    case DisplayItem::Kind::Path: {
+        const float grow = it.index < list.paths.size() && list.paths[it.index].stroke.a ? 6 * list.paths[it.index].strokeWidth + 2 : 1;
+        return CullRect{r.l - grow, r.t - grow, r.r + grow, r.b + grow};
+    }
+    default: return CullRect{r.l - 1, r.t - 1, r.r + 1, r.b + 1};
+    }
+}
+
+}  // namespace
+
+void cullDisplayList(DisplayList& list)
+{
+    struct Group
+    {
+        std::size_t opener;  // in the output
+        CullRect clip;       // the state before the group, in the coordinates of the viewport
+        float m[6];
+        CullRect bounds;     // of what the group draws, in the coordinates of the viewport
+        bool draws;
+    };
+    std::vector<DisplayItem>& items = list.items;
+    std::vector<Group> groups;
+    CullRect clip{0, 0, list.width, list.height};
+    float m[6] = {1, 0, 0, 1, 0, 0};
+    CullRect bounds{1e30f, 1e30f, -1e30f, -1e30f};
+    bool draws = false;
+    std::size_t out = 0;
+    const std::size_t count = items.size();
+    auto keep = [&](std::size_t i) {
+        if (out != i)
+            items[out] = items[i];
+        ++out;
+    };
+    auto drew = [&](const CullRect& where) {
+        draws = true;
+        bounds = CullRect{std::min(bounds.l, where.l), std::min(bounds.t, where.t), std::max(bounds.r, where.r), std::max(bounds.b, where.b)};
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+        const DisplayItem it = items[i];
+        switch (it.kind) {
+        case DisplayItem::Kind::Clip:
+        case DisplayItem::Kind::ClipPath:
+        case DisplayItem::Kind::Opacity:
+        case DisplayItem::Kind::Transform:
+        case DisplayItem::Kind::Mask: {
+            Group g{out, clip, {m[0], m[1], m[2], m[3], m[4], m[5]}, bounds, draws};
+            CullRect inner = clip;
+            if (it.kind == DisplayItem::Kind::Clip || (it.kind == DisplayItem::Kind::Mask && it.w > 0))
+                inner = intersect(clip, mapRect(m, CullRect{it.x, it.y, it.x + it.w, it.y + it.h}));
+            const bool hidden = inner.empty() || (it.kind == DisplayItem::Kind::Opacity && it.alpha <= 0);
+            if (hidden) {
+                // Nothing in the group shows: to after its Restore.
+                std::size_t depth = 1;
+                while (depth > 0 && ++i < count) {
+                    const DisplayItem::Kind k = items[i].kind;
+                    if (k == DisplayItem::Kind::Restore)
+                        --depth;
+                    else if (k == DisplayItem::Kind::Clip || k == DisplayItem::Kind::ClipPath || k == DisplayItem::Kind::Opacity ||
+                             k == DisplayItem::Kind::Transform || k == DisplayItem::Kind::Mask)
+                        ++depth;
+                }
+                break;
+            }
+            groups.push_back(g);
+            keep(i);
+            clip = inner;
+            bounds = CullRect{1e30f, 1e30f, -1e30f, -1e30f};
+            draws = false;
+            if (it.kind == DisplayItem::Kind::Transform) {
+                const float n[6] = {m[0] * it.m[0] + m[2] * it.m[1], m[1] * it.m[0] + m[3] * it.m[1], m[0] * it.m[2] + m[2] * it.m[3],
+                                    m[1] * it.m[2] + m[3] * it.m[3], m[0] * it.m[4] + m[2] * it.m[5] + m[4],
+                                    m[1] * it.m[4] + m[3] * it.m[5] + m[5]};
+                std::copy(n, n + 6, m);
+            } else if (it.kind == DisplayItem::Kind::Mask) {
+                // The items that draw the mask stay as they are.
+                for (std::size_t k = std::min<std::size_t>(it.index, count - i - 1); k > 0; --k)
+                    keep(++i);
+            }
+            break;
+        }
+        case DisplayItem::Kind::Restore: {
+            if (groups.empty()) {
+                keep(i);
+                break;
+            }
+            const Group g = groups.back();
+            groups.pop_back();
+            if (!draws) {
+                out = g.opener;  // (the group draws nothing: it goes)
+            } else {
+                DisplayItem& opener = items[g.opener];
+                if (opener.kind == DisplayItem::Kind::Opacity) {
+                    // The bounds of the layer, in the coordinates at the Opacity item.
+                    const float det = g.m[0] * g.m[3] - g.m[1] * g.m[2];
+                    opener.w = opener.h = 0;
+                    if (std::abs(det) > 1e-6f) {
+                        const float inv[6] = {g.m[3] / det, -g.m[1] / det, -g.m[2] / det, g.m[0] / det,
+                                              (g.m[2] * g.m[5] - g.m[3] * g.m[4]) / det, (g.m[1] * g.m[4] - g.m[0] * g.m[5]) / det};
+                        const CullRect local = mapRect(inv, bounds);
+                        opener.x = std::floor(local.l);
+                        opener.y = std::floor(local.t);
+                        opener.w = std::ceil(local.r) - opener.x;
+                        opener.h = std::ceil(local.b) - opener.y;
+                    }
+                }
+                keep(i);
+            }
+            const CullRect inner = bounds;
+            const bool innerDraws = draws;
+            clip = g.clip;
+            std::copy(g.m, g.m + 6, m);
+            bounds = g.bounds;
+            draws = g.draws;
+            if (innerDraws)
+                drew(inner);
+            break;
+        }
+        default: {
+            const CullRect where = intersect(clip, mapRect(m, drawBounds(list, it)));
+            if (where.empty())
+                break;
+            keep(i);
+            drew(where);
+            break;
+        }
+        }
+    }
+    items.resize(out);
+}
+
 void paintDocument(LayoutBox* root, platform::Platform& platform, const PaintOptions& options, DisplayList& out)
 {
     out.clear();
