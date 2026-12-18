@@ -477,6 +477,14 @@ int main()
                             "<div style=\"position:relative;font:20px/30px Menlo\"><div id=sp3 style=\"position:absolute;width:5px;height:5px\"></div>ab</div>';"
                             "[sp1, sp2, sp3].map((e) => e.offsetLeft + ' ' + e.offsetTop).join()"),
                  std::string("\"0 30,20 0,0 0\""));
+        // The height of a table cell is its least height: taller content makes the row taller, and less content is
+        // aligned in the cell. The rows share the extra of a table height, a taller row gets more.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<table cellpadding=0 cellspacing=0><tr><td id=tc1 style=\"height:10px\"><div style=\"height:30px;width:5px\"></div></td></tr></table>"
+                            "<table cellpadding=0 cellspacing=0><tr><td id=tc2 style=\"height:60px\"><div id=tc3 style=\"height:10px;width:5px\"></div></td></tr></table>"
+                            "<table cellpadding=0 cellspacing=0 style=\"height:90px\"><tr><td id=tc4><div style=\"height:20px;width:5px\"></div></td></tr>"
+                            "<tr><td id=tc5><div style=\"height:10px;width:5px\"></div></td></tr></table>';"
+                            "[tc1.offsetHeight, tc2.offsetHeight, tc3.getBoundingClientRect().top - tc2.getBoundingClientRect().top, tc4.offsetHeight, tc5.offsetHeight].join()"),
+                 std::string("\"30,60,25,60,30\""));
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),

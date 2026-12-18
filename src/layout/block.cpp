@@ -114,6 +114,10 @@ void layoutBlock(LayoutContext& ctx, LayoutBox* b, const Space& space)
             contentHeight = std::max(contentHeight, f.bottom - b->contentY());
     }
     float h = fixedHeight >= 0 ? fixedHeight : contentHeight + verticalExtras(b);
+    // A table cell gets the height of its content: the table makes it as tall as its row, which is not less than the
+    // height the cell asks for, and aligns the content in it.
+    if (b->kind == BoxKind::TableCell && space.forcedHeight < 0)
+        h = contentHeight + verticalExtras(b);
     if (ratioHeight >= 0)  // (content that does not fit makes the box taller, unless it scrolls or clips)
         h = b->style->overflowY == Overflow::Visible ? std::max(ratioHeight, h) : ratioHeight;
     b->h = clampHeight(b, h, space.height);

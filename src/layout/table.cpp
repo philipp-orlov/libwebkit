@@ -22,6 +22,7 @@ struct Cell
     LayoutBox* box;
     LayoutBox* row;
     int r, c, rowSpan, colSpan;
+    float need = 0;  ///< the height of the content, or the height the cell asks for when that is more
 };
 
 struct TableGrid
@@ -334,8 +335,10 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
         cs.floats = &floats;
         cs.forcedWidth = w;
         layoutBox(ctx, cell.box, cs);
+        // The height a cell asks for is its least height.
+        cell.need = std::max(cell.box->h, specifiedHeight(cell.box, -1));
         if (cell.rowSpan == 1)
-            rowH[std::size_t(cell.r)] = std::max(rowH[std::size_t(cell.r)], cell.box->h);
+            rowH[std::size_t(cell.r)] = std::max(rowH[std::size_t(cell.r)], cell.need);
     }
     for (const Cell& cell : g.cells) {
         if (cell.rowSpan <= 1)
@@ -343,10 +346,10 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
         float have = vs * float(cell.rowSpan - 1);
         for (int r = cell.r; r < cell.r + cell.rowSpan; ++r)
             have += rowH[std::size_t(r)];
-        if (cell.box->h > have)
-            rowH[std::size_t(cell.r + cell.rowSpan - 1)] += cell.box->h - have;
+        if (cell.need > have)
+            rowH[std::size_t(cell.r + cell.rowSpan - 1)] += cell.need - have;
     }
-    // A specified table height: the rows share the extra.
+    // A specified table height: the rows share the extra, a taller row gets more of it.
     float rowsTotal = vs * float(rowCount + 1);
     for (float h : rowH)
         rowsTotal += h;
@@ -354,9 +357,9 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
     if (fixedHeight >= 0 && rowCount > 0) {
         const float want = fixedHeight - verticalExtras(b) - (y - b->contentY()) - captionBottomHeight;
         if (want > rowsTotal) {
-            const float each = (want - rowsTotal) / float(rowCount);
+            const float extra = want - rowsTotal, sum = rowsTotal - vs * float(rowCount + 1);
             for (float& h : rowH)
-                h += each;
+                h += sum > 0 ? extra * h / sum : extra / float(rowCount);
             rowsTotal = want;
         }
     }
