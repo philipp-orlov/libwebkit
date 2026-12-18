@@ -591,6 +591,20 @@ int main()
         CHECK_EQ(clips, "5,5 10x10;0,0 100x100;");
     }
     {
+        // A fill that is a <pattern>: a clip to the shape, then the tiles that cover it (4 here), each with its clip.
+        Page p("<style>body{margin:0}</style><svg width=100 height=100><pattern id=p width=20 height=20 patternUnits=userSpaceOnUse>"
+               "<circle cx=10 cy=10 r=5 /></pattern><rect width=40 height=40 fill='url(#p)' /></svg>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        int clips = 0, paths = 0;
+        for (const DisplayItem& item : list.items) {
+            clips += item.kind == DisplayItem::Kind::ClipPath;
+            paths += item.kind == DisplayItem::Kind::Path;
+        }
+        CHECK(clips == 5);
+        CHECK(paths == 4);
+    }
+    {
         // A meter: a 12px bar; green in the best part of its range, yellow next to it, red after that. A color field
         // shows the color of its value.
         Page p("<style>body{margin:0}</style><meter value=.9 low=.3 high=.8 optimum=.9></meter><meter value=.5 low=.3 high=.8 optimum=.9></meter>"

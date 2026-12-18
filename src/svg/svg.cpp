@@ -408,12 +408,17 @@ public:
             discard();
             return;
         }
+        item(path, DisplayItem::Kind::Path);
+    }
+    /// Add an item of `kind` (Path or ClipPath) for the path as it is: its points stay in the list.
+    void item(DisplayPath path, DisplayItem::Kind kind)
+    {
         path.verbBegin = path_.verbBegin;
         path.verbCount = path_.verbCount;
         path.pointBegin = path_.pointBegin;
         out_.paths.push_back(path);
         DisplayItem item;
-        item.kind = DisplayItem::Kind::Path;
+        item.kind = kind;
         item.index = std::uint32_t(out_.paths.size() - 1);
         bounds(item.x, item.y, item.w, item.h);
         out_.items.push_back(item);
@@ -1346,6 +1351,29 @@ private:
             p.discard();
             return;
         }
+        // A fill that is a <pattern>: its tiles, clipped to the shape, under the stroke.
+        const Element* pattern = !color_ && state.svg.fill.kind == SvgPaint::Url && state.svg.fill.url ? byId(state.svg.fill.url) : nullptr;
+        const bool patterned = pattern && isSvg(*pattern, "pattern") && !p.empty() && patternDepth_ < 2;
+        if (patterned) {
+            DisplayPath area;
+            area.evenOdd = state.svg.fillEvenOdd;
+            p.item(area, DisplayItem::Kind::ClipPath);
+            const bool layer = state.svg.fillOpacity < 1;
+            DisplayItem item;
+            if (layer) {
+                item.kind = DisplayItem::Kind::Opacity;
+                item.alpha = state.svg.fillOpacity;
+                out_.items.push_back(item);
+            }
+            ++patternDepth_;
+            tiles(*pattern, e, m);
+            --patternDepth_;
+            item = DisplayItem();
+            item.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(item);
+            if (layer)
+                out_.items.push_back(item);
+        }
         DisplayPath path;
         float bx, by, bw, bh;
         p.bounds(bx, by, bw, bh);
@@ -1376,7 +1404,10 @@ private:
         path.evenOdd = state.svg.fillEvenOdd;
         path.lineCap = state.svg.lineCap;
         path.lineJoin = state.svg.lineJoin;
-        p.finish(path);
+        if (!patterned)
+            p.finish(path);
+        else if (path.stroke.a != 0 && path.strokeWidth > 0)
+            p.item(path, DisplayItem::Kind::Path);  // (the points stay: the clip of the tiles has them)
         for (std::size_t i = 0; i < vertices.size(); ++i) {
             const Vertex& v = vertices[i];
             const int which = i == 0 ? 0 : i + 1 == vertices.size() ? 2 : 1;
@@ -1389,6 +1420,72 @@ private:
                 angle = v.inX == 0 && v.inY == 0 ? out : in;
             marker(*markers[which], m, state, v.x, v.y, angle, which == 0, strokeWidth);
         }
+    }
+
+    /// The tiles of `pattern` that cover the shape `e` (the caller clips to the shape).
+    void tiles(const Element& pattern, const Element& e, const Matrix& m)
+    {
+        // The bounding box of the shape in its user space.
+        DisplayList scratch;
+        float b[4];
+        if (!Painter(root_, scratch, nullptr, platform_).measureRoot(0, 0, 100, 100, e, true, b) || b[2] <= 0 || b[3] <= 0)
+            return;
+        // The first tile: fractions of the box, or user units.
+        const bool boxUnits = trimSpace(attr(pattern, "patternUnits")) != "userSpaceOnUse";
+        const float x = boxUnits ? b[0] + length(attr(pattern, "x"), 1, 0) * b[2] : length(attr(pattern, "x"), viewportW_, 0);
+        const float y = boxUnits ? b[1] + length(attr(pattern, "y"), 1, 0) * b[3] : length(attr(pattern, "y"), viewportH_, 0);
+        const float tw = boxUnits ? length(attr(pattern, "width"), 1, 0) * b[2] : length(attr(pattern, "width"), viewportW_, 0);
+        const float th = boxUnits ? length(attr(pattern, "height"), 1, 0) * b[3] : length(attr(pattern, "height"), viewportH_, 0);
+        if (tw <= 0 || th <= 0)
+            return;
+        const Matrix pt = parseTransform(attr(pattern, "patternTransform"));
+        const float det = pt.a * pt.d - pt.b * pt.c;
+        if (det == 0)
+            return;
+        // The tiles that cover the box: its corners in the space of the pattern.
+        float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+        for (int corner = 0; corner < 4; ++corner) {
+            const float ux = b[0] + (corner & 1 ? b[2] : 0) - pt.e, uy = b[1] + (corner & 2 ? b[3] : 0) - pt.f;
+            const float px = (pt.d * ux - pt.c * uy) / det, py = (pt.a * uy - pt.b * ux) / det;
+            minX = std::min(minX, px), maxX = std::max(maxX, px);
+            minY = std::min(minY, py), maxY = std::max(maxY, py);
+        }
+        const int i0 = int(std::floor((minX - x) / tw)), i1 = int(std::ceil((maxX - x) / tw));
+        const int j0 = int(std::floor((minY - y) / th)), j1 = int(std::ceil((maxY - y) / th));
+        if (double(i1 - i0) * double(j1 - j0) > 2500)
+            return;  // (too many tiles to draw one by one)
+        float vb[4];
+        const bool box = viewBox(pattern, vb);
+        const Matrix content = box ? fitViewBox(vb, attr(pattern, "preserveAspectRatio"), 0, 0, tw, th)
+                               : trimSpace(attr(pattern, "patternContentUnits")) == "objectBoundingBox" ? scaling(b[2], b[3])
+                                                                                                          : Matrix{};
+        // (The content takes its paint from the pattern, not from the shape.)
+        State base;
+        base.svg = pattern.style ? *pattern.style->svg : SvgStyle::initial();
+        base.color = pattern.style ? pattern.style->color : css::Color();
+        const float savedW = viewportW_, savedH = viewportH_;
+        if (box) {
+            viewportW_ = vb[2];
+            viewportH_ = vb[3];
+        }
+        for (int j = j0; j < j1; ++j)
+            for (int i = i0; i < i1; ++i) {
+                const Matrix place = m * pt * translate(x + float(i) * tw, y + float(j) * th);
+                // A tile clips its content.
+                PathBuilder p(out_, place);
+                p.move(0, 0);
+                p.line(tw, 0);
+                p.line(tw, th);
+                p.line(0, th);
+                p.close();
+                p.item(DisplayPath(), DisplayItem::Kind::ClipPath);
+                children(pattern, place * content, base, !pattern.style, 0);
+                DisplayItem item;
+                item.kind = DisplayItem::Kind::Restore;
+                out_.items.push_back(item);
+            }
+        viewportW_ = savedW;
+        viewportH_ = savedH;
     }
 
     /// The <marker> that the property `name` of `e` names (it inherits): the attribute, or the style attribute.
@@ -1672,6 +1769,7 @@ private:
     float bounds_[4] = {0, 0, 0, 0};
     float viewportW_ = 300, viewportH_ = 150;
     int uses_ = 0;
+    int patternDepth_ = 0;  // patterns in patterns: a guard against a pattern that fills itself
     std::deque<std::string> urls_;  // url(#id) of presentation attributes
 };
 
