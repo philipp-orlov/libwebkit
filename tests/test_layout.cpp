@@ -68,6 +68,22 @@ struct Page
 int main()
 {
     {
+        // Quirks mode (no doctype): a line of images is as tall as the images; text, a border or an empty line gives
+        // the line height of the block; a form has a bottom margin of 1em.
+        Page p("<body style='margin:0'><div id=a><img width=20 height=10></div><div id=b><span><img width=20 height=10></span></div>"
+               "<div id=c><img width=20 height=10> x</div><div id=d><span style='border:1px solid'><img width=20 height=10></span></div>"
+               "<div id=e><br></div><form id=f>z</form><div id=g>e</div>");
+        CHECK_EQ(p.rect("#a"), "0,0 800x10");
+        CHECK_EQ(p.rect("#b"), "0,10 800x10");
+        CHECK_EQ(p.rect("#c"), "0,20 800x16");
+        CHECK_EQ(p.rect("#d"), "0,36 800x16");
+        CHECK_EQ(p.rect("#e"), "0,52 800x16");
+        CHECK_EQ(p.rect("#g"), "0,100 800x16");
+        // Not in standards mode.
+        Page s("<!doctype html><body style='margin:0'><div id=a><img width=20 height=10></div>");
+        CHECK_EQ(s.rect("#a"), "0,0 800x16");
+    }
+    {
         // A negative bottom margin of the last child makes its parent shorter when the margin stays inside the parent
         // (a border, or a formatting context of its own).
         Page p("<body style='margin:0'><div id=a style='border-bottom: 1px solid'><div style='height: 32px; margin-bottom: -10px'></div></div>"
@@ -300,7 +316,7 @@ int main()
         Page p("<style>body{margin:0}</style><div style='width:128px'><svg id=a viewBox='0 -3 300 100'></svg></div>"
                "<div id=f style='float:left'><svg id=b viewBox='0 0 30 10' style='display:block'></svg></div>");
         CHECK_EQ(p.rect("#a"), "0,0 128x42.67");
-        CHECK_EQ(p.rect("#b"), "0,45.87 300x100");
+        CHECK_EQ(p.rect("#b"), "0,42.67 300x100");  // (quirks mode: the line of the <svg> is as tall as it)
     }
     {
         // A replaced element of percentage width gives a box that shrinks to fit the width from its height and ratio
@@ -473,7 +489,7 @@ int main()
                "<span id=w></span></div>");
         CHECK_EQ(p.rect("#a"), "0,0 80x20");
         CHECK_EQ(p.rect("#b"), "0,20 50x10");
-        CHECK_EQ(p.rect("#w"), "0,32.8 60x10");  // (the line at 30, the box on its baseline)
+        CHECK_EQ(p.rect("#w"), "0,30 60x10");  // (the line at 30; quirks mode: it is as tall as the box)
     }
     {
         // Paint order: a positioned box with z-index auto makes no stacking context, so the z-index 2 box in it goes
@@ -863,8 +879,8 @@ int main()
                "<div style='display:grid;grid-template-columns:min-content min-content;justify-content:center;width:400px'>"
                "<a id=a style='display:block;min-width:10px;padding:0 5px;white-space:nowrap'><i></i></a>"
                "<a id=b style='display:block;min-width:100px;padding:0 5px'><i></i></a></div>");
-        CHECK_EQ(p.rect("#a"), "110,0 70x16");
-        CHECK_EQ(p.rect("#b"), "180,0 110x16");
+        CHECK_EQ(p.rect("#a"), "110,0 70x10");
+        CHECK_EQ(p.rect("#b"), "180,0 110x10");
     }
     {
         // A percentage height of a grid item is a part of the height of its grid area.

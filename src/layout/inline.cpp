@@ -12,6 +12,7 @@
 
 #include "base/string.hpp"
 #include "layout/layout.hpp"
+#include "dom/document.hpp"
 
 namespace webkit {
 
@@ -491,7 +492,24 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
         }
 
         // Vertical: the baseline shifts of the open inline boxes, then the extents.
+        // Quirks mode: the block's own line height counts only on a line with text or a line break, and an inline box
+        // with no text, border, padding or margin adds no height (a line of images is as tall as the images).
+        const bool quirk = ctx.doc.quirksMode;
         float ascent = strutAscent, descent = strutDescent;
+        if (quirk) {
+            // (The marker of a list item is text on its first line.)
+            const LayoutBox* item = b->anonymous && b->parent && b->parent->first == b ? b->parent : b;
+            bool strut = firstLine && item->listMarkerOutside && item->marker;
+            // (A line break counts on a line with no box: an empty line is a line of text.)
+            bool atomic = false, lineBreak = false;
+            for (std::size_t q = lineStart; q < lineEnd && !strut; ++q) {
+                strut = items[q].type == Item::Text && !(items[q].space && q >= last);
+                atomic = atomic || items[q].type == Item::Atomic;
+                lineBreak = lineBreak || items[q].type == Item::Break;
+            }
+            if (!strut && !(lineBreak && !atomic))
+                ascent = descent = 0;
+        }
         bool lineHasContent = hasContent || forced;
         std::vector<std::pair<LayoutBox*, float>> shifts;  // inline box -> its baseline shift
         std::vector<std::pair<bool, float>> edgeAligned;  // atomic boxes with vertical-align: top (true) or bottom: their heights
@@ -517,8 +535,11 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
             } else if (it.type == Item::Start) {
                 p.shift = shiftOf(it.box);
                 const Metrics m = metricsOf(ctx, *it.box->style);
-                if (it.box->padding[0] + it.box->border[0] + it.box->padding[2] + it.box->border[2] > 0 || it.width > 0)
+                const bool edges = it.box->padding[0] + it.box->border[0] + it.box->padding[2] + it.box->border[2] > 0 || it.width > 0;
+                if (edges)
                     lineHasContent = true;
+                if (quirk && it.box->padding[3] + it.box->border[3] + it.box->padding[1] + it.box->border[1] == 0)
+                    continue;
                 ascent = std::max(ascent, m.ascent + m.half - p.shift);
                 descent = std::max(descent, m.descent + m.half + p.shift);
             } else if (it.type == Item::Atomic) {

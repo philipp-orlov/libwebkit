@@ -1201,10 +1201,11 @@ const StyleSheet& userAgentStyleSheet()
 
 const StyleSheet& quirksStyleSheet()
 {
-    // Tables do not inherit these in quirks mode (as the quirks.css of browsers).
+    // Tables do not inherit these in quirks mode, and a form has a bottom margin (as the quirks.css of browsers).
     static std::shared_ptr<StyleSheet> sheet = [] {
         auto s = parseStyleSheet("table { font-weight: initial; font-style: initial; font-variant: initial; font-size: initial;"
-                                 " line-height: initial; white-space: initial; text-align: initial; }",
+                                 " line-height: initial; white-space: initial; text-align: initial; }"
+                                 " form { margin-bottom: 1em; }",
                                  Url::parse("about:blank"), staticAtoms());
         s->userAgent = true;
         return s;
