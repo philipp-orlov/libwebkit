@@ -2130,6 +2130,14 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
             return false;
         s.lineClamp = std::uint8_t(std::min(k, 255));
         return true;
+    case P::TextRendering: {
+        const int k = keyword(t, n, {"auto", "optimizespeed", "optimizelegibility", "geometricprecision"});
+        if (k < 0)
+            return false;
+        s.textRendering = std::uint8_t(k);
+        s.font = nullptr;
+        return true;
+    }
     case P::FontSizeAdjust: {
         double v = 0;
         if (n != 1 || !(isIdent(t[0], "none") || (css::parseNumber(t, n, v) && v >= 0)))
@@ -2629,6 +2637,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::FontVariantNumeric: d.fontVariantNumeric = s.fontVariantNumeric; break;
     case P::FontKerning: d.fontKerningNone = s.fontKerningNone; break;
     case P::FontSizeAdjust: d.fontSizeAdjust = s.fontSizeAdjust; break;
+    case P::TextRendering: d.textRendering = s.textRendering; break;
     case P::FontVariationSettings: d.fontVariations = s.fontVariations; break;
     case P::ColorScheme: d.colorScheme = s.colorScheme; break;
     case P::Filter:
@@ -2680,6 +2689,7 @@ void inheritFrom(ComputedStyle& d, const ComputedStyle& p)
     d.fontVariantNumeric = p.fontVariantNumeric;
     d.fontKerningNone = p.fontKerningNone;
     d.fontSizeAdjust = p.fontSizeAdjust;
+    d.textRendering = p.textRendering;
     d.fontVariations = p.fontVariations;
     d.colorScheme = p.colorScheme;
     d.dark = p.dark;
@@ -5103,8 +5113,7 @@ const std::vector<std::pair<std::string_view, std::string_view>>& unusedInitials
         {"will-change", "auto"}, {"backface-visibility", "visible"}, {"perspective", "none"}, {"perspective-origin", "50% 50%"},
         {"backdrop-filter", "none"}, {"mix-blend-mode", "normal"}, {"object-position", "50% 50%"}, {"scroll-behavior", "auto"},
         {"overscroll-behavior", "auto"}, {"overscroll-behavior-x", "auto"}, {"overscroll-behavior-y", "auto"},
-        {"touch-action", "auto"}, {"writing-mode", "horizontal-tb"}, {"text-rendering", "auto"},
-        {"font-variation-settings", "normal"}, {"font-variant-numeric", "normal"},
+        {"touch-action", "auto"}, {"writing-mode", "horizontal-tb"},         {"font-variation-settings", "normal"}, {"font-variant-numeric", "normal"},
         {"font-variant-ligatures", "normal"}, {"font-variant-caps", "normal"}, {"font-stretch", "100%"},
         {"font-optical-sizing", "auto"}, {"text-underline-offset", "auto"}, {"text-underline-position", "auto"},
         {"text-decoration-thickness", "auto"}, {"text-decoration-skip-ink", "auto"}, {"zoom", "1"}, {"transform-style", "flat"},
@@ -5385,6 +5394,10 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
         return out;
     }
     case P::FontKerning: return s.fontKerningNone ? "none" : "auto";
+    case P::TextRendering: {
+        static const char* names[] = {"auto", "optimizespeed", "optimizelegibility", "geometricprecision"};
+        return names[s.textRendering];
+    }
     case P::FontSizeAdjust: return s.fontSizeAdjust > 0 ? formatNumber(std::round(double(s.fontSizeAdjust) * 1e6) / 1e6) : "none";
     case P::FontVariantNumeric: {
         static const std::pair<const char*, const char*> kNames[] = {

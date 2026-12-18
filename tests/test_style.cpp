@@ -237,6 +237,10 @@ int main()
         Page a("<div><span>s</span><b>b</b></div>", "div { font-size-adjust: 0.7 } b { font: 20px serif }");
         CHECK_EQ(a.value("span", "font-size-adjust"), "0.7");
         CHECK_EQ(a.value("b", "font-size-adjust"), "none");
+        // text-rendering is inherited; optimizeSpeed turns kerning and ligatures off.
+        Page r("<div><span>s</span></div><p>p</p>", "div { text-rendering: optimizeSpeed }");
+        CHECK_EQ(r.value("span", "text-rendering"), "optimizespeed");
+        CHECK_EQ(r.value("p", "text-rendering"), "auto");
         // A text field that the page styles has 1px of padding (a text area: 2px); the page's own padding stays.
         Page t("<input id=a><input id=b style='border-radius: 3px'><input id=c style='border: 1px solid; padding-left: 7px'>"
                "<textarea id=d style='background: white'></textarea>", "");
