@@ -1331,6 +1331,21 @@ int main()
                          item.x == 350 && item.y == 293 && item.w == 20 && item.h == 20;
             CHECK(found == 1);
             eval(view, "r.remove(); 0");
+            // The arrows of a number field step its value (the upper half: up), and the clear button of a search
+            // field takes its value away; both tell the page.
+            eval(view, "document.body.insertAdjacentHTML('beforeend', '<input id=n type=number value=5 max=6 "
+                       "style=\"position:fixed;left:300px;top:300px;width:80px;margin:0\"><input id=q type=search value=abc "
+                       "style=\"position:fixed;left:300px;top:400px;width:100px;margin:0\">');"
+                       "window.seen = ''; n.oninput = n.onchange = q.oninput = function (e) { seen += e.type + ' ' }; 0");
+            for (float y : {304.f, 304.f, 316.f}) {
+                view.mouseDown(385, y);
+                view.mouseUp(385, y);
+            }
+            CHECK_EQ(eval(view, "n.value + ' ' + seen"), std::string("\"5 input change input change \""));
+            view.mouseDown(398, 410);
+            view.mouseUp(398, 410);
+            CHECK_EQ(eval(view, "'[' + q.value + '] ' + seen"), std::string("\"[] input change input change input \""));
+            eval(view, "n.remove(); q.remove(); 0");
         }
         CHECK_EQ(eval(view, "c.scrollTop = 50; s.getBoundingClientRect().top - c.getBoundingClientRect().top"), std::string("1"));
         CHECK(thumbs() == 1);

@@ -655,6 +655,44 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         const std::string value = r.value.str();
         Rect rect;
         std::uint32_t at = std::uint32_t(value.size());
+        if (field->hasTag(names::input) && !field->style->appearanceNone && !field->style->controlStyled && elementRect(*field, rect)) {
+            // The parts of the native look: the clear button of a search field, the arrows of a number field.
+            const std::string_view type = field->attribute(names::type);
+            const LayoutBox* fb = field->box;
+            const float fromRight = rect.x + rect.w - (cx + pageScrollX) - fb->border[1];
+            const float fontSize = field->style->fontSize;
+            const bool clear = equalsIgnoringCase(type, "search") && !value.empty() && fromRight >= 0 &&
+                               fromRight <= fb->padding[1] + searchIconSize(fontSize);
+            const bool arrows = equalsIgnoringCase(type, "number") && fromRight >= 0 && fromRight <= 1 + std::round(fontSize * 0.75f);
+            if ((clear || arrows) && !field->hasAttribute(names::readonly)) {
+                std::string next;
+                if (arrows) {
+                    // One step up for the upper half, down for the lower one, inside min and max.
+                    double v = 0, step = 1, min = -HUGE_VAL, max = HUGE_VAL;
+                    parseHtmlFloat(value, v);
+                    if (!parseHtmlFloat(field->attribute(names::step_attr), step) || step <= 0)
+                        step = 1;
+                    parseHtmlFloat(field->attribute(names::min_attr), min);
+                    parseHtmlFloat(field->attribute(names::max_attr), max);
+                    v = std::min(std::max(v + (cy + pageScrollY < rect.y + rect.h / 2 ? step : -step), min), max);
+                    next = formatNumber(v);
+                    if (next == value) {
+                        userGesture_ = false;
+                        return;
+                    }
+                }
+                Ref<Element> keep(field);
+                r.selectionStart = 0;
+                r.selectionEnd = r.caret = std::uint32_t(value.size());
+                insertIntoField(*keep, next, clear ? "deleteContentBackward" : "insertReplacementText");
+                if (gen == generation_ && arrows) {
+                    focusedValueAtFocus_ = fieldValue(*keep);
+                    fireChange(*keep);
+                }
+                userGesture_ = false;
+                return;
+            }
+        }
         if (elementRect(*field, rect))
             if (platform::Font* font = fontFor(*field->style, platform_)) {
                 const float local = cx + pageScrollX - rect.x - field->box->contentX();
