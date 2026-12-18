@@ -379,7 +379,7 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                 }
             }
             if (!fits && breakAt == std::size_t(-1) && it.type == Item::Text && it.box->style->overflowWrapAnywhere &&
-                it.length > 1) {
+                it.box->style->wraps() && it.length > 1) {
                 // An unbreakable word that does not fit: split it where it overflows.
                 LayoutBox* tb = it.box;
                 platform::Font* font = fontFor(*tb->style, ctx.platform);

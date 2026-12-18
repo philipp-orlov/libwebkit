@@ -553,6 +553,11 @@ int main()
             view.mouseUp(20, std::stof(at));
             CHECK_EQ(eval(view, "lb1.selectedIndex + lb1.value"), std::string("\"1aaaaaa\""));
         }
+        // overflow-wrap splits no word in text that does not wrap (white-space: nowrap).
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=ow1 style=\"width:40px;font-size:10px;line-height:10px;white-space:nowrap;"
+                            "overflow-wrap:anywhere\">aaaaaaaaaaaaaaaaaaaa</div><div id=ow2 style=\"width:40px;font-size:10px;line-height:10px;"
+                            "overflow-wrap:anywhere\">aaaaaaaaaaaaaaaaaaaa</div>'; [ow1.offsetHeight, ow2.offsetHeight].join()"),
+                 std::string("\"10,30\""));
         // A box at the top of its line (vertical-align: top) adds no room for a baseline: the line is as tall as the box.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=vt1><span style=\"display:inline-block;width:20px;height:90px;vertical-align:top\">a</span>"
                             "<span style=\"display:inline-block;width:20px;height:90px;vertical-align:top\"></span></div>'; vt1.offsetHeight"),
