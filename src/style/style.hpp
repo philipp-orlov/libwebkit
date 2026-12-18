@@ -362,10 +362,11 @@ struct ComputedStyle
     const char* fontFeatures = nullptr;  ///< font-feature-settings as "tag=value,tag=value"; null: normal
     const char* fontVariantNumeric = nullptr;  ///< font-variant-numeric as features ("tnum=1,zero=1"); null: normal
     const char* fontVariations = nullptr;      ///< font-variation-settings as "@wght=450,@opsz=14"; null: normal
+    bool fontKerningNone = false;              ///< font-kerning: none (auto and normal: the font kerns)
     /// The features and variations of the font, for platform::FontDescription::features (the later entries win).
     std::string fontFeatureText() const
     {
-        std::string out;
+        std::string out = fontKerningNone ? "kern=0" : "";
         for (const char* part : {fontVariantNumeric, fontFeatures, fontVariations}) {
             if (part)
                 out += (out.empty() ? "" : ",") + std::string(part);

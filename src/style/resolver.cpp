@@ -2128,6 +2128,12 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
             return false;
         s.lineClamp = std::uint8_t(std::min(k, 255));
         return true;
+    case P::FontKerning:
+        if (n != 1 || !(isIdent(t[0], "auto") || isIdent(t[0], "normal") || isIdent(t[0], "none")))
+            return false;
+        s.fontKerningNone = isIdent(t[0], "none");
+        s.font = nullptr;
+        return true;
     case P::FontVariantNumeric: {
         // normal, or keywords: kept as the OpenType features they turn on.
         static const std::pair<const char*, const char*> kFeatures[] = {
@@ -2611,6 +2617,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::TabSize: d.tabSize = s.tabSize; break;
     case P::FontFeatureSettings: d.fontFeatures = s.fontFeatures; break;
     case P::FontVariantNumeric: d.fontVariantNumeric = s.fontVariantNumeric; break;
+    case P::FontKerning: d.fontKerningNone = s.fontKerningNone; break;
     case P::FontVariationSettings: d.fontVariations = s.fontVariations; break;
     case P::ColorScheme: d.colorScheme = s.colorScheme; break;
     case P::Filter:
@@ -2660,6 +2667,7 @@ void inheritFrom(ComputedStyle& d, const ComputedStyle& p)
     d.textBoxEdgeUnder = p.textBoxEdgeUnder;
     d.fontFeatures = p.fontFeatures;
     d.fontVariantNumeric = p.fontVariantNumeric;
+    d.fontKerningNone = p.fontKerningNone;
     d.fontVariations = p.fontVariations;
     d.colorScheme = p.colorScheme;
     d.dark = p.dark;
@@ -5019,7 +5027,7 @@ const std::vector<std::pair<std::string_view, std::string_view>>& unusedInitials
         {"overscroll-behavior", "auto"}, {"overscroll-behavior-x", "auto"}, {"overscroll-behavior-y", "auto"},
         {"touch-action", "auto"}, {"writing-mode", "horizontal-tb"}, {"text-rendering", "auto"},
         {"font-variation-settings", "normal"}, {"font-variant-numeric", "normal"},
-        {"font-variant-ligatures", "normal"}, {"font-variant-caps", "normal"}, {"font-stretch", "100%"}, {"font-kerning", "auto"},
+        {"font-variant-ligatures", "normal"}, {"font-variant-caps", "normal"}, {"font-stretch", "100%"},
         {"font-optical-sizing", "auto"}, {"text-underline-offset", "auto"}, {"text-underline-position", "auto"},
         {"text-decoration-thickness", "auto"}, {"text-decoration-skip-ink", "auto"}, {"zoom", "1"}, {"transform-style", "flat"},
         {"transform-box", "view-box"}, {"empty-cells", "show"}, {"scrollbar-gutter", "auto"},
@@ -5298,6 +5306,7 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
         }
         return out;
     }
+    case P::FontKerning: return s.fontKerningNone ? "none" : "auto";
     case P::FontVariantNumeric: {
         static const std::pair<const char*, const char*> kNames[] = {
             {"lnum", "lining-nums"}, {"onum", "oldstyle-nums"}, {"pnum", "proportional-nums"}, {"tnum", "tabular-nums"},

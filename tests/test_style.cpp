@@ -220,6 +220,15 @@ int main()
         CHECK_EQ(span->style->fontFeatureText(), "tnum=1,zero=1,ss01=1,@wght=450,@opsz=20");
     }
     {
+        // font-kerning: none is inherited and turns the kern feature of the font off.
+        Page p("<div><span>s</span></div><p>p</p>", "div { font-kerning: none } p { font-kerning: normal }");
+        CHECK_EQ(p.value("span", "font-kerning"), "none");
+        CHECK_EQ(p.value("p", "font-kerning"), "auto");
+        Element* span = nullptr;
+        querySelector(*p.doc, "span", span);
+        CHECK_EQ(span->style->fontFeatureText(), "kern=0");
+    }
+    {
         // The number 0 is a line height of zero, not "normal"; a child inherits it.
         Page p("<div><span>s</span></div>", "div { line-height: 0 }");
         CHECK_EQ(p.value("div", "line-height"), "0px");

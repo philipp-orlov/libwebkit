@@ -246,7 +246,8 @@ private:
             keys[n] = kCTStrokeWidthAttributeName;
             values[n++] = stroke.ref;
         }
-        if (letterSpacing != 0) {
+        // (A kern attribute, also one of 0, turns the kerning of the font off: font-kerning: none comes as "kern=0".)
+        if (letterSpacing != 0 || description.features.find("kern=0") != std::string::npos) {
             const CGFloat k = letterSpacing;
             kern.ref = CFNumberCreate(nullptr, kCFNumberCGFloatType, &k);
             keys[n] = kCTKernAttributeName;
