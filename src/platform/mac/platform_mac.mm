@@ -176,18 +176,66 @@ public:
             }
         }
     }
-    ~MacFont() override { CFRelease(font_); }
+    ~MacFont() override
+    {
+        for (auto& entry : lines_)
+            CFRelease(entry.second);
+        CFRelease(font_);
+    }
 
     CTFontRef font() const { return font_; }
 
-    CTLineRef line(std::string_view utf8, CGColorRef color, float letterSpacing) const
+    /// The text as a line of glyphs (retained: release it). It draws in the fill color of the context. The font keeps
+    /// the lines that it made: layout measures each word, and each frame draws the same text again, and to make a line
+    /// (shaping, kerning) costs much more than to draw it.
+    CTLineRef line(std::string_view utf8, float letterSpacing) const
+    {
+        if (description.size <= 0)
+            return nullptr;
+        std::string key(reinterpret_cast<const char*>(&letterSpacing), sizeof letterSpacing);
+        key.append(utf8.data(), utf8.size());
+        std::lock_guard<std::mutex> lock(linesMutex_);
+        auto found = lines_.find(key);
+        if (found != lines_.end())
+            return static_cast<CTLineRef>(CFRetain(found->second));
+        CTLineRef made = makeLine(utf8, letterSpacing);
+        if (!made)
+            return nullptr;
+        if (lines_.size() >= kMaxLines) {
+            for (auto& entry : lines_)
+                CFRelease(entry.second);
+            lines_.clear();
+        }
+        lines_.emplace(std::move(key), made);
+        return static_cast<CTLineRef>(CFRetain(made));
+    }
+
+    float measure(std::string_view utf8) override
+    {
+        if (utf8.empty())
+            return 0;
+        CF<CTLineRef> l(line(utf8, 0));
+        return l ? float(CTLineGetTypographicBounds(l, nullptr, nullptr, nullptr)) : 0;
+    }
+
+    std::size_t offsetForX(std::string_view utf8, float x) override
+    {
+        CF<CTLineRef> l(line(utf8, 0));
+        if (!l)
+            return 0;
+        const CFIndex index = CTLineGetStringIndexForPosition(l, CGPointMake(x, 0));
+        return index == kCFNotFound ? utf8.size() : utf8Offset(utf8, index);
+    }
+
+private:
+    CTLineRef makeLine(std::string_view utf8, float letterSpacing) const
     {
         CF<CFStringRef> text(makeString(utf8));
-        if (!text || description.size <= 0)
+        if (!text)
             return nullptr;
-        const void* keys[4] = {kCTFontAttributeName, nullptr, nullptr, nullptr};
-        const void* values[4] = {font_, nullptr, nullptr, nullptr};
-        CFIndex n = 1;
+        const void* keys[4] = {kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, nullptr, nullptr};
+        const void* values[4] = {font_, kCFBooleanTrue, nullptr, nullptr};
+        CFIndex n = 2;
         CF<CFNumberRef> kern(nullptr), stroke(nullptr);
         letterSpacing += bold_;
         if (bold_ > 0) {
@@ -197,10 +245,6 @@ public:
             stroke.ref = CFNumberCreate(nullptr, kCFNumberCGFloatType, &width);
             keys[n] = kCTStrokeWidthAttributeName;
             values[n++] = stroke.ref;
-        }
-        if (color) {
-            keys[n] = kCTForegroundColorAttributeName;
-            values[n++] = color;
         }
         if (letterSpacing != 0) {
             const CGFloat k = letterSpacing;
@@ -214,26 +258,11 @@ public:
         return CTLineCreateWithAttributedString(s);
     }
 
-    float measure(std::string_view utf8) override
-    {
-        if (utf8.empty())
-            return 0;
-        CF<CTLineRef> l(line(utf8, nullptr, 0));
-        return l ? float(CTLineGetTypographicBounds(l, nullptr, nullptr, nullptr)) : 0;
-    }
-
-    std::size_t offsetForX(std::string_view utf8, float x) override
-    {
-        CF<CTLineRef> l(line(utf8, nullptr, 0));
-        if (!l)
-            return 0;
-        const CFIndex index = CTLineGetStringIndexForPosition(l, CGPointMake(x, 0));
-        return index == kCFNotFound ? utf8.size() : utf8Offset(utf8, index);
-    }
-
-private:
     CTFontRef font_;
     float bold_ = 0;
+    static constexpr std::size_t kMaxLines = 4096;  ///< then the font starts again with none
+    mutable std::mutex linesMutex_;
+    mutable std::unordered_map<std::string, CTLineRef> lines_;  ///< by the letter spacing and the text
 };
 
 class MacFonts final : public FontBackend
@@ -806,10 +835,12 @@ public:
         if (!stroke && paint.kind == CanvasPaint::Kind::Color) {
             // Core Text draws it: color glyphs (emoji) as well.
             CF<CGColorRef> color(canvasColor(paint.color));
-            CF<CTLineRef> line(mac->line(utf8, color, 0));
+            CF<CTLineRef> line(mac->line(utf8, 0));
             if (!line)
                 return;
             draw(state, [&] {
+                CGContextSetFillColorWithColor(context_, color);
+                CGContextSetStrokeColorWithColor(context_, color);
                 CGContextSetTextMatrix(context_, CGAffineTransformMakeScale(1, -1));
                 CGContextSetTextPosition(context_, x, y);
                 CTLineDraw(line, context_);
@@ -817,7 +848,7 @@ public:
             return;
         }
         // The outlines of the glyphs, as a path to stroke or to fill with a gradient or a pattern.
-        CF<CTLineRef> line(mac->line(utf8, nullptr, 0));
+        CF<CTLineRef> line(mac->line(utf8, 0));
         if (!line)
             return;
         CF<CGMutablePathRef> outlines(CGPathCreateMutable());
@@ -1336,10 +1367,12 @@ void drawText(CGContextRef context, const DisplayList& list, const DisplayItem& 
     if (!font || it.textLength == 0)
         return;
     CF<CGColorRef> color(makeColor(it.color));
-    CF<CTLineRef> line(font->line(list.textOf(it), color, it.letterSpacing));
+    CF<CTLineRef> line(font->line(list.textOf(it), it.letterSpacing));
     if (!line)
         return;
     CGContextSaveGState(context);
+    CGContextSetFillColorWithColor(context, color);
+    CGContextSetStrokeColorWithColor(context, color);  // (the stroke of a bold that the font does not have)
     CGContextSetShouldSmoothFonts(context, it.smooth);
     CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
     CGContextSetTextPosition(context, it.x, it.y);
