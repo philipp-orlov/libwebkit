@@ -3355,8 +3355,22 @@ void Bindings::Impl::installNodes()
         // document.open() of a document that has loaded: the next write gives the document its new content.
         method(p, "open", [this, docThis](CallInfo& c) -> Value {
             Document& d = docThis(c);
-            if (&d == &host.document() && d.readyState == ReadyState::Complete)
+            if (&d == &host.document() && d.readyState == ReadyState::Complete) {
                 reopened = true;
+                // The listeners of the document and of its window go (the nodes go with the next write).
+                for (EventTarget* t : {static_cast<EventTarget*>(&d), static_cast<EventTarget*>(windowTarget)}) {
+                    if (!t->hasListeners())
+                        continue;
+                    for (Listener& l : t->listeners()) {
+                        if (l.removed)
+                            continue;
+                        l.removed = true;
+                        self.releaseListener(*t, l);
+                    }
+                    if (!dispatching())
+                        compactListeners(*t);
+                }
+            }
             return c.thisValue();
         }, 0);
         method(p, "close", [](CallInfo&) { return Value::undefined(); });

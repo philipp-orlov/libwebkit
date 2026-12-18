@@ -764,12 +764,17 @@ int main()
                  std::string("\"written,42,true,false\""));
         CHECK(runUntil([&] { return painted("written"); }, 2000));
         // document.open() of the loaded document: the next write is the whole new document, and its scripts run.
+        eval(view, "window.old = 0; w.contentWindow.addEventListener('gone', () => ++old);"
+                   " w.contentDocument.addEventListener('gone', () => ++old); w.contentDocument.dispatchEvent(new w.contentWindow.Event('gone', {bubbles: true})); 0");
+        CHECK_EQ(eval(view, "old"), std::string("2"));
         CHECK_EQ(eval(view, "const wd = w.contentDocument; wd.open(); wd.write('<head><title>W</title></head><body class=k><p id=np>new"
                             " content</p><script>window.again = document.body.className + document.title<\\/script>'); wd.close();"
                             " [wd === w.contentDocument, wd.getElementById('wp'), wd.getElementById('np').textContent,"
                             " w.contentWindow.again, w.contentWindow.inner].join()"),
                  std::string("\"true,,new content,kW,42\""));
         CHECK(runUntil([&] { return painted("new content") && !painted("written"); }, 2000));
+        // (document.open() removed the listeners of the document and of its window.)
+        CHECK_EQ(eval(view, "wd.dispatchEvent(new w.contentWindow.Event('gone', {bubbles: true})); old"), std::string("2"));
         // A listener and a timer of the frame's window, set from the page.
         eval(view, "window.heard = []; w.contentWindow.addEventListener('ping', (e) => heard.push(e.type));"
                    " w.contentWindow.dispatchEvent(new w.contentWindow.Event('ping'));"
