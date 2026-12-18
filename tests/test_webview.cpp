@@ -553,6 +553,14 @@ int main()
             view.mouseUp(20, std::stof(at));
             CHECK_EQ(eval(view, "lb1.selectedIndex + lb1.value"), std::string("\"1aaaaaa\""));
         }
+        // A width in percent on a cell gives its column that part of the table: in a fixed layout (the first row) and
+        // in an auto layout.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<table id=pt1 style=\"table-layout:fixed;width:400px;border-spacing:0\"><tr>"
+                            "<td style=\"width:40%;padding:0\"></td><td style=\"padding:0\"></td><td style=\"width:100px;padding:0\"></td></tr></table>"
+                            "<table id=pt2 style=\"width:400px;border-spacing:0\"><tr><td style=\"width:25%;padding:0\">a</td>"
+                            "<td style=\"padding:0\">b</td></tr></table>';"
+                            "[...pt1.rows[0].cells, ...pt2.rows[0].cells].map((c) => c.offsetWidth).join()"),
+                 std::string("\"160,140,100,100,300\""));
         // overflow-wrap splits no word in text that does not wrap (white-space: nowrap).
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=ow1 style=\"width:40px;font-size:10px;line-height:10px;white-space:nowrap;"
                             "overflow-wrap:anywhere\">aaaaaaaaaaaaaaaaaaaa</div><div id=ow2 style=\"width:40px;font-size:10px;line-height:10px;"

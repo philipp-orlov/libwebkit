@@ -215,6 +215,15 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
         sumMax += maxs[std::size_t(k)];
     }
     const float spacing = hs * float(n + 1);
+    // A width in percent on a cell of one column: that part of the table's width goes to the column (auto layout).
+    std::vector<float> percents(std::size_t(n), 0);
+    bool anyPercent = false;
+    if (!s.tableLayoutFixed)
+        for (const Cell& cell : g.cells)
+            if (const Length& w = cell.box->style->width; cell.colSpan == 1 && w.kind == Length::Percent && w.percent > 0) {
+                percents[std::size_t(cell.c)] = std::max(percents[std::size_t(cell.c)], w.percent);
+                anyPercent = true;
+            }
 
     // The table's width: specified, or the columns' preferred width within the space.
     resolveBoxModel(ctx, b, space.width);
@@ -223,7 +232,22 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
     if (autoWidth) {
         const float available = space.width - b->margin[1] - b->margin[3];
         b->minContent = sumMin + spacing + extras;
-        b->maxContent = sumMax + spacing + extras;
+        // The preferred width: each column with a percent is that part of it, and the other columns fit in the rest.
+        float preferred = sumMax;
+        if (anyPercent) {
+            float percentSum = 0, restMax = 0;
+            for (int k = 0; k < n; ++k) {
+                if (percents[std::size_t(k)] > 0) {
+                    percentSum += percents[std::size_t(k)];
+                    preferred = std::max(preferred, maxs[std::size_t(k)] * 100 / percents[std::size_t(k)]);
+                } else {
+                    restMax += maxs[std::size_t(k)];
+                }
+            }
+            if (restMax > 0)
+                preferred = percentSum < 100 ? std::max(preferred, restMax * 100 / (100 - percentSum)) : std::max(preferred, available);
+        }
+        b->maxContent = preferred + spacing + extras;
         for (LayoutBox* cap : g.captions) {
             intrinsicWidths(ctx, cap);
             b->minContent = std::max(b->minContent, cap->minContent + extras);
@@ -253,8 +277,61 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
     const float inner = b->w - extras;
     const float avail = std::max(0.f, inner - spacing);
 
+    if (anyPercent) {
+        // The columns with a percent have that part of the width (at least their content, and 100% in all).
+        float budget = 100, percentWidth = 0, otherMin = 0;
+        std::vector<float> wanted(std::size_t(n), 0);
+        for (int k = 0; k < n; ++k) {
+            const std::size_t i = std::size_t(k);
+            if (percents[i] > 0) {
+                const float part = std::min(percents[i], budget);
+                budget -= part;
+                wanted[i] = avail * part / 100;
+                percentWidth += wanted[i];
+            } else {
+                otherMin += mins[i];
+            }
+        }
+        // (With the least widths of the other columns they can be too much: then they share what is left.)
+        const float scale = percentWidth + otherMin > avail && percentWidth > 0 ? std::max(0.f, avail - otherMin) / percentWidth : 1;
+        sumMin = sumMax = 0;
+        for (int k = 0; k < n; ++k) {
+            const std::size_t i = std::size_t(k);
+            if (percents[i] > 0)
+                mins[i] = maxs[i] = fixedWidths[i] = std::max(mins[i], wanted[i] * scale);
+            sumMin += mins[i];
+            sumMax += maxs[i];
+        }
+    }
     std::vector<float> cols(std::size_t(n), 0);
     if (s.tableLayoutFixed && !autoWidth) {
+        // The cells of the first row give widths too: a part of the table's width in percent, and the width of a cell
+        // over more than one column, in equal parts. (A <col> and a cell of one column with a length are in already.)
+        for (const Cell& cell : g.cells) {
+            if (cell.r != 0)
+                continue;
+            const Length& w = cell.box->style->width;
+            float width = -1;
+            if (w.kind == Length::Percent)
+                width = avail * w.percent / 100;
+            else if (w.kind == Length::Fixed && cell.colSpan > 1)
+                width = w.px + (cell.box->style->boxSizing == BoxSizing::ContentBox ? horizontalExtras(cell.box) : 0);
+            if (width < 0)
+                continue;
+            for (int k = cell.c; k < cell.c + cell.colSpan; ++k)
+                if (fixedWidths[std::size_t(k)] < 0)
+                    fixedWidths[std::size_t(k)] = width / float(cell.colSpan);
+        }
+        // (Percents over 100% in all: they share the width in their proportions.)
+        float percentSet = 0;
+        for (const Cell& cell : g.cells)
+            if (cell.r == 0 && cell.box->style->width.kind == Length::Percent)
+                percentSet += avail * cell.box->style->width.percent / 100;
+        if (percentSet > avail)
+            for (const Cell& cell : g.cells)
+                if (cell.r == 0 && cell.box->style->width.kind == Length::Percent)
+                    for (int k = cell.c; k < cell.c + cell.colSpan; ++k)
+                        fixedWidths[std::size_t(k)] *= avail / percentSet;
         float set = 0;
         int unset = 0;
         for (int k = 0; k < n; ++k) {
@@ -277,7 +354,7 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
                 flexibleMax += maxs[std::size_t(k)];
         for (int k = 0; k < n; ++k) {
             cols[std::size_t(k)] = maxs[std::size_t(k)];
-            if (!autoWidth && extra > 0) {
+            if ((!autoWidth || anyPercent) && extra > 0) {
                 if (flexibleMax > 0) {
                     if (fixedWidths[std::size_t(k)] < 0)
                         cols[std::size_t(k)] += extra * maxs[std::size_t(k)] / flexibleMax;
