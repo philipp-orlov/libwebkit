@@ -3646,6 +3646,21 @@ struct StyleResolver::Impl
         c.lc.rootFontSize = rootFontSize;
         c.lc.viewportWidth = env.media.width;
         c.lc.viewportHeight = env.media.height;
+        // The container query units: the size of the nearest query container in the last layout (a container of the
+        // inline size only has no height to give).
+        if (usesContainers && env.containers) {
+            for (const Element* q = queryContainer(element, std::string()); q; q = queryContainer(*q, std::string())) {
+                auto it = env.containers->find(q);
+                if (it == env.containers->end())
+                    continue;
+                if (c.lc.containerWidth < 0)
+                    c.lc.containerWidth = it->second.width;
+                if (q->style->containerType == ContainerType::Size) {
+                    c.lc.containerHeight = it->second.height;
+                    break;
+                }
+            }
+        }
         std::bitset<css::kLonghandCount> specified;
 
         auto run = [&](PropertyId id) {
@@ -3923,6 +3938,9 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
     if (!hintText.empty())
         hints.reset(css::parseDeclarationBlock(hintText, m.doc));
     ComputedStyle* style = m.compute(element, parent, m.matched, element.inlineStyle(), hints.get(), false);
+    // (A container without @container rules too: the container query units need its size.)
+    if (style->containerType != ContainerType::Normal)
+        m.usesContainers = true;
     if (m.env.animator) {
         const std::vector<const RuleRef*> matched = m.matched;  // (compute reuses the list)
         m.env.animator->animate(element, *style, m.arena, [&](std::string_view name, StyleAnimator::Keyframes& out) {

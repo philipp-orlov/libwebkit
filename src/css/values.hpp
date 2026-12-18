@@ -36,6 +36,8 @@ struct LengthContext
     float rootFontSize = 16;  ///< rem
     float viewportWidth = 800;
     float viewportHeight = 600;
+    float containerWidth = -1;   ///< cqw, cqi: of the nearest query container; negative: the viewport's
+    float containerHeight = -1;  ///< cqh, cqb
     float lineHeight = 19.2f; ///< lh
 };
 

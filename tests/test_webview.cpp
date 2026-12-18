@@ -433,6 +433,13 @@ int main()
             CHECK(bars() == 1);
             eval(view, "nb.remove(); 0");
         }
+        // The container query units take the size of the nearest query container; without one, the viewport's.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"container-type:inline-size;width:300px\"><p id=cq1 style=\"font-size:10cqw;width:50cqi;margin:0\">a</p>"
+                            "<div style=\"container-type:size;width:200px;height:80px\"><p id=cq2 style=\"width:50cqw;height:50cqh;font-size:10cqmin\">b</p></div></div>"
+                            "<p id=cq3 style=\"width:10cqw\">c</p>';"
+                            "const cs1 = getComputedStyle(cq1), cs2 = getComputedStyle(cq2);"
+                            "[cs1.fontSize, cs1.width, cs2.width, cs2.height, cs2.fontSize, getComputedStyle(cq3).width].join()"),
+                 std::string("\"30px,150px,100px,40px,8px,80px\""));
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),

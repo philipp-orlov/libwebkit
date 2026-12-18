@@ -513,6 +513,14 @@ float unitToPx(Unit unit, float v, const LengthContext& c)
     case Unit::Vh: return v * c.viewportHeight / 100;
     case Unit::Vmin: return v * std::min(c.viewportWidth, c.viewportHeight) / 100;
     case Unit::Vmax: return v * std::max(c.viewportWidth, c.viewportHeight) / 100;
+    case Unit::Cqw:
+    case Unit::Cqh:
+    case Unit::Cqmin:
+    case Unit::Cqmax: {
+        const float w = c.containerWidth < 0 ? c.viewportWidth : c.containerWidth;
+        const float h = c.containerHeight < 0 ? c.viewportHeight : c.containerHeight;
+        return v / 100 * (unit == Unit::Cqw ? w : unit == Unit::Cqh ? h : unit == Unit::Cqmin ? std::min(w, h) : std::max(w, h));
+    }
     case Unit::Pt: return v * 4 / 3;
     case Unit::Pc: return v * 16;
     case Unit::In: return v * 96;

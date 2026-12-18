@@ -459,8 +459,8 @@ Unit unitFromName(std::string_view n)
                                   {"ms", Unit::Ms},     {"fr", Unit::Fr},     {"dppx", Unit::Dppx}, {"x", Unit::Dppx},
                                   {"dpi", Unit::Dpi},   {"dpcm", Unit::Dpcm}, {"lh", Unit::Lh},     {"svw", Unit::Vw},
                                   {"lvw", Unit::Vw},    {"dvw", Unit::Vw},    {"svh", Unit::Vh},    {"lvh", Unit::Vh},
-                                  {"dvh", Unit::Vh},    {"cqw", Unit::Vw},    {"cqh", Unit::Vh},    {"rlh", Unit::Lh},
-                                  {"cqi", Unit::Vw},    {"cqb", Unit::Vh},    {"svmin", Unit::Vmin}, {"dvmin", Unit::Vmin},
+                                  {"dvh", Unit::Vh},    {"cqw", Unit::Cqw},   {"cqh", Unit::Cqh},    {"rlh", Unit::Lh},
+                                  {"cqi", Unit::Cqw},   {"cqb", Unit::Cqh},   {"cqmin", Unit::Cqmin}, {"cqmax", Unit::Cqmax},    {"svmin", Unit::Vmin}, {"dvmin", Unit::Vmin},
                                   {"svmax", Unit::Vmax}, {"dvmax", Unit::Vmax}, {"ic", Unit::Ch},   {"cap", Unit::Ex}};
     for (const Entry& e : table)
         if (equalsIgnoringCase(n, e.name))

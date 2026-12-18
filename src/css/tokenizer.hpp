@@ -54,6 +54,10 @@ enum class Unit : std::uint8_t
     Vh,
     Vmin,
     Vmax,
+    Cqw,  ///< also cqi
+    Cqh,  ///< also cqb
+    Cqmin,
+    Cqmax,
     Pt,
     Pc,
     In,
