@@ -1052,6 +1052,22 @@ int main()
                             " [sr.evaluate('typeof document + typeof window + typeof Array'), twice((n) => n),"
                             " (() => { try { sr.evaluate('({})'); } catch (e) { return e instanceof TypeError; } })()].join()"),
                  std::string("\"undefinedundefinedfunction,42,true\""));
+        // A frame has an empty document (about:blank, of the origin of its parent) until its own comes; that document
+        // gives no load event and no history entry.
+        CHECK_EQ(eval(view, "window.bf = document.createElement('iframe'); bf.src = '" + base + "/second'; window.bfLoads = 0;"
+                            " bf.onload = () => bfLoads++; document.body.append(bf);"
+                            " [bf.contentDocument.URL, bf.contentDocument.readyState, bf.contentWindow.origin === origin,"
+                            " bf.contentDocument.body.childNodes.length].join()"),
+                 std::string("\"about:blank,complete,true,0\""));
+        CHECK(runUntil([&] { return eval(view, "bfLoads") == "1"; }, 3000));
+        CHECK_EQ(eval(view, "[bfLoads, bf.contentDocument.URL.endsWith('/second'), bf.contentWindow.history.length].join()"),
+                 std::string("\"1,true,1\""));
+        // A property that a script gave the window of the frame while it showed the empty document is there after.
+        eval(view, "window.bg = document.createElement('iframe'); bg.src = '" + base + "/second'; window.bgLoads = 0;"
+                   " bg.onload = () => bgLoads++; document.body.append(bg); bg.contentWindow.kept = 7; 0");
+        CHECK(runUntil([&] { return eval(view, "bgLoads") == "1"; }, 3000));
+        CHECK_EQ(eval(view, "bg.contentWindow.kept"), std::string("7"));
+        eval(view, "bf.remove(); bg.remove(); 0");
         // importValue loads a module into the shadow realm and gives one of its exports; a missing export rejects.
         eval(view, "window.iv = []; sr.importValue('" + base + "/dep.js', 'v').then((v) => iv.push(v), (e) => iv.push('E' + e));"
                    " sr.importValue('" + base + "/dep.js', 'none').then((v) => iv.push(v), (e) => iv.push(e instanceof TypeError)); 0");

@@ -140,6 +140,8 @@ public:
     virtual std::vector<std::uint64_t> childFrameIds() { return {}; }
     /// The URL of the document, empty before the first one.
     virtual std::string frameUrl() { return {}; }
+    /// (A frame) it shows the empty document that it has until its own comes.
+    virtual bool frameInitialBlank() { return false; }
     /// The bindings of the document: a message from another frame goes to them.
     virtual Bindings* scriptBindings() { return nullptr; }
     /// The bindings of the parent frame when its document has the origin of this one: the two documents then share a

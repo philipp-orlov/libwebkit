@@ -283,7 +283,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         const Url& u = host.document().url;
         return Value(u.scheme == "https" || u.scheme == "file" || u.host == "localhost" || u.host == "127.0.0.1");
     });
-    accessor(g, "origin", [this](CallInfo&) { return str(host.document().url.origin()); });
+    accessor(g, "origin", [this](CallInfo&) { return str(originUrl().origin()); });
     accessor(g, "innerWidth", [this](CallInfo&) { return Value(double(host.viewportWidth())); });
     accessor(g, "innerHeight", [this](CallInfo&) { return Value(double(host.viewportHeight())); });
     accessor(g, "outerWidth", [this](CallInfo&) { return Value(double(host.viewportWidth())); });
@@ -402,7 +402,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
     // Frames (prelude.js): the pages of the frames by id, and messages to them.
     method(g, "__frameSelf", [this](CallInfo&) { return Value(double(host.frameId())); });
     method(g, "__frameInfo", [this](CallInfo& c) -> Value {
-        // [parent, top, frame count, URL] of the frame, or null when it went.
+        // [parent, top, frame count, URL, shows its first empty document] of the frame, or null when it went.
         ScriptHost* f = frameHost(std::uint64_t(c.arg(0).toDouble()));
         if (!f)
             return Value::null();
@@ -414,6 +414,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         r.push(Value(double(top)));
         r.push(Value(double(f->childFrameIds().size())));
         r.push(str(f->frameUrl()));
+        r.push(Value(f->frameInitialBlank()));
         return r;
     }, 1);
     method(g, "__frameChildren", [this](CallInfo& c) -> Value {

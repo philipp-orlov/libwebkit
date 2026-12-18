@@ -453,7 +453,7 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
     rq.body = request.httpBody;
     if (doc_ && doc_->url.isHttp())
         rq.referrer = doc_->url.withoutFragment();
-    else if (!doc_ && parent_ && parent_->doc_ && parent_->doc_->url.isHttp())
+    else if ((!doc_ || replaceBlank_) && parent_ && parent_->doc_ && parent_->doc_->url.isHttp())
         rq.referrer = parent_->doc_->url.withoutFragment();  // (the first load of a frame)
     rq.credentials = true;
     rq.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
@@ -640,7 +640,7 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
         restoreY_ = old.scrollY;
         old.document = generation_;
         old.item.url = url.href();
-    } else if ((replace || type == NavigationType::Reload) && history.current_ >= 0) {
+    } else if ((replace || replaceBlank_ || type == NavigationType::Reload) && history.current_ >= 0) {
         e.state = type == NavigationType::Reload ? history.entries_[std::size_t(history.current_)].state : std::string();
         history.entries_[std::size_t(history.current_)] = e;
     } else {
@@ -650,6 +650,7 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
             history.entries_.erase(history.entries_.begin());
         history.current_ = int(history.entries_.size()) - 1;
     }
+    replaceBlank_ = false;
 
     navigation.url = url.href();
     progress = 0.5;
@@ -2417,6 +2418,7 @@ void Page::startFrame(Element& iframe)
             lazyFrames_.emplace_back(&iframe);
         return;
     }
+    const bool created = !page;
     if (!page) {
         frames_.push_back(Frame{Ref<Element>(&iframe), std::make_unique<Page>(view_, config_, this, &iframe)});
         page = frames_.back().page.get();
@@ -2429,6 +2431,13 @@ void Page::startFrame(Element& iframe)
     if (iframe.hasAttribute(names::srcdoc)) {
         page->loadHtml(std::string(iframe.attribute(names::srcdoc)), doc_->url);
     } else if (url.valid && url.scheme != "javascript" && url.href() != "about:blank") {
+        if (created) {
+            // A new frame has an empty document (about:blank) until its own comes: scripts find a document in it.
+            page->initialBlank_ = true;
+            page->loadHtml(std::string(), Url::parse("about:blank"));
+            page->initialBlank_ = false;
+            page->replaceBlank_ = true;
+        }
         page->load(URLRequest(url.href()), NavigationType::Other);
     } else {
         page->loadHtml(std::string(), Url::parse("about:blank"));
@@ -2497,7 +2506,7 @@ void Page::sizeFrames()
 
 void Page::frameDone()
 {
-    if (!parent_ || !owner_)
+    if (!parent_ || !owner_ || initialBlank_)
         return;
     Page* parent = parent_;
     Ref<Element> owner(owner_);

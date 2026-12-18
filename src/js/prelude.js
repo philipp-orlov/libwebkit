@@ -2899,15 +2899,20 @@ define('Worker', Worker);
     const ownKeys = new Set(['postMessage', 'parent', 'top', 'frames', 'self', 'window', 'globalThis', 'closed']);
     // The methods of an event target ask for the target as `this`: the proxy is none.
     const targetMethods = new Set(['addEventListener', 'removeEventListener', 'dispatchEvent']);
-    // Listeners that a script gave the window of a frame whose document has not come yet, by frame: the window of the
-    // first document of this origin gets them (the document tells this window when it is there).
+    // Listeners and properties that a script gave the window of a frame whose document has not come yet (the frame
+    // shows its first, empty document), by frame: the window of the first document of this origin gets them (the
+    // document tells this window when it is there). In a browser that window is the same object.
     const waiting = new Map();
+    const carried = new Map();
+    const blank = (id) => { const i = N.info(id); return !i || i[4]; };
     hidden(global, '__frameReady', (id) => {
-        const list = waiting.get(id);
-        const g = list && N.win(id);
+        const g = !blank(id) && N.win(id);
         if (!g) return;
+        const list = waiting.get(id), props = carried.get(id);
         waiting.delete(id);
-        for (const args of list) g.addEventListener(...args);
+        carried.delete(id);
+        if (props) for (const [k, v] of props) g[k] = v;
+        if (list) for (const args of list) g.addEventListener(...args);
     });
     const selfId = N.self ? N.self() : 0;
     const proxies = new Map();
@@ -2990,7 +2995,7 @@ define('Worker', Worker);
             get(t, k) {
                 if (isIndex(k)) return frameAt(id, +k);
                 const g = N.win(id);
-                if (!g || ownKeys.has(k)) return Reflect.get(t, k);
+                if (!g || ownKeys.has(k) || ((k === 'addEventListener' || k === 'removeEventListener') && blank(id))) return Reflect.get(t, k);
                 const v = g[k];
                 if (typeof v !== 'function' || !targetMethods.has(k)) return v;
                 let b = bound.get(k);
@@ -3001,6 +3006,7 @@ define('Worker', Worker);
                 const g = N.win(id);
                 if (!g) return Reflect.set(t, k, v);
                 g[k] = v;
+                if (blank(id)) (carried.get(id) ?? carried.set(id, new Map()).get(id)).set(k, v);
                 return true;
             },
             has(t, k) {

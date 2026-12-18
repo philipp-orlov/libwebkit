@@ -144,6 +144,7 @@ public:
     std::uint64_t frameIdOf(Element& iframe) override;
     std::vector<std::uint64_t> childFrameIds() override;
     std::string frameUrl() override { return doc_ ? doc_->url.href() : std::string(); }
+    bool frameInitialBlank() override { return replaceBlank_ || initialBlank_; }
     Bindings* scriptBindings() override { return bindings_.get(); }
     Bindings* scriptPeer() override;
     Element* frameOwner() override { return owner_; }
@@ -228,6 +229,8 @@ private:
         std::unique_ptr<Page> page;
     };
     void startFrame(Element& iframe);
+    bool initialBlank_ = false;  ///< (a frame) the empty document it has until its own comes loads now: no load event
+    bool replaceBlank_ = false;  ///< (a frame) it shows that empty document: the next document takes its history entry
     /// Drop the frames whose element left the document (all: every frame). A page goes in a later task, as its own
     /// code may be on the stack.
     void dropFrames(bool all);

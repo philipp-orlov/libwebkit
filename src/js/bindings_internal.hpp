@@ -196,6 +196,13 @@ struct Bindings::Impl
         script::Context::Realm shadowRealm = 0;  ///< a module of a ShadowRealm: that realm (it has its own module map)
     };
     std::unordered_map<std::string, std::unique_ptr<Module>> modules;
+    /// The URL that gives this window its origin: an about:blank document has the origin of the frame around it.
+    const Url& originUrl()
+    {
+        const Url& url = host.document().url;
+        Bindings* peer = url.href() == "about:blank" ? host.scriptPeer() : nullptr;
+        return peer ? peer->impl().originUrl() : url;
+    }
     Module* module(const Url& url, script::Context::Realm shadowRealm = 0);
     void loadGraph(Module* root, std::function<void(bool ok)> done);
     bool compileModule(Module& m);

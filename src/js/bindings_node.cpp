@@ -3126,7 +3126,9 @@ void Bindings::Impl::installNodes()
                  });
         accessor(p, "URL", [this, docThis](CallInfo& c) { return str(docThis(c).url.href()); });
         accessor(p, "documentURI", [this, docThis](CallInfo& c) { return str(docThis(c).url.href()); });
-        accessor(p, "domain", [this, docThis](CallInfo& c) { return str(docThis(c).url.host); }, [](CallInfo&) { return Value::undefined(); });
+        accessor(p, "domain", [this, docThis](CallInfo& c) {
+            return str(&docThis(c) == &host.document() ? originUrl().host : docThis(c).url.host);
+        }, [](CallInfo&) { return Value::undefined(); });
         accessor(p, "origin", [this, docThis](CallInfo& c) { return str(docThis(c).url.origin()); });
         accessor(p, "referrer", [this, docThis](CallInfo& c) { return str(docThis(c).referrer); });
         accessor(p, "lastModified", [this, docThis](CallInfo& c) { return str(docThis(c).lastModified); });
