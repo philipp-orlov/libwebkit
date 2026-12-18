@@ -418,8 +418,25 @@ private:
             return false;
         std::string n = asciiLower(t.text);
         ++i_;
+        if (element && n == "part") {
+            // ::part(names): the names up to the parenthesis.
+            bool ok = true;
+            for (; !atEnd() && peek().type != TokenType::RightParen; ++i_) {
+                if (peek().type == TokenType::Ident)
+                    s.parts.emplace_back(peek().text);
+                else
+                    ok = ok && peek().type == TokenType::Whitespace;
+            }
+            if (!atEnd())
+                ++i_;
+            if (!ok || s.parts.empty())
+                return false;
+            s.pseudoElement = Pseudo::Part;
+            s.specificity += 1;
+            return true;
+        }
         if (element) {
-            // ::slotted(S); others (::part(), ...) match nothing.
+            // ::slotted(S); others match nothing.
             std::shared_ptr<SelectorList> arg = argumentList(false, false);
             if (n != "slotted") {
                 ss.pseudo = Pseudo::Never;

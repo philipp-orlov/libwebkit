@@ -2765,6 +2765,7 @@ struct RuleRef
     std::uint16_t sheet;  ///< index into Impl::sheets
     bool userAgent;
     bool inner = false;  ///< from a shadow tree, for its host (:host) or the elements in its slots: below outer rules
+    bool outer = false;  ///< from the tree of a host, for a part of its shadow tree (::part()): above the tree's rules
     bool multi = false;  ///< in more than one bucket (the keys of :is() or :where()): an element can meet it twice
     std::uint16_t layer = 0;  ///< its cascade layer: an index into Impl::layers; 0: none
 };
@@ -2777,6 +2778,7 @@ struct RuleSet
     std::vector<RuleRef> universal;
     std::vector<RuleRef> host;     ///< a subject with :host: for the host of the tree
     std::vector<RuleRef> slotted;  ///< ::slotted(): for the host's children in the tree's slots
+    std::vector<RuleRef> parts;    ///< ::part(): for the parts of the shadow trees of the tree's hosts
 };
 
 /// A bucket of RuleSet: an id, a class, an attribute name or a tag (the match kind and the name), or :root.
@@ -3078,6 +3080,11 @@ struct StyleResolver::Impl
                     into.slotted.push_back(ref);
                     continue;
                 }
+                if (sel.pseudoElement == css::Pseudo::Part) {
+                    ref.outer = true;
+                    into.parts.push_back(ref);
+                    continue;
+                }
                 if (sel.compounds.empty())
                     continue;
                 const css::Compound& last = sel.compounds.back();
@@ -3301,6 +3308,25 @@ struct StyleResolver::Impl
                 if (conditionHolds(r) && css::matchesAny(*r.selector->slotted, e) && css::matches(*r.selector, *slot, slotContext))
                     matched.push_back(&r);
         }
+        // A part of a shadow tree: the ::part() rules of the tree of its host.
+        if (context.host && e.hasAttribute(names::part_attr)) {
+            Element& host = *const_cast<Element*>(context.host);
+            const RuleSet* outer = &author;
+            css::MatchContext hostContext;
+            if (Node* root = host.root(); root->isShadowRoot()) {
+                outer = &scopeFor(*static_cast<DocumentFragment*>(root));
+                hostContext.host = static_cast<DocumentFragment*>(root)->host();
+            }
+            std::vector<std::string_view> names;
+            forEachToken(e.attribute(names::part_attr), [&](std::string_view name) { names.push_back(name); });
+            for (const RuleRef& r : outer->parts) {
+                const bool named = std::all_of(r.selector->parts.begin(), r.selector->parts.end(), [&](const std::string& part) {
+                    return std::find(names.begin(), names.end(), part) != names.end();
+                });
+                if (named && conditionHolds(r) && css::matches(*r.selector, host, hostContext))
+                    matched.push_back(&r);
+            }
+        }
     }
 
     void sortRules(std::vector<const RuleRef*>& list)
@@ -3310,6 +3336,8 @@ struct StyleResolver::Impl
                 return a->userAgent;
             if (a->inner != b->inner)
                 return a->inner;
+            if (a->outer != b->outer)
+                return b->outer;
             if (a->layer != b->layer)
                 return layerRank[a->layer] < layerRank[b->layer];
             if (a->selector->specificity != b->selector->specificity)

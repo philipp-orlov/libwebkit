@@ -97,6 +97,7 @@ enum class Pseudo : std::uint8_t
     Backdrop,
     Scrollbar,  ///< ::-webkit-scrollbar
     Slotted,  ///< ::slotted(S): the selector matches the slot, `Selector::slotted` the element in it
+    Part,     ///< ::part(names): the selector matches the host, `Selector::parts` the part names of the element
 };
 
 enum class Combinator : std::uint8_t
@@ -135,6 +136,7 @@ struct Selector
     std::uint32_t specificity = 0;    ///< ids << 20 | classes << 10 | types
     Pseudo pseudoElement = Pseudo::None;
     std::shared_ptr<SelectorList> slotted;  ///< the argument of ::slotted()
+    std::vector<std::string> parts;         ///< the names of ::part()
     /// Ids, classes and tags that ancestors of the subject must have (featureHash), 0 after the last.
     std::uint32_t ancestorHashes[4] = {0, 0, 0, 0};
 };
