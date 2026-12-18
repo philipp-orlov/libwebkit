@@ -1052,6 +1052,13 @@ int main()
                             " [sr.evaluate('typeof document + typeof window + typeof Array'), twice((n) => n),"
                             " (() => { try { sr.evaluate('({})'); } catch (e) { return e instanceof TypeError; } })()].join()"),
                  std::string("\"undefinedundefinedfunction,42,true\""));
+        // An element inside a subtree that is not shown has a computed style too.
+        CHECK_EQ(eval(view, "window.hd = document.createElement('div'); hd.style.display = 'none'; document.body.append(hd);"
+                            " hd.innerHTML = '<p style=\"display:flex;width:50%\"><b id=hb style=\"color:rgb(1, 2, 3)\">x</b></p>';"
+                            " [getComputedStyle(hb.parentNode).display, getComputedStyle(hb.parentNode).width,"
+                            " getComputedStyle(hb).color, getComputedStyle(hb).display].join('|')"),
+                 std::string("\"flex|50%|rgb(1, 2, 3)|block\""));
+        eval(view, "hd.remove(); 0");
         // A frame has an empty document (about:blank, of the origin of its parent) until its own comes; that document
         // gives no load event and no history entry.
         CHECK_EQ(eval(view, "window.bf = document.createElement('iframe'); bf.src = '" + base + "/second'; window.bfLoads = 0;"

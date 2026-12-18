@@ -63,6 +63,8 @@ public:
     /// Bring style and layout up to date; the root box after it (null without a body to show).
     virtual LayoutBox* updateLayout() = 0;
     virtual void updateStyle() = 0;
+    /// Compute the style of an element inside a subtree that is not shown (display: none): the cascade skips those.
+    virtual void resolveHiddenStyle(Element&) {}
     virtual const css::MediaEnvironment& media() = 0;
     virtual float viewportWidth() = 0;
     virtual float viewportHeight() = 0;

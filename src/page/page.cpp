@@ -2360,6 +2360,23 @@ ScriptHost* frameHost(std::uint64_t id)
     return it == frameRegistry().end() ? nullptr : it->second;
 }
 
+void Page::resolveHiddenStyle(Element& element)
+{
+    if (!resolver_ || !element.isConnected())
+        return;
+    std::vector<Element*> chain;  // the element and the elements above it
+    for (Element* e = &element; e; e = e->parentElement())
+        chain.push_back(e);
+    // The highest element that is not shown has a style; the elements below it get theirs here.
+    std::size_t i = chain.size();
+    while (i > 0 && chain[i - 1]->style && chain[i - 1]->style->display != Display::None)
+        --i;
+    if (i == 0 || !chain[i - 1]->style)
+        return;
+    for (std::size_t k = i - 1; k-- > 0;)
+        resolver_->resolve(*chain[k], chain[k + 1]->style);
+}
+
 Bindings* Page::scriptPeer()
 {
     // A frame shares the script context of its parent when the two documents have one origin: about:blank and srcdoc

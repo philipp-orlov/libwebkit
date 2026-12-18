@@ -103,6 +103,7 @@ public:
     CookieJar& cookies() override;
     LayoutBox* updateLayout() override;
     void updateStyle() override { updateLayout(); }
+    void resolveHiddenStyle(Element& element) override;
     const css::MediaEnvironment& media() override;
     float viewportWidth() override { return viewWidth / zoom; }
     float viewportHeight() override { return viewHeight / zoom; }

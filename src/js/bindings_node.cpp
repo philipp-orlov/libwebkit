@@ -1262,6 +1262,7 @@ void Bindings::Impl::installNodes()
         auto computedStyleOf = [this](StyleRef& r) -> const ComputedStyle* {
             host.updateStyle();
             Element* e = static_cast<Element*>(r.element.get());
+            host.resolveHiddenStyle(*e);
             if (r.pseudo == "::before" || r.pseudo == ":before")
                 return e->beforeStyle;
             if (r.pseudo == "::after" || r.pseudo == ":after")
