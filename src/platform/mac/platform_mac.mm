@@ -185,20 +185,18 @@ public:
 
     CTFontRef font() const { return font_; }
 
-    /// Draws the line at (x, y) in `color`. A bold that the font does not have gets a stroke around the fill: 4.5% of
-    /// the font size, and 1 px at the least, gives the ink that Safari's bold has.
+    /// Draws the line at (x, y) in `color`. A bold that the font does not have draws the line a second time, 4.9% of
+    /// the font size to the right: Safari's bold is wider by that much, and not taller.
     void draw(CGContextRef context, CTLineRef line, CGColorRef color, CGFloat x, CGFloat y) const
     {
         CGContextSetFillColorWithColor(context, color);
-        if (bold_ > 0) {
-            CGContextSetStrokeColorWithColor(context, color);
-            CGContextSetLineWidth(context, std::max(0.045 * description.size, 1.0));
-            CGContextSetLineJoin(context, kCGLineJoinRound);
-            CGContextSetTextDrawingMode(context, kCGTextFillStroke);
-        }
         CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
         CGContextSetTextPosition(context, x, y);
         CTLineDraw(line, context);
+        if (bold_ > 0) {
+            CGContextSetTextPosition(context, x + 0.049 * description.size, y);
+            CTLineDraw(line, context);
+        }
     }
 
     /// The text as a line of glyphs (retained: release it). It draws in the fill color of the context. The font keeps
