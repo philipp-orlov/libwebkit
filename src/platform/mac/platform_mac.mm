@@ -356,21 +356,24 @@ private:
                         : font;
         }
         if (family == "system-ui" || family == "-apple-system" || family == "blinkmacsystemfont" || family == "ui-sans-serif") {
-            CTFontRef base = CTFontCreateUIFontForLanguage(d.weight >= 600 ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem, d.size, nullptr);
-            return withTraits(base, d);
+            // The system font has each weight, on its weight axis.
+            FontDescription slant = d;
+            slant.weight = 400;
+            CTFontRef base = withTraits(CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, d.size, nullptr), slant);
+            return base ? adjustedWebFont(base, d.size, d.weight, false) : nullptr;
         }
         if (family == "ui-monospace" || family == "ui-serif" || family == "ui-rounded") {
             // The system font in its other designs (SF Mono, New York, SF Rounded).
             NSFontDescriptorSystemDesign design = family == "ui-monospace" ? NSFontDescriptorSystemDesignMonospaced
                                                   : family == "ui-serif"   ? NSFontDescriptorSystemDesignSerif
                                                                            : NSFontDescriptorSystemDesignRounded;
-            NSFont* system = [NSFont systemFontOfSize:d.size weight:d.weight >= 600 ? NSFontWeightBold : NSFontWeightRegular];
+            NSFont* system = [NSFont systemFontOfSize:d.size weight:NSFontWeightRegular];
             NSFontDescriptor* descriptor = [system.fontDescriptor fontDescriptorWithDesign:design];
             NSFont* designed = descriptor ? [NSFont fontWithDescriptor:descriptor size:d.size] : nil;
             if (designed) {
                 FontDescription slant = d;
-                slant.weight = 400;  // (the weight is in the font)
-                return withTraits((CTFontRef)CFRetain((__bridge CFTypeRef)designed), slant);
+                slant.weight = 400;  // (the weight is on the weight axis of the font)
+                return adjustedWebFont(withTraits((CTFontRef)CFRetain((__bridge CFTypeRef)designed), slant), d.size, d.weight, false);
             }
             return withTraits(CTFontCreateWithName(family == "ui-serif" ? CFSTR("Times") : CFSTR("Menlo"), d.size, nullptr), d);
         }
@@ -388,23 +391,55 @@ private:
         else if (family == "arial" || family == "helvetica neue")
             real = name;
         CF<CFStringRef> familyName(makeString(real));
-        // A descriptor of the family with the weight and the slant; null when the system has no such family.
-        CGFloat w = weightTrait(d.weight);
-        CF<CFNumberRef> weight(CFNumberCreate(nullptr, kCFNumberCGFloatType, &w));
-        const std::uint32_t symbolic = d.italic ? kCTFontItalicTrait : 0;
-        CF<CFNumberRef> sym(CFNumberCreate(nullptr, kCFNumberSInt32Type, &symbolic));
-        const void* traitKeys[] = {kCTFontWeightTrait, kCTFontSymbolicTrait};
-        const void* traitValues[] = {weight.ref, sym.ref};
-        CF<CFDictionaryRef> traits(CFDictionaryCreate(nullptr, traitKeys, traitValues, 2, &kCFTypeDictionaryKeyCallBacks,
-                                                      &kCFTypeDictionaryValueCallBacks));
-        const void* keys[] = {kCTFontFamilyNameAttribute, kCTFontTraitsAttribute};
-        const void* values[] = {familyName.ref, traits.ref};
-        CF<CFDictionaryRef> attrs(CFDictionaryCreate(nullptr, keys, values, 2, &kCFTypeDictionaryKeyCallBacks,
+        // The faces of the family; none when the system has no such family.
+        const void* keys[] = {kCTFontFamilyNameAttribute};
+        const void* values[] = {familyName.ref};
+        CF<CFDictionaryRef> attrs(CFDictionaryCreate(nullptr, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
                                                      &kCFTypeDictionaryValueCallBacks));
         CF<CTFontDescriptorRef> wanted(CTFontDescriptorCreateWithAttributes(attrs));
-        const void* mandatory[] = {kCTFontFamilyNameAttribute};
-        CF<CFSetRef> must(CFSetCreate(nullptr, mandatory, 1, &kCFTypeSetCallBacks));
-        CF<CTFontDescriptorRef> match(CTFontDescriptorCreateMatchingFontDescriptor(wanted, must));
+        CF<CFSetRef> must(CFSetCreate(nullptr, keys, 1, &kCFTypeSetCallBacks));
+        CF<CFArrayRef> faces(CTFontDescriptorCreateMatchingFontDescriptors(wanted, must));
+        // The face for the weight, as CSS chooses it: the weight itself; for 400 and 500 the other one of the two next;
+        // then the nearest lighter face for a weight up to 500 and the nearest bolder face above it; then the others.
+        // A face of the slant and of the normal width goes before the others.
+        auto cost = [&](int face) {
+            const int w = d.weight;
+            if (face == w)
+                return 0;
+            if (w >= 400 && w <= 500) {
+                if (face > w && face <= 500)
+                    return face - w;
+                return face < w ? 1000 + w - face : 2000 + face - w;
+            }
+            if (w < 400)
+                return face < w ? w - face : 1000 + face - w;
+            return face > w ? face - w : 1000 + w - face;
+        };
+        CTFontDescriptorRef match = nullptr;
+        int best = 0;
+        for (CFIndex i = 0, n = faces ? CFArrayGetCount(faces) : 0; i < n; ++i) {
+            CTFontDescriptorRef face = CTFontDescriptorRef(CFArrayGetValueAtIndex(faces, i));
+            CF<CFDictionaryRef> traits(CFDictionaryRef(CTFontDescriptorCopyAttribute(face, kCTFontTraitsAttribute)));
+            CGFloat weight = 0, width = 0;
+            std::uint32_t symbolic = 0;
+            if (traits) {
+                if (CFNumberRef v = CFNumberRef(CFDictionaryGetValue(traits, kCTFontWeightTrait)))
+                    CFNumberGetValue(v, kCFNumberCGFloatType, &weight);
+                if (CFNumberRef v = CFNumberRef(CFDictionaryGetValue(traits, kCTFontWidthTrait)))
+                    CFNumberGetValue(v, kCFNumberCGFloatType, &width);
+                if (CFNumberRef v = CFNumberRef(CFDictionaryGetValue(traits, kCTFontSymbolicTrait)))
+                    CFNumberGetValue(v, kCFNumberSInt32Type, &symbolic);
+            }
+            int css = 100;
+            for (int k = 2; k <= 9; ++k)
+                if (std::abs(weightTrait(k * 100) - weight) < std::abs(weightTrait(css) - weight))
+                    css = k * 100;
+            const int score = cost(css) + (bool(symbolic & kCTFontItalicTrait) != d.italic ? 10000 : 0) + (std::abs(width) > 0.05 ? 20000 : 0);
+            if (!match || score < best) {
+                match = face;
+                best = score;
+            }
+        }
         if (!match)
             return nullptr;
         CTFontRef font = CTFontCreateWithFontDescriptor(match, d.size, nullptr);
