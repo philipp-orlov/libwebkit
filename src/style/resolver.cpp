@@ -1923,6 +1923,11 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         for (std::size_t i = 0; i < n; ++i) {
             if (isWs(t[i]) || t[i].type == TokenType::Comma)
                 continue;
+            if (time && t[i].type == TokenType::Function && isIdent(t[i], "calc") == false && asciiLower(t[i].text) == "calc") {
+                i = css::valueEnd(t, i, n) - 1;  // (a calc() of times: what runs the animations works it out)
+                any = true;
+                continue;
+            }
             if (time && !(t[i].type == TokenType::Dimension && (t[i].unit == css::Unit::S || t[i].unit == css::Unit::Ms)) &&
                 !(t[i].type == TokenType::Number && t[i].number == 0))
                 return false;

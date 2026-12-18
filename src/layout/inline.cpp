@@ -46,8 +46,8 @@ bool isCjk(std::uint32_t cp)
 class ItemBuilder
 {
 public:
-    ItemBuilder(LayoutContext& ctx, std::vector<Item>& items, float containerWidth, bool layoutAtomics)
-        : ctx_(ctx), items_(items), width_(containerWidth), layoutAtomics_(layoutAtomics)
+    ItemBuilder(LayoutContext& ctx, std::vector<Item>& items, float containerWidth, bool layoutAtomics, float containerHeight = -1)
+        : ctx_(ctx), items_(items), width_(containerWidth), height_(containerHeight), layoutAtomics_(layoutAtomics)
     {
     }
 
@@ -88,6 +88,7 @@ public:
                 if (layoutAtomics_) {
                     Space space;
                     space.width = width_;
+                    space.height = height_;  // (a percentage height of an inline-block)
                     space.shrinkToFit = true;
                     FloatContext floats;
                     space.floats = &floats;
@@ -194,6 +195,7 @@ private:
     LayoutContext& ctx_;
     std::vector<Item>& items_;
     float width_;
+    float height_;
     bool layoutAtomics_;
     bool lastSpace_ = true;  // at the start, a space collapses away
 };
@@ -258,7 +260,7 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
 {
     std::vector<Item> items;
     items.reserve(64);
-    ItemBuilder builder(ctx, items, inner.width, true);
+    ItemBuilder builder(ctx, items, inner.width, true, inner.height);
     builder.walk(b);
     b->lineCount = 0;
     b->lines = nullptr;

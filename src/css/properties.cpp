@@ -789,7 +789,8 @@ bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, 
                 const Token& x = t[v.first];
                 if (v.second - v.first != 1 && x.type != TokenType::Function)
                     return false;
-                if (x.type == TokenType::Dimension && (x.unit == Unit::S || x.unit == Unit::Ms) && times < 2) {
+                if (((x.type == TokenType::Dimension && (x.unit == Unit::S || x.unit == Unit::Ms)) ||
+                     (x.type == TokenType::Function && equalsIgnoringCase(x.text, "calc"))) && times < 2) {
                     one.time[times++] = v;
                 } else if (!haveTiming && (x.type == TokenType::Function ||
                                            isKeyword(x, {"ease", "ease-in", "ease-out", "ease-in-out", "linear",
@@ -888,7 +889,8 @@ bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, 
                 const Token& x = t[v.first];
                 if (v.second - v.first != 1 && x.type != TokenType::Function)
                     return false;
-                if (x.type == TokenType::Dimension && (x.unit == Unit::S || x.unit == Unit::Ms) && times < 2) {
+                if (((x.type == TokenType::Dimension && (x.unit == Unit::S || x.unit == Unit::Ms)) ||
+                     (x.type == TokenType::Function && equalsIgnoringCase(x.text, "calc"))) && times < 2) {
                     one.time[times++] = v;
                 } else if (one.timing.first == one.timing.second &&
                            (x.type == TokenType::Function || isKeyword(x, {"ease", "ease-in", "ease-out", "ease-in-out", "linear",

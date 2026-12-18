@@ -47,13 +47,70 @@ std::vector<std::string_view> splitList(const char* text, std::string_view initi
     return out;
 }
 
-/// A time in ms ("0.3s", "300ms").
+/// The value of a calc() of times and numbers, in ms: sums, products and parentheses.
+struct TimeExpression
+{
+    const char* p;
+
+    void space()
+    {
+        while (*p == ' ')
+            ++p;
+    }
+    double primary()
+    {
+        space();
+        if (*p == '(' || !std::strncmp(p, "calc(", 5)) {
+            p = std::strchr(p, '(') + 1;
+            const double v = sum();
+            space();
+            if (*p == ')')
+                ++p;
+            return v;
+        }
+        char* end = nullptr;
+        double v = std::strtod(p, &end);
+        if (end == p) {
+            if (*p)
+                ++p;  // (not a value: go on)
+            return 0;
+        }
+        p = end;
+        if (!std::strncmp(p, "ms", 2))
+            p += 2;
+        else if (*p == 's')
+            ++p, v *= 1000;
+        return v;
+    }
+    double product()
+    {
+        double v = primary();
+        for (space(); *p == '*' || *p == '/'; space()) {
+            const char op = *p++;
+            const double w = primary();
+            v = op == '*' ? v * w : (w != 0 ? v / w : 0);
+        }
+        return v;
+    }
+    double sum()
+    {
+        double v = product();
+        // (A sign has spaces around it; a number can start with one.)
+        for (space(); (*p == '+' || *p == '-') && p[1] == ' '; space()) {
+            const char op = *p++;
+            const double w = product();
+            v = op == '+' ? v + w : v - w;
+        }
+        return v;
+    }
+};
+
+/// A time in ms ("0.3s", "300ms", "calc(2 * 150ms)").
 double parseTime(std::string_view text)
 {
     const std::string s(text);
-    char* end = nullptr;
-    const double v = std::strtod(s.c_str(), &end);
-    return std::string_view(end).substr(0, 2) == "ms" ? v : v * 1000;
+    TimeExpression e{s.c_str()};
+    return e.sum();
 }
 
 struct Timing

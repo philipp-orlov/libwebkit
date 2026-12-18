@@ -740,5 +740,14 @@ int main()
         Page p("<style>body{margin:0} input{display:block;border:0;padding:0;height:auto;min-height:0;line-height:24px}</style><input id=i>");
         CHECK_EQ(p.rect("#i").substr(p.rect("#i").find('x')), "x24");
     }
+    {
+        // A percentage height of an inline-block is a part of the height of its containing block, when that is known.
+        Page p("<style>body{margin:0}</style><div style='height:80px'><span id=a style='display:inline-block;width:20px;height:50%'></span>"
+               "<span id=b style='display:inline-flex;width:20px;height:100%'></span></div>"
+               "<div><span id=c style='display:inline-block;width:20px;height:50%'></span></div>");
+        CHECK_EQ(p.rect("#a").substr(p.rect("#a").find('x')), "x40");
+        CHECK_EQ(p.rect("#b").substr(p.rect("#b").find('x')), "x80");
+        CHECK_EQ(p.rect("#c").substr(p.rect("#c").find('x')), "x0");
+    }
     return check::finish("layout");
 }
