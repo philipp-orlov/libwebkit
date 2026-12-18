@@ -177,6 +177,32 @@ int main()
         });
     }
 
+    // Gradients: stops at lengths, a fade to transparent (it keeps the color), a repeating one, and a circle at a place.
+    {
+        WebView gradients(cfg);
+        Done gradientsDone;
+        gradients.navigationDelegate = &gradientsDone;
+        gradients.setFrame(200, 100);
+        gradients.loadHTMLString("<body style='margin:0;background:#000'><style>div { position: absolute; top: 0; width: 50px; height: 50px }</style>"
+                                 "<div style='left:0;background:linear-gradient(to right, red 0 20px, blue 20px)'></div>"
+                                 "<div style='left:50px;background:linear-gradient(to right, white, transparent)'></div>"
+                                 "<div style='left:100px;background:repeating-linear-gradient(to right, red 0 10px, blue 10px 20px)'></div>"
+                                 "<div style='left:150px;background:radial-gradient(circle 10px at 10px 10px, red, red 99%, blue 99%)'></div>",
+                                 "about:blank");
+        runUntil(mac.runLoop(), [&] { return gradientsDone.finished; });
+        SnapshotConfiguration twice;
+        twice.snapshotWidth = 400;
+        gradients.takeSnapshot(twice, [&](const platform::Bitmap* bitmap, const Error*) {
+            CHECK(bitmap && bitmap->width == 400);
+            if (!bitmap || bitmap->width != 400)
+                return;
+            CHECK_EQ(pixel(*bitmap, 20, 50) + " " + pixel(*bitmap, 60, 50), "255,0,0 0,0,255");
+            CHECK(bitmap->pixels[(std::size_t(50) * 400 + 150) * 4] > 110);  // half of white over black
+            CHECK_EQ(pixel(*bitmap, 290, 50) + " " + pixel(*bitmap, 310, 50), "255,0,0 0,0,255");
+            CHECK_EQ(pixel(*bitmap, 320, 20) + " " + pixel(*bitmap, 350, 50), "255,0,0 0,0,255");
+        });
+    }
+
     // SVG: shapes in a viewBox, currentColor, a <use> of a symbol in a hidden sprite, an SVG file as an <img>, a
     // gradient and an arc.
     WebView svgView(cfg);

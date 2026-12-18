@@ -116,9 +116,15 @@ struct Gradient
     bool radial = false;
     bool repeating = false;
     float angle = 180;  ///< degrees, for linear: 180 is "to bottom"
+    bool toCorner = false;  ///< "to top right": the angle is of a square box, the painter turns it for the box
+    bool circle = false;    ///< radial: a circle (else an ellipse)
+    std::uint8_t extent = 0;  ///< radial: 0 farthest-corner, 1 closest-side, 2 closest-corner, 3 farthest-side, 4 the radii
+    Length centerX = Length::pct(50), centerY = Length::pct(50);  ///< radial: "at <position>"
+    Length radiusX, radiusY;  ///< radial, extent 4
     std::uint8_t count = 0;
     Color colors[10];
     float stops[10];  ///< 0..1, or -1 for an even spread
+    float stopPx[10] = {};  ///< px to add to a stop: a length, or the px of a calc()
 };
 
 struct BackgroundImage

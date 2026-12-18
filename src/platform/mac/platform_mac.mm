@@ -1233,12 +1233,28 @@ void drawGradient(CGContextRef context, const DisplayList& list, const DisplayIt
     if (g.count == 0)
         return;
     std::vector<CGFloat> components, locations;
-    for (int i = 0; i < g.count; ++i) {
+    auto add = [&](int i, CGFloat at) {
         components.insert(components.end(), {g.colors[i].r / 255.0, g.colors[i].g / 255.0, g.colors[i].b / 255.0, g.colors[i].a / 255.0});
-        locations.push_back(g.stops[i]);
+        locations.push_back(at);
+    };
+    // A repeating gradient: its stops again and again over the line. The line is then from `from` to `to` (parts of
+    // the line of the plain gradient), so that the first and the last copy are whole.
+    CGFloat from = 0, to = 1;
+    const CGFloat first = g.stops[0], period = g.stops[g.count - 1] - first;
+    if (g.repeating && period > 0.002 && (first > 0 || first + period < 1)) {
+        from = first - std::ceil(first / period) * period;
+        to = from;
+        for (; to < 1; to += period)
+            for (int i = 0; i < g.count; ++i)
+                add(i, to + g.stops[i] - first);
+        for (CGFloat& at : locations)
+            at = (at - from) / (to - from);
+    } else {
+        for (int i = 0; i < g.count; ++i)
+            add(i, g.stops[i]);
     }
     static CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CF<CGGradientRef> gradient(CGGradientCreateWithColorComponents(space, components.data(), locations.data(), g.count));
+    CF<CGGradientRef> gradient(CGGradientCreateWithColorComponents(space, components.data(), locations.data(), locations.size()));
     CGContextSaveGState(context);
     if (rounded(it.radii)) {
         CF<CGMutablePathRef> path(CGPathCreateMutable());
@@ -1248,21 +1264,23 @@ void drawGradient(CGContextRef context, const DisplayList& list, const DisplayIt
     } else {
         CGContextClipToRect(context, CGRectMake(it.x, it.y, it.w, it.h));
     }
-    const CGFloat cx = it.x + it.w / 2, cy = it.y + it.h / 2;
+    const CGFloat cx = it.x + it.w * (g.radial ? g.cx : 0.5), cy = it.y + it.h * (g.radial ? g.cy : 0.5);
     const CGGradientDrawingOptions extend = kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation;
     if (g.radial) {
-        // An ellipse to the farthest corner: a circle, scaled.
-        const CGFloat rx = it.w / 2 * std::sqrt(2.0), ry = it.h / 2 * std::sqrt(2.0);
+        // An ellipse (to the farthest corner when no radii are given): a circle, scaled.
+        const CGFloat rx = g.rx >= 0 ? g.rx : it.w / 2 * std::sqrt(2.0), ry = g.rx >= 0 ? g.ry : it.h / 2 * std::sqrt(2.0);
         CGContextTranslateCTM(context, cx, cy);
         if (rx > 0 && ry > 0)
             CGContextScaleCTM(context, 1, ry / rx);
-        CGContextDrawRadialGradient(context, gradient, CGPointZero, 0, CGPointZero, rx, extend);
+        // (A repeating one that starts before the center: only its part from the center on is drawn right.)
+        CGContextDrawRadialGradient(context, gradient, CGPointZero, std::max<CGFloat>(0, rx * from), CGPointZero, rx * to, extend);
     } else {
         const CGFloat a = g.angle * M_PI / 180;
         const CGFloat dx = std::sin(a), dy = -std::cos(a);
         const CGFloat half = (std::abs(it.w * std::sin(a)) + std::abs(it.h * std::cos(a))) / 2;
-        CGContextDrawLinearGradient(context, gradient, CGPointMake(cx - dx * half, cy - dy * half),
-                                    CGPointMake(cx + dx * half, cy + dy * half), extend);
+        const CGFloat t0 = 2 * from - 1, t1 = 2 * to - 1;
+        CGContextDrawLinearGradient(context, gradient, CGPointMake(cx + dx * half * t0, cy + dy * half * t0),
+                                    CGPointMake(cx + dx * half * t1, cy + dy * half * t1), extend);
     }
     CGContextRestoreGState(context);
 }

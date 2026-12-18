@@ -213,7 +213,7 @@ int main()
                "#d { background: linear-gradient(#0e0e0e00 48%, #0e0e0eab 100%) } "
                "#e { background: radial-gradient(red 10%, blue) }");
         CHECK_EQ(p.value("#a", "background-image"), "linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255) 40%)");
-        CHECK_EQ(p.value("#b", "background-image"), "radial-gradient(rgb(255, 255, 255), rgb(0, 0, 0))");
+        CHECK_EQ(p.value("#b", "background-image"), "radial-gradient(circle, rgb(255, 255, 255), rgb(0, 0, 0))");
         CHECK_EQ(p.value("#c", "background-image"), "repeating-linear-gradient(45deg, rgb(255, 0, 0) 0%, rgb(0, 255, 0) 10%)");
         // A first stop with a position.
         CHECK_EQ(p.value("#d", "background-image"), "linear-gradient(rgba(14, 14, 14, 0) 48%, rgba(14, 14, 14, 0.67) 100%)");
@@ -379,6 +379,16 @@ int main()
             CHECK(faces[0].ranges[1] == std::make_pair(char32_t(0x131), char32_t(0x131)));
             CHECK(faces[0].ranges[2] == std::make_pair(char32_t(0x400), char32_t(0x4FF)));
         }
+    }
+    {
+        // Gradients: stops at lengths and with two positions, corners, and the shape and the place of a radial one.
+        Page p("<p id=a>x</p><p id=b>x</p><p id=c>x</p>",
+               "#a { background-image: linear-gradient(to bottom, red 0 calc(100% - 20px), blue 100%) }"
+               "#b { background-image: linear-gradient(to top right, red 10px, blue) }"
+               "#c { background-image: radial-gradient(circle closest-side at 10px 20%, red, blue) }");
+        CHECK_EQ(p.value("#a", "background-image"), "linear-gradient(rgb(255, 0, 0) 0%, rgb(255, 0, 0) calc(100% - 20px), rgb(0, 0, 255) 100%)");
+        CHECK_EQ(p.value("#b", "background-image"), "linear-gradient(to top right, rgb(255, 0, 0) 10px, rgb(0, 0, 255))");
+        CHECK_EQ(p.value("#c", "background-image"), "radial-gradient(circle closest-side at 10px 20%, rgb(255, 0, 0), rgb(0, 0, 255))");
     }
     {
         // The cellpadding of a table is the padding of its cells, of a cell without attributes too.

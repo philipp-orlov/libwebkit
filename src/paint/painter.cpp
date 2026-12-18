@@ -626,15 +626,52 @@ private:
         if (r)
             std::copy(r, r + 4, clip.radii);
         if (const Gradient* g = maskColor ? nullptr : s.image.gradient) {
+            // A gradient has no size of its own: the positioning area's, or that of background-size.
+            float tw = pw, th = ph;
+            if (s.sizeKind == BackgroundSizeKind::Lengths) {
+                if (s.sizeW.isSpecified())
+                    tw = s.sizeW.resolve(pw, pw);
+                if (s.sizeH.isSpecified())
+                    th = s.sizeH.resolve(ph, ph);
+            }
+            if (tw <= 0 || th <= 0)
+                return;
             DisplayGradient dg;
             dg.radial = g->radial;
             dg.repeating = g->repeating;
             dg.angle = g->angle;
-            dg.count = g->count;
+            if (g->toCorner) {
+                // To a corner: the line of the middle color goes through the two other corners.
+                const float a = std::atan2(th, tw) * 180 / float(M_PI);
+                dg.angle = g->angle < 90 ? a : g->angle < 180 ? 180 - a : g->angle < 270 ? 180 + a : 360 - a;
+            }
+            // The length of the gradient line, for the stops that are lengths.
+            const float rad = dg.angle * float(M_PI) / 180;
+            if (g->radial) {
+                // The center and the radii: to a side or a corner of the box, or as given.
+                const float cx = g->centerX.resolve(tw, tw / 2), cy = g->centerY.resolve(th, th / 2);
+                const bool closest = g->extent == 1 || g->extent == 2;
+                const float left = std::abs(cx), right = std::abs(tw - cx), top = std::abs(cy), bottom = std::abs(th - cy);
+                const float dx = closest ? std::min(left, right) : std::max(left, right);
+                const float dy = closest ? std::min(top, bottom) : std::max(top, bottom);
+                const bool side = g->extent == 1 || g->extent == 3;
+                dg.cx = cx / tw;
+                dg.cy = cy / th;
+                if (g->extent == 4) {
+                    dg.rx = g->radiusX.resolve(tw, 0);
+                    dg.ry = g->circle ? dg.rx : g->radiusY.resolve(th, 0);
+                } else if (g->circle) {
+                    dg.rx = dg.ry = side ? (closest ? std::min(dx, dy) : std::max(dx, dy)) : std::sqrt(dx * dx + dy * dy);
+                } else {
+                    dg.rx = dx * (side ? 1 : std::sqrt(2.f));
+                    dg.ry = dy * (side ? 1 : std::sqrt(2.f));
+                }
+            }
+            const float line = g->radial ? std::max(dg.rx, 0.01f) : std::abs(tw * std::sin(rad)) + std::abs(th * std::cos(rad));
             // Stops without a position spread evenly between their neighbors.
             float stops[10];
             for (int i = 0; i < g->count; ++i)
-                stops[i] = g->stops[i];
+                stops[i] = g->stops[i] < 0 ? -1 : std::clamp(g->stops[i] + g->stopPx[i] / line, 0.f, 1.f);
             if (stops[0] < 0)
                 stops[0] = 0;
             if (stops[g->count - 1] < 0)
@@ -651,24 +688,30 @@ private:
                     stops[k] = stops[i - 1] + (stops[j] - stops[i - 1]) * float(k - i + 1) / float(j - i + 1);
                 i = j - 1;
             }
-            for (int i = 0; i < g->count; ++i) {
-                dg.colors[i] = rgba(g->colors[i]);
-                dg.stops[i] = stops[i];
+            // Colors mix with their alpha applied, so a fade to a transparent stop keeps the color of its neighbor: the
+            // stop takes that color (two stops when its neighbors differ).
+            for (int i = 0; i < g->count && dg.count < 10; ++i) {
+                const RGBA own = rgba(g->colors[i]);
+                auto add = [&](RGBA color) {
+                    dg.colors[dg.count] = color;
+                    dg.stops[dg.count++] = stops[i];
+                };
+                const RGBA* before = i > 0 && g->colors[i - 1].a > 0 ? &dg.colors[dg.count - 1] : nullptr;
+                const bool after = i + 1 < g->count && g->colors[i + 1].a > 0;
+                if (own.a != 0 || (!before && !after)) {
+                    add(own);
+                    continue;
+                }
+                const RGBA next = after ? rgba(g->colors[i + 1]) : RGBA{};
+                if (before)
+                    add(RGBA{before->r, before->g, before->b, 0});
+                if (after && dg.count < 10 && !(before && before->r == next.r && before->g == next.g && before->b == next.b))
+                    add(RGBA{next.r, next.g, next.b, 0});
             }
             out_.gradients.push_back(dg);
             DisplayItem item;
             item.kind = DisplayItem::Kind::Gradient;
             item.index = std::uint32_t(out_.gradients.size() - 1);
-            // A gradient has no size of its own: the positioning area's, or that of background-size.
-            float tw = pw, th = ph;
-            if (s.sizeKind == BackgroundSizeKind::Lengths) {
-                if (s.sizeW.isSpecified())
-                    tw = s.sizeW.resolve(pw, pw);
-                if (s.sizeH.isSpecified())
-                    th = s.sizeH.resolve(ph, ph);
-            }
-            if (tw <= 0 || th <= 0)
-                return;
             const float ox = px + s.positionX.resolve(pw - tw, 0), oy = py + s.positionY.resolve(ph - th, 0);
             if (tw == pw && th == ph && ox == px && oy == py) {
                 item.x = px;

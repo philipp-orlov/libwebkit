@@ -31,6 +31,8 @@ struct DisplayGradient
     std::uint8_t count = 0;
     RGBA colors[10];
     float stops[10];  ///< 0..1, increasing
+    float cx = 0.5f, cy = 0.5f;  ///< radial: the center, as parts of the box
+    float rx = -1, ry = -1;      ///< radial: the radii in px; negative: an ellipse to the farthest corner
 };
 
 /// A filled or stroked path (SVG). Its verbs and points are in DisplayList::pathVerbs and pathPoints.

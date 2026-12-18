@@ -450,6 +450,8 @@ const char* absoluteUrl(Ctx& c, const std::string& text)
     return arenaString(c.arena, u.href());
 }
 
+bool transformOrigin(Ctx& c, const Token* t, std::size_t n, Length& x, Length& y);
+
 // "linear-gradient(...)", "radial-gradient(...)" and the repeating forms.
 const Gradient* gradient(Ctx& c, const Token* t, std::size_t n)
 {
@@ -504,12 +506,37 @@ const Gradient* gradient(Ctx& c, const Token* t, std::size_t n)
             }
             float x = right ? 1.f : left ? -1.f : 0.f;
             float y = bottom ? 1.f : top ? -1.f : 0.f;
-            g.angle = float(std::atan2(x, -y) * 180 / M_PI);
+            g.angle = float(std::atan2(double(x), double(-y)) * 180 / M_PI);
             if (g.angle < 0)
                 g.angle += 360;
+            g.toCorner = x != 0 && y != 0;
             first = 1;
         } else if (Part p[1]; splitValues(a, an, p, 1) == 0 || !css::parseColor(p[0].t, p[0].n, probe, nullptr, c.s.dark)) {
             first = 1;  // the shape and position of a radial gradient (a stop starts with its color)
+            if (g.radial) {
+                std::size_t at = 0;
+                while (at < an && !isIdent(a[at], "at"))
+                    ++at;
+                if (at < an)
+                    transformOrigin(c, a + at + 1, an - at - 1, g.centerX, g.centerY);
+                Part shape[3];
+                const std::size_t count = splitValues(a, at, shape, 3);
+                int radii = 0;
+                for (std::size_t i = 0; i < count; ++i) {
+                    const int k = keyword(shape[i].t, shape[i].n, {"farthest-corner", "closest-side", "closest-corner", "farthest-side", "circle", "ellipse"});
+                    Length l;
+                    if (k >= 4) {
+                        g.circle = k == 4;
+                    } else if (k >= 0) {
+                        g.extent = std::uint8_t(k);
+                    } else if (length(c, shape[i].t, shape[i].n, l, false)) {
+                        (radii++ ? g.radiusY : g.radiusX) = l;
+                        g.extent = 4;
+                    }
+                }
+                if (radii == 1)
+                    g.circle = true;
+            }
         }
     }
     for (std::size_t k = first; k < args.size() && g.count < 10; ++k) {
@@ -527,23 +554,25 @@ const Gradient* gradient(Ctx& c, const Token* t, std::size_t n)
         }
         if (current)
             col = c.s.color;
+        // A position: a percentage of the gradient line, a length, or a calc() of both.
+        auto position = [&](const Part& part) {
+            Length l;
+            if (!length(c, part.t, part.n, l) || l.kind == Length::Expression || !l.isSpecified())
+                return false;
+            g.stops[g.count] = std::max(0.f, l.percent / 100);
+            g.stopPx[g.count] = l.px;
+            return true;
+        };
         g.colors[g.count] = col;
         g.stops[g.count] = -1;
-        if (count >= 2) {
-            Length l;
-            if (length(c, parts[1].t, parts[1].n, l)) {
-                g.stops[g.count] = l.kind == Length::Percent ? l.percent / 100 : -1;
-            }
-        }
+        if (count >= 2)
+            position(parts[1]);
         ++g.count;
         // "red 10% 20%": two stops of one color.
         if (count >= 3 && g.count < 10) {
-            Length l;
-            if (length(c, parts[2].t, parts[2].n, l) && l.kind == Length::Percent) {
-                g.colors[g.count] = col;
-                g.stops[g.count] = l.percent / 100;
+            g.colors[g.count] = col;
+            if (position(parts[2]))
                 ++g.count;
-            }
         }
     }
     if (g.count < 1)
@@ -4259,15 +4288,32 @@ std::string gradientText(const Gradient& g)
 {
     std::string out = std::string(g.repeating ? "repeating-" : "") + (g.radial ? "radial-gradient(" : "linear-gradient(");
     bool comma = false;
-    if (!g.radial && g.angle != 180) {
+    if (g.toCorner) {
+        out += std::string("to ") + (g.angle < 90 || g.angle > 270 ? "top " : "bottom ") + (g.angle < 180 ? "right" : "left");
+        comma = true;
+    } else if (!g.radial && g.angle != 180) {
         out += formatNumber(g.angle) + "deg";
         comma = true;
+    }
+    if (g.radial) {
+        static const char* const kExtents[] = {"", "closest-side", "closest-corner", "farthest-side"};
+        std::string shape = g.extent == 4 ? lengthText(g.radiusX) + (g.circle ? "" : " " + lengthText(g.radiusY)) : g.circle ? "circle" : "";
+        if (g.extent > 0 && g.extent < 4)
+            shape += (shape.empty() ? "" : " ") + std::string(kExtents[g.extent]);
+        if (g.centerX.kind != Length::Percent || g.centerX.percent != 50 || g.centerY.kind != Length::Percent || g.centerY.percent != 50)
+            shape += (shape.empty() ? "" : " ") + ("at " + lengthText(g.centerX) + " " + lengthText(g.centerY));
+        out += shape;
+        comma = !shape.empty();
     }
     for (std::size_t k = 0; k < g.count; ++k) {
         if (comma)
             out += ", ";
         out += colorText(g.colors[k]);
-        if (g.stops[k] >= 0)
+        if (g.stops[k] >= 0 && g.stopPx[k] != 0 && g.stops[k] != 0)
+            out += " calc(" + formatNumber(g.stops[k] * 100) + "% " + (g.stopPx[k] < 0 ? "- " : "+ ") + formatNumber(std::abs(g.stopPx[k])) + "px)";
+        else if (g.stops[k] >= 0 && g.stopPx[k] != 0)
+            out += " " + formatNumber(g.stopPx[k]) + "px";
+        else if (g.stops[k] >= 0)
             out += " " + formatNumber(g.stops[k] * 100) + "%";
         comma = true;
     }
