@@ -543,6 +543,25 @@ void Bindings::Impl::installNodes()
             Value w = wrap(n);
             return w;
         });
+        // The rectangles of the UTF-16 units [start, end) of the text on its lines (for Range).
+        method(textProto, "__rects", [this, cd, byteAt](CallInfo& c) {
+            CharacterData& t = cd(c);
+            Value a = ctx.array();
+            Element* parent = toElement(t.parent());
+            if (!parent)
+                return a;
+            host.updateLayout();
+            const std::string_view d = t.data();
+            const std::size_t units = std::size_t(std::max(0, c.arg(1).toInt()));
+            const std::size_t from = byteAt(d, std::size_t(std::max(0, c.arg(0).toInt())));
+            // (The end of the data is the end of the text of the box, which can be longer or shorter.)
+            const std::size_t to = byteAt(d, units) >= d.size() ? std::size_t(-1) : byteAt(d, units);
+            std::vector<Rect> rects;
+            textRects(t, *parent, from, to, host.platform(), rects);
+            for (const Rect& r : rects)
+                a.push(rect(r.x - host.scrollX(), r.y - host.scrollY(), r.w, r.h));
+            return a;
+        }, 2);
         method(textProto, "splitText", [this, cd, byteAt](CallInfo& c) {
             CharacterData& t = cd(c);
             std::string d(t.data());

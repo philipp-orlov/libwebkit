@@ -956,6 +956,44 @@ void elementRects(const Element& element, std::vector<Rect>& out)
     fragmentRects(b, ox, oy, out);
 }
 
+static const LayoutBox* textBoxOf(const LayoutBox* b, const Node& text)
+{
+    for (const LayoutBox* c = b->first; c; c = c->next) {
+        if (c->kind == BoxKind::Text && c->node == &text)
+            return c;
+        // (Boxes of other elements have their own text.)
+        if (c->anonymous || !c->element)
+            if (const LayoutBox* found = textBoxOf(c, text))
+                return found;
+    }
+    return nullptr;
+}
+
+void textRects(const Node& text, const Element& parent, std::size_t start, std::size_t end, platform::Platform& platform,
+               std::vector<Rect>& out)
+{
+    const LayoutBox* b = parent.box ? textBoxOf(parent.box, text) : nullptr;
+    if (!b)
+        return;
+    float ox = 0, oy = 0;
+    boxOrigin(b->parent, ox, oy);
+    float sx, sy;
+    scrollOf(b->parent, sx, sy);
+    ox += b->x - sx;
+    oy += b->y - sy;
+    platform::Font* font = fontFor(*b->style, platform);
+    for (std::uint32_t i = 0; i < b->fragmentCount; ++i) {
+        const Fragment& f = b->fragments[i];
+        const std::size_t from = std::max<std::size_t>(start, f.start), to = std::min<std::size_t>(end, f.start + f.length);
+        if (from > to || (from == to && start != end))
+            continue;
+        const float before = font && from > f.start ? measureText(*font, std::string_view(b->text + f.start, from - f.start), *b->style) : 0;
+        const float width = to == f.start + f.length ? f.w - before
+                            : font ? measureText(*font, std::string_view(b->text + from, to - from), *b->style) : 0;
+        out.push_back(Rect{ox + f.x + before, oy + f.y, std::max(0.f, width), f.h});
+    }
+}
+
 bool elementRect(const Element& element, Rect& out)
 {
     std::vector<Rect> rects;

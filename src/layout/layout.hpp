@@ -60,6 +60,9 @@ struct Rect
 bool elementRect(const Element& element, Rect& out);
 /// The rectangles of an element's boxes (getClientRects).
 void elementRects(const Element& element, std::vector<Rect>& out);
+/// The rectangles of the bytes [start, end) of a text node on its lines (a child of `parent`), on the page.
+void textRects(const Node& text, const Element& parent, std::size_t start, std::size_t end, platform::Platform& platform,
+               std::vector<Rect>& out);
 /// The offset of a box in page coordinates.
 void boxOrigin(const LayoutBox* box, float& x, float& y);
 

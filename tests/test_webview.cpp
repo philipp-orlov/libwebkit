@@ -503,6 +503,12 @@ int main()
             CHECK(painted.find("cccc dddd\xE2\x80\xA6") != std::string::npos && painted.find("eeee") == std::string::npos &&
                   painted.find("ffff") == std::string::npos);
         }
+        // A range gives the rectangles of its text on the lines, and of the elements that are whole in it.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<p id=rga style=\"font:10px/10px Menlo;width:100px;margin:0\">aaaa bbbb cccc dddd eeee ffff</p>';"
+                            "(() => { const t = rga.firstChild, r = document.createRange(); r.setStart(t, 5); r.setEnd(t, 9);"
+                            "const a = r.getBoundingClientRect(); r.setEnd(t, 24); const b = r.getClientRects(); r.selectNode(rga);"
+                            "return [a.left - rga.offsetLeft, a.width, a.height, b.length, b[1].width, r.getClientRects().length].join() })()"),
+                 std::string("\"25,20,10,2,20,3\""));
         // A text field is as wide as its size and a text area as its cols and rows ask, in characters of the font; the
         // padding grows with the font.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<input id=tfa style=\"font:20px Menlo\"><input id=tfb size=10 style=\"font:20px Menlo\">"

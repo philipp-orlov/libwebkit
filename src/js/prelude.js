@@ -1624,10 +1624,41 @@ class Range {
         return t.content;
     }
     getBoundingClientRect() {
-        const n = this.startContainer.nodeType === 1 ? this.startContainer : this.startContainer.parentElement;
-        return n ? n.getBoundingClientRect() : new DOMRect();
+        // The box around the rectangles that have an area; around all of them when none has.
+        let rects = this.getClientRects();
+        const solid = rects.filter(r => r.width > 0 && r.height > 0);
+        if (solid.length) rects = solid;
+        if (!rects.length) return new DOMRect();
+        const left = Math.min(...rects.map(r => r.left)), top = Math.min(...rects.map(r => r.top));
+        return new DOMRect(left, top, Math.max(...rects.map(r => r.right)) - left, Math.max(...rects.map(r => r.bottom)) - top);
     }
-    getClientRects() { return [this.getBoundingClientRect()]; }
+    getClientRects() {
+        // The text in the range, and the elements that are whole in it and whose parent is not.
+        const out = [];
+        const sc = this.startContainer, ec = this.endContainer;
+        const first = sc.nodeType === 1 || sc.nodeType === 9 || sc.nodeType === 11 ? sc.childNodes[this.startOffset] : sc;
+        const next = (n, skipChildren) => {
+            if (!skipChildren && n.firstChild) return n.firstChild;
+            for (; n; n = n.parentNode) if (n.nextSibling) return n.nextSibling;
+            return null;
+        };
+        // (The first node after the range.)
+        const stop = ec.nodeType === 3 ? null : ec.childNodes[this.endOffset] || next(ec, true);
+        let n = first || next(sc, true);
+        const whole = new Set();
+        while (n && n !== stop) {
+            if (n.nodeType === 3) {
+                const from = n === sc ? this.startOffset : 0, to = n === ec ? this.endOffset : n.data.length;
+                out.push(...n.__rects(from, to));
+            } else if (n.nodeType === 1 && !n.contains(ec)) {
+                if (!whole.has(n.parentNode)) out.push(...n.getClientRects());
+                whole.add(n);
+            }
+            if (n === ec && n.nodeType === 3) break;
+            n = next(n, false);
+        }
+        return out;
+    }
     toString() {
         if (this.startContainer === this.endContainer && this.startContainer.nodeType === 3)
             return this.startContainer.data.slice(this.startOffset, this.endOffset);
