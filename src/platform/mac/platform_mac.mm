@@ -1372,13 +1372,11 @@ void drawGradient(CGContextRef context, const DisplayList& list, const DisplayIt
     CGContextRestoreGState(context);
 }
 
-void drawPath(CGContextRef context, const DisplayList& list, const DisplayItem& it)
+/// The path `p` of the list as a CGPath; null when its data is not whole.
+CGMutablePathRef createPath(const DisplayList& list, const DisplayPath& p)
 {
-    if (it.index >= list.paths.size())
-        return;
-    const DisplayPath& p = list.paths[it.index];
     if (p.verbBegin + p.verbCount > list.pathVerbs.size())
-        return;
+        return nullptr;
     CF<CGMutablePathRef> path(CGPathCreateMutable());
     std::size_t k = p.pointBegin;
     const std::size_t end = list.pathPoints.size();
@@ -1387,25 +1385,38 @@ void drawPath(CGContextRef context, const DisplayList& list, const DisplayItem& 
         switch (list.pathVerbs[p.verbBegin + i]) {
         case DisplayPath::Move:
             if (k + 2 > end)
-                return;
+                return nullptr;
             CGPathMoveToPoint(path, nullptr, pt[k], pt[k + 1]);
             k += 2;
             break;
         case DisplayPath::Line:
             if (k + 2 > end)
-                return;
+                return nullptr;
             CGPathAddLineToPoint(path, nullptr, pt[k], pt[k + 1]);
             k += 2;
             break;
         case DisplayPath::Cubic:
             if (k + 6 > end)
-                return;
+                return nullptr;
             CGPathAddCurveToPoint(path, nullptr, pt[k], pt[k + 1], pt[k + 2], pt[k + 3], pt[k + 4], pt[k + 5]);
             k += 6;
             break;
         case DisplayPath::Close: CGPathCloseSubpath(path); break;
         }
     }
+    CGMutablePathRef made = path.ref;
+    path.ref = nullptr;
+    return made;
+}
+
+void drawPath(CGContextRef context, const DisplayList& list, const DisplayItem& it)
+{
+    if (it.index >= list.paths.size())
+        return;
+    const DisplayPath& p = list.paths[it.index];
+    CF<CGMutablePathRef> path(createPath(list, p));
+    if (!path)
+        return;
     if (p.fillGradient >= 0) {
         CGContextSaveGState(context);
         CGContextAddPath(context, path);
@@ -1571,6 +1582,21 @@ void drawDisplayList(CGContextRef context, const DisplayList& list)
                 CGContextClip(context);
             } else {
                 CGContextClipToRect(context, CGRectMake(it.x, it.y, it.w, it.h));
+            }
+            break;
+        }
+        case DisplayItem::Kind::ClipPath: {
+            CGContextSaveGState(context);
+            layers.push_back(false);
+            CF<CGMutablePathRef> path(it.index < list.paths.size() ? createPath(list, list.paths[it.index]) : nullptr);
+            if (!path || CGPathIsEmpty(path)) {
+                CGContextClipToRect(context, CGRectZero);  // (an empty clip path shows nothing)
+            } else {
+                CGContextAddPath(context, path);
+                if (list.paths[it.index].evenOdd)
+                    CGContextEOClip(context);
+                else
+                    CGContextClip(context);
             }
             break;
         }

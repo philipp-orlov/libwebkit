@@ -591,6 +591,25 @@ int main()
         CHECK_EQ(clips, "5,5 10x10;0,0 100x100;");
     }
     {
+        // clip-path="url(#id)" in SVG: a clip to the shapes of the <clipPath>, around the element; the shapes draw nothing.
+        Page p("<style>body{margin:0}</style><svg width=100 height=100><clipPath id=c><rect x=10 y=10 width=20 height=20 />"
+               "<circle cx=60 cy=60 r=10 /></clipPath><rect width=100 height=100 clip-path='url(#c)' /><rect width=5 height=5 /></svg>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string order;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::ClipPath) {
+                const DisplayPath& path = list.paths[item.index];
+                // (A rect is a move, 3 lines and a close; a circle a move, 4 curves and a close.)
+                order += "clip" + std::to_string(path.verbCount) + " ";
+            } else if (item.kind == DisplayItem::Kind::Path) {
+                order += "path ";
+            } else if (item.kind == DisplayItem::Kind::Restore) {
+                order += "restore ";
+            }
+        CHECK_EQ(order, "clip11 path restore path restore ");
+    }
+    {
         // A gradient is sized, placed and repeated as background-size, -position and -repeat say.
         Page p("<style>body{margin:0} div{width:100px;height:40px;background-image:linear-gradient(red,blue)}</style><div></div>"
                "<div style='background-size:400% 2px;background-position:left 100% top 100%;background-repeat:no-repeat'></div>"

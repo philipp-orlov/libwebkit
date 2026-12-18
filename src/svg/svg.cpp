@@ -760,7 +760,8 @@ private:
         if (measured && measureLocal_)
             m = Matrix{};
         inside_ += measured;
-        const bool layer = opacity < 1;
+        const bool clipped = !hitTesting_ && !clipping_ && clip(e, m, state, depth);
+        const bool layer = opacity < 1 && !clipping_;
         if (layer) {
             DisplayItem item;
             item.kind = DisplayItem::Kind::Opacity;
@@ -769,6 +770,8 @@ private:
         }
         if (tag == "g" || tag == "a" || tag == "switch") {
             children(e, m, state, instance, depth);
+        } else if (clipping_ && (tag == "svg" || tag == "text")) {
+            // (Not a part of a clip path here.)
         } else if (tag == "svg") {
             nested(e, e, m, state, instance, depth, attr(e, "width"), attr(e, "height"));
         } else if (tag == "use") {
@@ -779,11 +782,70 @@ private:
             shape(e, tag, m, state);
         }
         inside_ -= measured;
-        if (layer) {
+        for (int i = 0; i < int(layer) + int(clipped); ++i) {
             DisplayItem item;
             item.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(item);
         }
+    }
+
+    /// clip-path="url(#id)" on `e`: a ClipPath item with the shapes of that <clipPath>. False when `e` has none.
+    bool clip(const Element& e, const Matrix& m, const State& state, int depth)
+    {
+        std::string_view v = trimSpace(attr(e, "clip-path"));
+        if (v.empty()) {
+            // (In the style attribute too.)
+            const std::string_view style = attr(e, "style");
+            if (const std::size_t k = style.find("clip-path"); k != std::string_view::npos) {
+                v = style.substr(k + 9);
+                v = trimSpace(v.substr(0, v.find(';')));
+                if (!v.empty() && v[0] == ':')
+                    v = trimSpace(v.substr(1));
+            }
+        }
+        if (v.substr(0, 4) != "url(" || v.back() != ')')
+            return false;
+        v = trimSpace(v.substr(4, v.size() - 5));
+        if (v.size() >= 2 && (v[0] == '"' || v[0] == '\'') && v.back() == v[0])
+            v = v.substr(1, v.size() - 2);
+        if (v.size() < 2 || v[0] != '#')
+            return false;
+        const Element* c = byId(v.substr(1));
+        if (!c || !isSvg(*c, "clipPath"))
+            return false;
+        Matrix cm = m;
+        bool empty = false;
+        if (trimSpace(attr(*c, "clipPathUnits")) == "objectBoundingBox") {
+            // The unit square is the bounding box of the element.
+            DisplayList scratch;
+            float b[4];
+            if (Painter(root_, scratch, nullptr, platform_).measureRoot(0, 0, 100, 100, e, true, b))
+                cm = cm * translate(b[0], b[1]) * scaling(b[2], b[3]);
+            else
+                empty = true;
+        }
+        if (const std::string_view t = attr(*c, "transform"); !t.empty())
+            cm = cm * parseTransform(t);
+        DisplayPath path;
+        path.verbBegin = std::uint32_t(out_.pathVerbs.size());
+        path.pointBegin = std::uint32_t(out_.pathPoints.size());
+        if (!empty) {
+            // The shapes add their geometry and no item.
+            clipping_ = true;
+            children(*c, cm, state, true, depth);
+            clipping_ = false;
+        }
+        path.verbCount = std::uint32_t(out_.pathVerbs.size()) - path.verbBegin;
+        path.evenOdd = trimSpace(attr(*c, "clip-rule")) == "evenodd";
+        for (Node* n = c->firstChild(); n && !path.evenOdd; n = n->nextSibling())
+            if (const Element* s = toElement(n))
+                path.evenOdd = trimSpace(attr(*s, "clip-rule")) == "evenodd";
+        out_.paths.push_back(path);
+        DisplayItem item;
+        item.kind = DisplayItem::Kind::ClipPath;
+        item.index = std::uint32_t(out_.paths.size() - 1);
+        out_.items.push_back(item);
+        return true;
     }
 
     /// A nested <svg> or a <symbol> that a <use> shows: a new viewport.
@@ -1136,6 +1198,8 @@ private:
         const bool fixed = (e.style && e.style->nonScalingStroke) || trimSpace(attr(e, "vector-effect")) == "non-scaling-stroke";
         const float strokeScale = fixed ? 1 : m.scale();
         const float strokeWidth = state.svg.strokeWidthPercent ? state.svg.strokeWidth * diagonal / 100 : state.svg.strokeWidth;
+        if (clipping_)
+            return;  // (the geometry stays, for the clip path)
         if (measure_) {
             float bx, by, bw, bh;
             p.bounds(bx, by, bw, bh);
@@ -1360,6 +1424,7 @@ private:
     const RGBA* color_;  // the one color of a mask
     platform::Platform* platform_;  // for the fonts of text; without one, text is not drawn
     bool hitTesting_ = false;
+    bool clipping_ = false;  // the shapes of a <clipPath> are being collected
     float point_[2] = {0, 0};
     const Element* hit_ = nullptr;
     const Element* owner_ = nullptr;  // the outermost <use> whose copy is being drawn
