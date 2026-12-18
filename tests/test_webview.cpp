@@ -1253,6 +1253,13 @@ int main()
                             " f.appendChild(i); document.body.appendChild(f); const out = [getComputedStyle(h).minWidth, getComputedStyle(h).minHeight,"
                             " getComputedStyle(i).minWidth].join(); f.remove(); return out; })()"),
                  std::string("\"0px,0px,auto\""));
+        // The rectangle of an SVG shape has the CSS transforms of the boxes around the <svg>.
+        CHECK_EQ(eval(view, "(() => { const d = document.createElement('div'); d.style.cssText = 'position:absolute;left:0;top:0;"
+                            "transform:translate(30px,40px) scale(2);transform-origin:0 0';"
+                            " d.innerHTML = '<svg width=50 height=50 style=\"display:block\"><rect x=10 y=10 width=20 height=10 /></svg>';"
+                            " document.body.appendChild(d); const r = d.querySelector('rect').getBoundingClientRect(); d.remove();"
+                            " return [r.left, r.top, r.width, r.height].join(); })()"),
+                 std::string("\"50,60,40,20\""));
         // appearance: none: a select without the arrow of the engine is narrower.
         CHECK_EQ(eval(view, "a.getBoundingClientRect().width < b.getBoundingClientRect().width"), std::string("true"));
     }

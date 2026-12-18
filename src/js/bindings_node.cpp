@@ -143,8 +143,16 @@ void Bindings::Impl::installNodes()
         if (!root || !elementRect(*root, r))
             return false;
         const LayoutBox& box = *root->box;
-        return svg::bounds(*root, r.x + box.contentX(), r.y + box.contentY(), box.contentWidth(), box.contentHeight(), e, local,
-                           host.platform(), out);
+        if (!svg::bounds(*root, r.x + box.contentX(), r.y + box.contentY(), box.contentWidth(), box.contentHeight(), e, local,
+                         host.platform(), out))
+            return false;
+        if (!local) {
+            // On the page: with the CSS transforms of the <svg> box and of the boxes around it.
+            Rect on{out[0], out[1], out[2], out[3]};
+            applyElementTransforms(*root, on);
+            out[0] = on.x, out[1] = on.y, out[2] = on.w, out[3] = on.h;
+        }
+        return true;
     };
     auto elementThis = [this](CallInfo& c) -> Element& {
         Element* e = elementOf(c.thisValue());

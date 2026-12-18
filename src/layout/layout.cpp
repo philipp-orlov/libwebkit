@@ -1048,6 +1048,15 @@ static void applyTransforms(const LayoutBox* b, std::vector<Rect>& rects)
     }
 }
 
+void applyElementTransforms(const Element& element, Rect& rect)
+{
+    if (!element.box)
+        return;
+    std::vector<Rect> rects{rect};
+    applyTransforms(element.box, rects);
+    rect = rects[0];
+}
+
 static const LayoutBox* textBoxOf(const LayoutBox* b, const Node& text)
 {
     for (const LayoutBox* c = b->first; c; c = c->next) {
