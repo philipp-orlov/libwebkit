@@ -150,6 +150,9 @@ public:
                                             d.important = important;
                                             d.begin = pb;
                                             d.count = pc;
+                                            d.shorthand = id;
+                                            d.shorthandBegin = std::uint32_t(vb);
+                                            d.shorthandCount = std::uint32_t(ve - vb);
                                             parts.push_back(d);
                                         });
         if (ok && valid)
@@ -1241,20 +1244,49 @@ static std::string declarationText(const DeclarationBlock& block, const Declarat
     return std::string(trimSpace(out));
 }
 
-std::string serializeDeclarationBlock(const DeclarationBlock& block)
+/// The text of the declarations that `keep` takes. The longhands of one shorthand are that shorthand again, as it was
+/// written, when all of them are kept.
+template <class Keep>
+static std::string blockText(const DeclarationBlock& block, Keep&& keep)
 {
     std::string out;
-    for (const Declaration& d : block.decls) {
+    auto add = [&](std::string_view name, const std::string& value, bool important) {
         if (!out.empty())
             out += ' ';
-        out += d.id == PropertyId::Custom ? d.custom.view() : propertyName(d.id);
+        out += name;
         out += ": ";
-        out += declarationText(block, d);
-        if (d.important)
+        out += value;
+        if (important)
             out += " !important";
         out += ';';
+    };
+    const std::vector<Declaration>& decls = block.decls;
+    for (std::size_t i = 0; i < decls.size(); ++i) {
+        const Declaration& d = decls[i];
+        if (d.shorthand != PropertyId::Unknown) {
+            std::size_t j = i;
+            bool all = true;
+            while (j < decls.size() && decls[j].shorthand == d.shorthand && decls[j].shorthandBegin == d.shorthandBegin) {
+                all = all && keep(decls[j]);
+                ++j;
+            }
+            if (all) {
+                std::string value;
+                serializeTokens(block.tokens.data() + d.shorthandBegin, d.shorthandCount, value);
+                add(propertyName(d.shorthand), std::string(trimSpace(value)), d.important);
+                i = j - 1;
+                continue;
+            }
+        }
+        if (keep(d))
+            add(d.id == PropertyId::Custom ? d.custom.view() : propertyName(d.id), declarationText(block, d), d.important);
     }
     return out;
+}
+
+std::string serializeDeclarationBlock(const DeclarationBlock& block)
+{
+    return blockText(block, [](const Declaration&) { return true; });
 }
 
 std::string blockPropertyValue(const DeclarationBlock& block, std::string_view name)
@@ -1265,6 +1297,13 @@ std::string blockPropertyValue(const DeclarationBlock& block, std::string_view n
             return declarationText(block, *it);
     }
     if (isShorthand(id)) {
+        // The shorthand as it was written.
+        for (auto it = block.decls.rbegin(); it != block.decls.rend(); ++it)
+            if (it->shorthand == id) {
+                std::string value;
+                serializeTokens(block.tokens.data() + it->shorthandBegin, it->shorthandCount, value);
+                return std::string(trimSpace(value));
+            }
         // A shorthand set as a whole: the values of its longhands, when they came from one declaration.
         std::string out;
         std::vector<Token> scratch = block.tokens;
@@ -1312,21 +1351,10 @@ static std::string withoutProperty(const DeclarationBlock& block, std::string_vi
         scratch.push_back(probe);
         expandShorthand(id, scratch, 0, 1, [&](PropertyId p, std::uint32_t, std::uint32_t) { covered.push_back(p); });
     }
-    std::string out;
-    for (const Declaration& d : block.decls) {
-        if (std::find(covered.begin(), covered.end(), d.id) != covered.end() &&
-            (d.id != PropertyId::Custom || d.custom.view() == name))
-            continue;
-        if (!out.empty())
-            out += ' ';
-        out += d.id == PropertyId::Custom ? d.custom.view() : propertyName(d.id);
-        out += ": ";
-        out += declarationText(block, d);
-        if (d.important)
-            out += " !important";
-        out += ';';
-    }
-    return out;
+    return blockText(block, [&](const Declaration& d) {
+        return !(std::find(covered.begin(), covered.end(), d.id) != covered.end() &&
+                 (d.id != PropertyId::Custom || d.custom.view() == name));
+    });
 }
 
 void setInlineProperty(Element& element, std::string_view name, std::string_view value, bool important)

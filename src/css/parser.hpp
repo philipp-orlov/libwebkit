@@ -33,6 +33,10 @@ struct Declaration
     Atom custom;  ///< the name of a custom property (--name)
     std::uint32_t begin = 0;
     std::uint32_t count = 0;
+    /// A longhand that came from a shorthand: the shorthand and the tokens of its value (for the text of the block).
+    PropertyId shorthand = PropertyId::Unknown;
+    std::uint32_t shorthandBegin = 0;
+    std::uint32_t shorthandCount = 0;
 };
 
 /// A style attribute (element.style).
