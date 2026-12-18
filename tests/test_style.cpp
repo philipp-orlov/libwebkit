@@ -216,7 +216,7 @@ int main()
         CHECK_EQ(p.value("#b", "background-image"), "radial-gradient(rgb(255, 255, 255), rgb(0, 0, 0))");
         CHECK_EQ(p.value("#c", "background-image"), "repeating-linear-gradient(45deg, rgb(255, 0, 0) 0%, rgb(0, 255, 0) 10%)");
         // A first stop with a position.
-        CHECK_EQ(p.value("#d", "background-image"), "linear-gradient(rgba(14, 14, 14, 0) 48%, rgba(14, 14, 14, 0.671) 100%)");
+        CHECK_EQ(p.value("#d", "background-image"), "linear-gradient(rgba(14, 14, 14, 0) 48%, rgba(14, 14, 14, 0.67) 100%)");
         CHECK_EQ(p.value("#e", "background-image"), "radial-gradient(rgb(255, 0, 0) 10%, rgb(0, 0, 255))");
     }
     {
@@ -279,7 +279,7 @@ int main()
                " #c { color: color(srgb 0.5 0 1 / 50%) } #d { color: color(display-p3 1 0 0) }"
                " #e { color: color(xyz-d65 0.4124 0.2126 0.0193) } #f { color: oklch(62.8% 0.2577 29.23) }");
         CHECK_EQ(p.value("#a", "color") + " " + p.value("#b", "color"), "rgb(125, 35, 41) rgb(125, 35, 41)");
-        CHECK_EQ(p.value("#c", "color") + " " + p.value("#d", "color"), "rgba(128, 0, 255, 0.502) rgb(255, 0, 0)");
+        CHECK_EQ(p.value("#c", "color") + " " + p.value("#d", "color"), "rgba(128, 0, 255, 0.5) rgb(255, 0, 0)");
         CHECK_EQ(p.value("#e", "color") + " " + p.value("#f", "color"), "rgb(255, 0, 0) rgb(255, 0, 0)");
     }
     {

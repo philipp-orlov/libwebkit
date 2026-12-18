@@ -820,6 +820,13 @@ int main()
         view.mouseMove(10, 400, 0);
         CHECK_EQ(eval(view, "log.join()"),
                  std::string("\"pointerover,pointerenter,mouseover,mouseenter,pointerout,pointerleave,mouseout,mouseleave\""));
+        // getComputedStyle has the shorthands, the logical names and the properties the engine does not use.
+        CHECK_EQ(eval(view, "(() => { h.style.cssText = 'width:50px;height:50px;overflow:auto;border:2px solid red;border-radius:4px;"
+                            "margin:1px 2px;padding:3px;box-shadow:0 1px 2px rgba(0,0,0,.5);transition:opacity .2s';"
+                            " const s = getComputedStyle(h); return [s.overflow, s.border, s.borderRadius, s.margin, s.padding, s.boxShadow,"
+                            " s.transition, s.inlineSize, s.willChange, s.transformOrigin, s.getPropertyValue('border-radius')].join('|'); })()"),
+                 std::string("\"auto|2px solid rgb(255, 0, 0)|4px|1px 2px|3px|rgba(0, 0, 0, 0.5) 0px 1px 2px 0px|opacity 0.2s|50px|auto|"
+                             "30px 30px|4px\""));
         // appearance: none: a select without the arrow of the engine is narrower.
         CHECK_EQ(eval(view, "a.getBoundingClientRect().width < b.getBoundingClientRect().width"), std::string("true"));
     }

@@ -114,5 +114,9 @@ std::string transformText(const Transform& transform, float width, float height)
 
 /// getComputedStyle: the value of a property of a computed style, as text.
 std::string computedValue(const ComputedStyle& style, std::string_view property);
+/// The names that a computed style has besides the properties the engine reads (their initial values, logical names).
+std::vector<std::string_view> computedOnlyNames();
+/// transform-origin in px, for a box of this size.
+std::string transformOriginText(const ComputedStyle& style, float width, float height);
 
 }  // namespace webkit

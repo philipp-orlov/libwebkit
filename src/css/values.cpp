@@ -474,8 +474,13 @@ std::string serializeColor(Color c)
     char buf[64];
     if (c.a == 255)
         std::snprintf(buf, sizeof buf, "rgb(%d, %d, %d)", c.r, c.g, c.b);
-    else
-        std::snprintf(buf, sizeof buf, "rgba(%d, %d, %d, %s)", c.r, c.g, c.b, formatNumber(std::round(c.a / 255.0 * 1000) / 1000).c_str());
+    else {
+        // Two decimals when they give the same alpha back (128 is 0.5), else three (CSSOM).
+        double alpha = std::round(c.a / 255.0 * 100) / 100;
+        if (std::lround(alpha * 255) != c.a)
+            alpha = std::round(c.a / 255.0 * 1000) / 1000;
+        std::snprintf(buf, sizeof buf, "rgba(%d, %d, %d, %s)", c.r, c.g, c.b, formatNumber(alpha).c_str());
+    }
     return buf;
 }
 

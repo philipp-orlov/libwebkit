@@ -1256,6 +1256,12 @@ void Bindings::Impl::installNodes()
                     if (s && s->transform && e->box)
                         return transformText(*s->transform, e->box->w, e->box->h);
                 }
+                if (name == "transform-origin" && s && r.pseudo.empty()) {
+                    host.updateLayout();
+                    s = computedStyleOf(r);
+                    if (s && e->box)
+                        return transformOriginText(*s, e->box->w, e->box->h);
+                }
                 return s ? computedValue(*s, name) : std::string();
             }
             const css::DeclarationBlock* block = e->inlineStyle();
@@ -1369,6 +1375,9 @@ void Bindings::Impl::installNodes()
             if (!named.count(dashedToCamel(alias)))
                 define(alias);
         }
+        for (std::string_view name : computedOnlyNames())
+            if (!named.count(dashedToCamel(std::string(name))))
+                define(std::string(name));
         global.defineProperty("__styleNames", names, script::PropertyFlags::Hidden);
         method(global, "__styleRead", [this, refOf, read](CallInfo& c) { return str(read(refOf(c.arg(0)), c.arg(1).toString())); }, 2);
         method(global, "__styleWrite", [refOf, write](CallInfo& c) {

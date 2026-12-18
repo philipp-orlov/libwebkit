@@ -4121,6 +4121,8 @@ std::string transformText(const Transform& t, float width, float height)
     return out + ")";
 }
 
+std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::string_view property);
+
 std::string computedValue(const ComputedStyle& s, std::string_view property)
 {
     using P = PropertyId;
@@ -4325,8 +4327,324 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
         }
         return std::string();
     }
-    default: return std::string();
+    default: break;
     }
+    return otherComputedValue(s, id, property);
+}
+
+namespace {
+
+std::string sides(const std::string& t, const std::string& r, const std::string& b, const std::string& l)
+{
+    if (r != l)
+        return t + " " + r + " " + b + " " + l;
+    if (t != b)
+        return t + " " + r + " " + b;
+    return t == r ? t : t + " " + r;
+}
+
+std::string pair(const std::string& a, const std::string& b) { return a == b ? a : a + " " + b; }
+
+std::string shadowText(const Shadow* list)
+{
+    std::string out;
+    for (const Shadow* x = list; x; x = x->next) {
+        if (!out.empty())
+            out += ", ";
+        out += colorText(x->color) + " " + px(x->x) + " " + px(x->y) + " " + px(x->blur) + " " + px(x->spread);
+        if (x->inset)
+            out += " inset";
+    }
+    return out.empty() ? "none" : out;
+}
+
+std::string tracksText(const GridTrackList* list)
+{
+    if (!list || list->count == 0)
+        return "none";
+    auto one = [](GridTrack::Kind kind, float value) -> std::string {
+        switch (kind) {
+        case GridTrack::Fixed: return px(value);
+        case GridTrack::Percent: return formatNumber(value) + "%";
+        case GridTrack::Fr: return formatNumber(value) + "fr";
+        case GridTrack::MinContent: return "min-content";
+        case GridTrack::MaxContent: return "max-content";
+        default: return "auto";
+        }
+    };
+    std::string out;
+    for (int i = 0; i < list->count; ++i) {
+        const GridTrack& t = list->tracks[i];
+        if (i)
+            out += " ";
+        out += t.hasMin ? "minmax(" + one(t.minKind, t.minValue) + ", " + one(t.kind, t.value) + ")" : one(t.kind, t.value);
+    }
+    return out;
+}
+
+/// The initial values of the properties that the engine does not use.
+const std::vector<std::pair<std::string_view, std::string_view>>& unusedInitials()
+{
+    static const std::vector<std::pair<std::string_view, std::string_view>> table = {
+        {"will-change", "auto"}, {"backface-visibility", "visible"}, {"perspective", "none"}, {"perspective-origin", "50% 50%"},
+        {"backdrop-filter", "none"}, {"mix-blend-mode", "normal"}, {"object-position", "50% 50%"}, {"scroll-behavior", "auto"},
+        {"overscroll-behavior", "auto"}, {"overscroll-behavior-x", "auto"}, {"overscroll-behavior-y", "auto"},
+        {"touch-action", "auto"}, {"writing-mode", "horizontal-tb"}, {"text-rendering", "auto"},
+        {"font-feature-settings", "normal"}, {"font-variation-settings", "normal"}, {"font-variant-numeric", "normal"},
+        {"font-variant-ligatures", "normal"}, {"font-variant-caps", "normal"}, {"font-stretch", "100%"}, {"font-kerning", "auto"},
+        {"font-optical-sizing", "auto"}, {"text-underline-offset", "auto"}, {"text-underline-position", "auto"},
+        {"text-decoration-thickness", "auto"}, {"text-decoration-skip-ink", "auto"}, {"zoom", "1"}, {"transform-style", "flat"},
+        {"transform-box", "view-box"}, {"empty-cells", "show"}, {"scrollbar-width", "auto"}, {"scrollbar-gutter", "auto"},
+        {"scrollbar-color", "auto"}, {"scroll-margin-top", "0px"}, {"scroll-margin-right", "0px"}, {"scroll-margin-bottom", "0px"},
+        {"scroll-margin-left", "0px"}, {"scroll-padding-top", "auto"}, {"scroll-padding-right", "auto"},
+        {"scroll-padding-bottom", "auto"}, {"scroll-padding-left", "auto"}, {"scroll-snap-type", "none"},
+        {"scroll-snap-align", "none"}, {"columns", "auto"}, {"column-width", "auto"}, {"column-rule", "0px none"},
+        {"break-inside", "auto"}, {"break-before", "auto"}, {"break-after", "auto"}, {"page-break-inside", "auto"},
+        {"orphans", "2"}, {"widows", "2"}, {"unicode-bidi", "normal"}, {"text-align-last", "auto"}, {"text-wrap", "wrap"},
+        {"white-space-collapse", "collapse"}, {"line-break", "auto"}, {"image-rendering", "auto"}, {"shape-outside", "none"},
+        {"offset-path", "none"}, {"counter-set", "none"}, {"mask-type", "luminance"}, {"paint-order", "normal"},
+        {"shape-rendering", "auto"}, {"clip-rule", "nonzero"}, {"-webkit-tap-highlight-color", "rgba(0, 0, 0, 0.4)"},
+        {"-webkit-text-size-adjust", "auto"}, {"-webkit-overflow-scrolling", "auto"}, {"-webkit-box-orient", "horizontal"},
+        {"-webkit-text-stroke-width", "0px"}, {"-webkit-mask-image", "none"}, {"-webkit-text-fill-color", ""},
+        {"block-size", ""}, {"inline-size", ""}, {"min-block-size", ""}, {"min-inline-size", ""}, {"max-block-size", ""},
+        {"max-inline-size", ""}, {"margin-inline-start", ""}, {"margin-inline-end", ""}, {"margin-block-start", ""},
+        {"margin-block-end", ""}, {"padding-inline-start", ""}, {"padding-inline-end", ""}, {"padding-block-start", ""},
+        {"padding-block-end", ""}, {"inset-inline-start", ""}, {"inset-inline-end", ""}, {"inset-block-start", ""},
+        {"inset-block-end", ""}, {"border-inline-start-width", ""}, {"border-inline-end-width", ""},
+        {"border-block-start-width", ""}, {"border-block-end-width", ""}, {"border-inline-start-color", ""},
+        {"border-inline-end-color", ""}, {"border-block-start-color", ""}, {"border-block-end-color", ""},
+        {"border-start-start-radius", ""}, {"border-start-end-radius", ""}, {"border-end-start-radius", ""},
+        {"border-end-end-radius", ""},
+    };
+    return table;
+}
+
+}  // namespace
+
+std::vector<std::string_view> computedOnlyNames()
+{
+    std::vector<std::string_view> out;
+    for (const auto& entry : unusedInitials())
+        out.push_back(entry.first);
+    return out;
+}
+
+std::string transformOriginText(const ComputedStyle& s, float width, float height)
+{
+    return px(s.transformOriginX.resolve(width, 0)) + " " + px(s.transformOriginY.resolve(height, 0));
+}
+
+std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::string_view property)
+{
+    using P = PropertyId;
+    auto v = [&](const char* name) { return computedValue(s, name); };
+    // A comma list of text, or its initial value.
+    auto items = [](const char* list, std::string_view initial) {
+        std::vector<std::string> out;
+        std::string_view text = list ? std::string_view(list) : initial;
+        int depth = 0;
+        std::size_t start = 0;
+        for (std::size_t i = 0; i <= text.size(); ++i) {
+            if (i < text.size() && text[i] == '(')
+                ++depth;
+            else if (i < text.size() && text[i] == ')')
+                --depth;
+            else if (i == text.size() || (text[i] == ',' && depth == 0)) {
+                out.emplace_back(trimSpace(text.substr(start, i - start)));
+                start = i + 1;
+            }
+        }
+        return out;
+    };
+    switch (id) {
+    // ---- shorthands
+    case P::Margin: return sides(v("margin-top"), v("margin-right"), v("margin-bottom"), v("margin-left"));
+    case P::Padding: return sides(v("padding-top"), v("padding-right"), v("padding-bottom"), v("padding-left"));
+    case P::Inset: return sides(v("top"), v("right"), v("bottom"), v("left"));
+    case P::BorderWidth:
+        return sides(v("border-top-width"), v("border-right-width"), v("border-bottom-width"), v("border-left-width"));
+    case P::BorderStyle:
+        return sides(v("border-top-style"), v("border-right-style"), v("border-bottom-style"), v("border-left-style"));
+    case P::BorderColor:
+        return sides(v("border-top-color"), v("border-right-color"), v("border-bottom-color"), v("border-left-color"));
+    case P::BorderRadius:
+        return sides(v("border-top-left-radius"), v("border-top-right-radius"), v("border-bottom-right-radius"),
+                     v("border-bottom-left-radius"));
+    case P::BorderTop: return v("border-top-width") + " " + v("border-top-style") + " " + v("border-top-color");
+    case P::BorderRight: return v("border-right-width") + " " + v("border-right-style") + " " + v("border-right-color");
+    case P::BorderBottom: return v("border-bottom-width") + " " + v("border-bottom-style") + " " + v("border-bottom-color");
+    case P::BorderLeft: return v("border-left-width") + " " + v("border-left-style") + " " + v("border-left-color");
+    case P::Border: {
+        const std::string top = v("border-top");
+        return top == v("border-right") && top == v("border-bottom") && top == v("border-left") ? top : std::string();
+    }
+    case P::Outline: return v("outline-width") + " " + v("outline-style") + " " + v("outline-color");
+    case P::Overflow: return pair(v("overflow-x"), v("overflow-y"));
+    case P::Gap:
+    case P::GridGap: return pair(v("row-gap"), v("column-gap"));
+    case P::Flex: return v("flex-grow") + " " + v("flex-shrink") + " " + v("flex-basis");
+    case P::FlexFlow: return v("flex-direction") + " " + v("flex-wrap");
+    case P::PlaceItems: return pair(v("align-items"), v("justify-items"));
+    case P::PlaceContent: return pair(v("align-content"), v("justify-content"));
+    case P::PlaceSelf: return pair(v("align-self"), v("justify-self"));
+    case P::GridColumn: return pair(v("grid-column-start"), v("grid-column-end")).find(' ') == std::string::npos
+                                   ? v("grid-column-start") : v("grid-column-start") + " / " + v("grid-column-end");
+    case P::GridRow: return pair(v("grid-row-start"), v("grid-row-end")).find(' ') == std::string::npos
+                                ? v("grid-row-start") : v("grid-row-start") + " / " + v("grid-row-end");
+    case P::GridArea: {
+        const std::string a = v("grid-row-start"), b = v("grid-column-start"), c = v("grid-row-end"), d = v("grid-column-end");
+        return a == b && a == c && a == d ? a : a + " / " + b + " / " + c + " / " + d;
+    }
+    case P::GridTemplate:
+    case P::Grid: {
+        const std::string rows = v("grid-template-rows"), columns = v("grid-template-columns");
+        return rows == "none" && columns == "none" ? "none" : rows + " / " + columns;
+    }
+    case P::TextDecoration: return v("text-decoration-line");
+    case P::ListStyle: return v("list-style-position") + " " + v("list-style-image") + " " + v("list-style-type");
+    case P::WordWrap: return v("overflow-wrap");
+    case P::Container: return v("container-name") == "none" && v("container-type") == "normal" ? "none" : v("container-name") + " / " + v("container-type");
+    case P::Font: {
+        std::string out;
+        if (s.italic)
+            out += "italic ";
+        if (s.smallCaps)
+            out += "small-caps ";
+        if (s.fontWeight != 400)
+            out += std::to_string(s.fontWeight) + " ";
+        out += v("font-size");
+        const std::string line = v("line-height");
+        if (line != "normal")
+            out += " / " + line;
+        return out + " " + v("font-family");
+    }
+    case P::Background:
+        return v("background-color") + " " + v("background-image") + " " + v("background-repeat") + " scroll " +
+               v("background-position-x") + " " + v("background-position-y") + " / " + v("background-size") + " padding-box " +
+               v("background-clip");
+    case P::Mask: return v("mask-image");
+    case P::Transition: {
+        if (!s.transitionProperty && !s.transitionDuration && !s.transitionDelay && !s.transitionTiming)
+            return "all";
+        const auto names = items(s.transitionProperty, "all"), times = items(s.transitionDuration, "0s"),
+                   curves = items(s.transitionTiming, "ease"), waits = items(s.transitionDelay, "0s");
+        std::string out;
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            if (i)
+                out += ", ";
+            out += names[i] + " " + times[i % times.size()];
+            const std::string& curve = curves[i % curves.size()];
+            const std::string& wait = waits[i % waits.size()];
+            if (curve != "ease" || wait != "0s")
+                out += " " + curve;
+            if (wait != "0s")
+                out += " " + wait;
+        }
+        return out;
+    }
+    case P::Animation: {
+        if (!s.animationName || std::string_view(s.animationName) == "none")
+            return "none";
+        const auto names = items(s.animationName, "none"), times = items(s.animationDuration, "0s"),
+                   curves = items(s.animationTiming, "ease"), waits = items(s.animationDelay, "0s"),
+                   counts = items(s.animationIterationCount, "1"), directions = items(s.animationDirection, "normal"),
+                   fills = items(s.animationFillMode, "none"), states = items(s.animationPlayState, "running");
+        std::string out;
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            if (i)
+                out += ", ";
+            out += times[i % times.size()] + " " + curves[i % curves.size()] + " " + waits[i % waits.size()] + " " +
+                   counts[i % counts.size()] + " " + directions[i % directions.size()] + " " + fills[i % fills.size()] + " " +
+                   states[i % states.size()] + " " + names[i];
+        }
+        return out;
+    }
+    case P::MarginInline: return pair(v("margin-left"), v("margin-right"));
+    case P::MarginBlock: return pair(v("margin-top"), v("margin-bottom"));
+    case P::PaddingInline: return pair(v("padding-left"), v("padding-right"));
+    case P::PaddingBlock: return pair(v("padding-top"), v("padding-bottom"));
+    case P::InsetInline: return pair(v("left"), v("right"));
+    case P::InsetBlock: return pair(v("top"), v("bottom"));
+    // ---- longhands
+    case P::BackgroundClip: {
+        static const char* n[] = {"border-box", "padding-box", "content-box", "text"};
+        return n[int(s.backgroundClip)];
+    }
+    case P::JustifyItems: return alignText(s.justifyItems);
+    case P::GridColumnStart:
+    case P::GridColumnEnd:
+    case P::GridRowStart:
+    case P::GridRowEnd: {
+        const GridLine& line = id == P::GridColumnStart ? s.gridColumnStart : id == P::GridColumnEnd ? s.gridColumnEnd
+                               : id == P::GridRowStart  ? s.gridRowStart : s.gridRowEnd;
+        const char* name = id == P::GridColumnStart ? s.gridColumnStartName : id == P::GridColumnEnd ? s.gridColumnEndName
+                           : id == P::GridRowStart  ? s.gridRowStartName : s.gridRowEndName;
+        if (line.span)
+            return "span " + std::to_string(line.span);
+        if (name)
+            return line.line > 1 ? std::string(name) + " " + std::to_string(line.line) : std::string(name);
+        return line.line ? std::to_string(line.line) : "auto";
+    }
+    case P::BoxShadow: return shadowText(s.boxShadow);
+    case P::TextShadow: return shadowText(s.textShadow);
+    case P::StrokeDashoffset: return px(s.svg->dashOffset);
+    case P::StrokeDasharray: {
+        std::string out;
+        for (int i = 0; i < s.svg->dashCount; ++i)
+            out += (i ? ", " : "") + px(s.svg->dashes[i]);
+        return out.empty() ? "none" : out;
+    }
+    case P::Filter:
+    case P::ClipPath:
+    case P::Resize:
+    case P::Contain:
+    case P::CounterReset:
+    case P::CounterIncrement: return "none";
+    case P::UserSelect: return s.userSelectNone ? "none" : "auto";
+    case P::OverflowWrap: return s.overflowWrapAnywhere ? "anywhere" : "normal";
+    case P::Hyphens: return "manual";
+    case P::CaretColor: return colorText(s.color);
+    case P::AccentColor:
+    case P::Isolation:
+    case P::Quotes:
+    case P::ColumnCount: return "auto";
+    case P::ColorScheme: return "normal";
+    case P::BorderSpacing: return pair(px(s.borderSpacingH), px(s.borderSpacingV));
+    case P::TableLayout: return s.tableLayoutFixed ? "fixed" : "auto";
+    case P::CaptionSide: return s.captionBottom ? "bottom" : "top";
+    case P::TextOverflow: return s.textOverflow == TextOverflow::Ellipsis ? "ellipsis" : "clip";
+    case P::WebkitLineClamp: return s.lineClamp ? std::to_string(int(s.lineClamp)) : "none";
+    case P::AspectRatio: return s.aspectRatio > 0 ? formatNumber(s.aspectRatio) + " / 1" : "auto";
+    case P::JustifySelf: return alignText(s.justifySelf);
+    case P::GridTemplateColumns: return tracksText(s.gridColumns);
+    case P::GridTemplateRows: return tracksText(s.gridRows);
+    case P::GridAutoFlow: return s.gridAutoFlowColumn ? "column" : "row";
+    case P::TextIndent: return lengthText(s.textIndent);
+    case P::WordBreak: {
+        static const char* n[] = {"normal", "break-all", "keep-all"};
+        return n[int(s.wordBreak)];
+    }
+    case P::Appearance: return s.appearanceNone ? "none" : "auto";
+    case P::OutlineOffset: return px(s.outlineOffset);
+    case P::BorderCollapse: return s.borderCollapse ? "collapse" : "separate";
+    case P::TabSize: return formatNumber(s.tabSize);
+    case P::FontSmoothing: return s.fontSmoothing ? "auto" : "antialiased";
+    default: break;
+    }
+    // The logical names of this writing mode, and the properties that the engine does not use.
+    static const std::pair<std::string_view, const char*> logical[] = {
+        {"block-size", "height"}, {"inline-size", "width"}, {"min-block-size", "min-height"}, {"min-inline-size", "min-width"},
+        {"max-block-size", "max-height"}, {"max-inline-size", "max-width"}, {"-webkit-text-fill-color", "color"},
+        {"border-start-start-radius", "border-top-left-radius"}, {"border-start-end-radius", "border-top-right-radius"},
+        {"border-end-start-radius", "border-bottom-left-radius"}, {"border-end-end-radius", "border-bottom-right-radius"},
+    };
+    for (const auto& entry : logical)
+        if (entry.first == property)
+            return computedValue(s, entry.second);
+    for (const auto& entry : unusedInitials())
+        if (entry.first == property)
+            return std::string(entry.second);
+    return std::string();
 }
 
 }  // namespace webkit
