@@ -49,7 +49,7 @@ bool isRange(const Element& e)
     return e.hasTag(names::input) && equalsIgnoringCase(e.attribute(names::type), "range") && !isDisabled(e);
 }
 
-constexpr float kRangeThumb = 16;  // the width of the thumb that the painter draws
+constexpr float kRangeThumb = 24;  // the width of the thumb that the painter draws
 
 bool isFocusable(const Element& e)
 {

@@ -458,7 +458,39 @@ private:
             border = rowBorder;
         }
         const bool field = b->control == Control::TextField || b->control == Control::TextArea;
-        if ((field || b->control == Control::Button || (b->control == Control::Select && !s.listRows)) && !s.appearanceNone &&
+        const bool colorWell = b->control == Control::None && b->element && b->element->hasTag(names::input) &&
+                               equalsIgnoringCase(b->element->attribute(names::type), "color");
+        if (colorWell && !s.appearanceNone && !s.controlStyled) {
+            // A color field: a light capsule, and in it a capsule of the color of its value ("#rrggbb"; else black).
+            DisplayItem well;
+            well.kind = DisplayItem::Kind::Rect;
+            well.x = x, well.y = y, well.w = b->w, well.h = b->h;
+            for (float& v : well.radii)
+                v = b->h / 2;
+            well.color = s.dark ? RGBA{255, 255, 255, 30} : RGBA{0, 0, 0, 12};
+            out_.items.push_back(well);
+            const ElementRare* rare = b->element->rareIfExists();
+            const std::string value = rare && rare->valueDirty ? rare->value.str() : std::string(b->element->attribute(names::value));
+            int rgb[3] = {0, 0, 0};
+            if (value.size() == 7 && value[0] == '#') {
+                auto hex = [](char ch) { return ch >= '0' && ch <= '9' ? ch - '0' : (ch | 0x20) >= 'a' && (ch | 0x20) <= 'f' ? (ch | 0x20) - 'a' + 10 : -1; };
+                bool ok = true;
+                int parsed[3];
+                for (int i = 0; i < 3; ++i) {
+                    const int hi = hex(value[std::size_t(1 + i * 2)]), lo = hex(value[std::size_t(2 + i * 2)]);
+                    ok = ok && hi >= 0 && lo >= 0;
+                    parsed[i] = hi * 16 + lo;
+                }
+                if (ok)
+                    std::copy(parsed, parsed + 3, rgb);
+            }
+            DisplayItem swatch = well;
+            swatch.x += 3, swatch.y += 2, swatch.w -= 6, swatch.h -= 4;
+            for (float& v : swatch.radii)
+                v = swatch.h / 2;
+            swatch.color = RGBA{std::uint8_t(rgb[0]), std::uint8_t(rgb[1]), std::uint8_t(rgb[2]), 255};
+            out_.items.push_back(swatch);
+        } else if ((field || b->control == Control::Button || (b->control == Control::Select && !s.listRows)) && !s.appearanceNone &&
             !s.controlStyled) {
             // The native look of a form control that the page did not style: a rounded field with a thin line, or a
             // gray rounded button. The border and the background of its style are not drawn.
@@ -1038,24 +1070,32 @@ private:
         case Control::Range: {
             DisplayItem track;
             track.kind = DisplayItem::Kind::Rect;
+            // A track with the part before the thumb in the accent color, and a white thumb with a thin edge.
             track.x = cx;
-            track.y = cy + ch / 2 - 2;
+            track.y = cy + ch / 2 - 4;
             track.w = cw;
-            track.h = 4;
+            track.h = 8;
             for (float& v : track.radii)
-                v = 2;
-            track.color = RGBA{200, 200, 200, 255};
+                v = 4;
+            track.color = s.dark ? RGBA{255, 255, 255, 50} : RGBA{229, 229, 229, 255};
             out_.items.push_back(track);
             const RangeState range = b->element ? rangeState(*b->element) : RangeState();
             const float t = range.max > range.min ? float((range.value - range.min) / (range.max - range.min)) : 0;
             DisplayItem thumb;
             thumb.kind = DisplayItem::Kind::Rect;
-            thumb.w = thumb.h = 16;
-            thumb.x = cx + t * (cw - 16);
+            thumb.w = 24, thumb.h = 16;
+            thumb.x = cx + t * (cw - thumb.w);
             thumb.y = cy + ch / 2 - 8;
             for (float& v : thumb.radii)
                 v = 8;
-            thumb.color = RGBA{0, 103, 244, 255};
+            DisplayItem filled = track;
+            filled.w = thumb.x + thumb.w / 2 - cx;
+            filled.color = RGBA{0, 103, 244, 255};
+            out_.items.push_back(filled);
+            thumb.color = RGBA{0, 0, 0, 40};
+            out_.items.push_back(thumb);
+            thumb.x += 0.5f, thumb.y += 0.5f, thumb.w -= 1, thumb.h -= 1;
+            thumb.color = RGBA{255, 255, 255, 255};
             out_.items.push_back(thumb);
             return;
         }
@@ -1067,24 +1107,42 @@ private:
             return;
         }
         if (b->element && (b->element->hasTag(names::progress) || b->element->hasTag(names::meter))) {
+            // A bar in the middle of the box: 8px thick for a progress, 12px for a meter.
+            const bool meter = b->element->hasTag(names::meter);
             DisplayItem track;
             track.kind = DisplayItem::Kind::Rect;
             track.x = cx;
-            track.y = cy;
             track.w = cw;
-            track.h = ch;
+            track.h = std::min(ch, meter ? 12.f : 8.f);
+            track.y = cy + (ch - track.h) / 2;
             for (float& v : track.radii)
-                v = ch / 2;
-            track.color = RGBA{220, 220, 220, 255};
+                v = track.h / 2;
+            track.color = s.dark ? RGBA{255, 255, 255, 50} : RGBA{229, 229, 229, 255};
             out_.items.push_back(track);
-            double value = 0, max = 1;
-            parseHtmlFloat(b->element->attribute(names::value), value);
-            if (b->element->hasAttribute(names::max_attr))
-                parseHtmlFloat(b->element->attribute(names::max_attr), max);
-            if (max > 0 && value > 0) {
+            const Element& e = *b->element;
+            auto number = [&](const char* name, double fallback) {
+                const Atom atom = e.document().atoms().find(name);
+                double v = fallback;
+                if (atom && e.hasAttribute(atom))
+                    parseHtmlFloat(e.attribute(atom), v);
+                return v;
+            };
+            const double min = meter ? number("min", 0) : 0, max = std::max(min, number("max", 1));
+            const double value = std::clamp(number("value", 0), min, max);
+            RGBA color{0, 103, 244, 255};
+            if (meter) {
+                // Green in the best part of the range, yellow next to it, red in the part after that.
+                const double low = std::clamp(number("low", min), min, max), high = std::clamp(number("high", max), low, max);
+                const double optimum = std::clamp(number("optimum", (min + max) / 2), min, max);
+                const int rank = optimum < low    ? (value <= low ? 0 : value <= high ? 1 : 2)
+                                 : optimum > high ? (value >= high ? 0 : value >= low ? 1 : 2)
+                                                  : (value >= low && value <= high ? 0 : 1);
+                color = rank == 0 ? RGBA{52, 199, 89, 255} : rank == 1 ? RGBA{255, 204, 0, 255} : RGBA{255, 59, 48, 255};
+            }
+            if (max > min && value > min) {
                 DisplayItem bar = track;
-                bar.w = cw * float(std::clamp(value / max, 0.0, 1.0));
-                bar.color = RGBA{0, 103, 244, 255};
+                bar.w = std::max(track.h, cw * float((value - min) / (max - min)));
+                bar.color = color;
                 out_.items.push_back(bar);
             }
             return;
