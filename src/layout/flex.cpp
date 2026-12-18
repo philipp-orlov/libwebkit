@@ -32,6 +32,7 @@ struct FlexLine
     std::size_t begin, end;
     float cross = 0;
     float crossOffset = 0;
+    float baseline = 0;  ///< a row: the baseline of the items with align-self: baseline, from the top of the line
 };
 
 Align selfAlign(const LayoutBox* item, const ComputedStyle& container)
@@ -42,6 +43,16 @@ Align selfAlign(const LayoutBox* item, const ComputedStyle& container)
     if (a == Align::Normal)
         a = Align::Stretch;
     return a;
+}
+
+/// An item of a row that is on the baseline of its line: `above` is from its top margin edge to its baseline (the
+/// bottom of the box when it has no baseline).
+bool onBaseline(const LayoutBox* c, const ComputedStyle& container, float& above)
+{
+    if (selfAlign(c, container) != Align::Baseline || (!c->anonymous && (c->style->margin[0].isAuto() || c->style->margin[2].isAuto())))
+        return false;
+    above = c->margin[0] + (c->baseline >= 0 ? c->baseline : c->h);
+    return true;
 }
 
 void collectItems(LayoutContext& ctx, LayoutBox* b, std::vector<LayoutBox*>& out)
@@ -262,7 +273,7 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
 
     // Cross sizes: lay out each item at its main size.
     for (FlexLine& line : lines) {
-        float lineCross = 0;
+        float lineCross = 0, below = 0;
         for (std::size_t i = line.begin; i < line.end; ++i) {
             FlexItem& it = items[i];
             LayoutBox* c = it.box;
@@ -286,8 +297,13 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             it.cross = row ? c->h : c->w;
             const float marginsCross = row ? c->margin[0] + c->margin[2] : c->margin[1] + c->margin[3];
             lineCross = std::max(lineCross, it.cross + marginsCross);
+            float above;
+            if (row && onBaseline(c, s, above)) {
+                line.baseline = std::max(line.baseline, above);
+                below = std::max(below, it.cross + marginsCross - above);
+            }
         }
-        line.cross = lineCross;
+        line.cross = std::max(lineCross, line.baseline + below);
     }
     if (lines.size() == 1 && crossSizeDefinite >= 0)
         lines[0].cross = crossSizeDefinite;
@@ -415,6 +431,8 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
                 crossPos += std::max(0.f, crossFree);
             else if (crossAutoEnd)
                 ;
+            else if (float above; row && onBaseline(c, s, above))
+                crossPos += line.baseline - above;
             else if (a == Align::Center)
                 crossPos += crossFree / 2;
             else if (a == Align::End || (a == Align::Right && !row))

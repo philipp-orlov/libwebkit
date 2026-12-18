@@ -668,6 +668,7 @@ void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
     }
 
     b->baseline = -1;
+    const LayoutBox* firstItem = nullptr;  // the first item of the first row
     for (const Placement& p : g.items) {
         LayoutBox* c = p.box;
         const float x0 = colPos[std::size_t(p.col)];
@@ -715,7 +716,12 @@ void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
         c->y = b->contentY() + offsetY + y;
         if (b->baseline < 0 && p.row == 0 && c->baseline >= 0)
             b->baseline = c->y + c->baseline;
+        if (!firstItem && p.row == 0)
+            firstItem = c;
     }
+    // (No item of the first row has a baseline: the bottom of the first one is the baseline, as in a flex box.)
+    if (b->baseline < 0 && firstItem)
+        b->baseline = firstItem->y + firstItem->h;
     b->lastBaseline = b->baseline;
     contentHeight = gridHeight;
 }

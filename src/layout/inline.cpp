@@ -561,7 +561,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                     platform::Font* pf = fontFor(*a->parent->style, ctx.platform);
                     const float xh = pf ? pf->metrics.xHeight : a->parent->style->fontSize * 0.5f;
                     above = mh / 2 + xh / 2;
-                } else if (a->lastBaseline >= 0 && a->kind != BoxKind::Replaced && !a->scrolls()) {
+                } else if (a->lastBaseline >= 0 && a->kind != BoxKind::Replaced && !(a->scrolls() && a->kind == BoxKind::Block)) {
+                    // (An inline-block that clips or scrolls has its baseline at its bottom; a flex or grid box not.)
                     above = a->margin[0] + a->lastBaseline;
                 } else if (a->control == Control::Checkbox || a->control == Control::Radio) {
                     above = a->margin[0] + a->h - 2;  // (as Safari: the baseline is 2 px above the bottom of the box)

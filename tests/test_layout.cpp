@@ -68,6 +68,21 @@ struct Page
 int main()
 {
     {
+        // align-items: baseline in a row: the items sit on one baseline, and the line is as tall as that needs. An item
+        // with no baseline has it at its bottom.
+        Page p("<!doctype html><body style='margin:0'><div id=f style='display:flex;align-items:baseline'>"
+               "<div id=a style='padding-top:20px'>abc</div><span id=b>text</span><div id=c style='width:5px;height:50px'></div></div>"
+               // An inline flex or grid box has the baseline of its first item, also when it clips.
+               "<div id=l><span id=g style='display:inline-grid;height:32px;align-items:center'><i style='display:block;width:20px;height:20px'></i></span></div>"
+               "<div id=m><span style='display:inline-flex;height:32px;align-items:center;overflow:hidden'><i style='display:block;width:20px;height:20px'></i></span></div>");
+        CHECK_EQ(p.rect("#a"), "0,17.2 24x36");  // (the baseline is at 50, the bottom of #c; the text has 12.8 above it)
+        CHECK_EQ(p.rect("#b"), "24,37.2 32x16");
+        CHECK_EQ(p.rect("#c"), "56,0 5x50");
+        CHECK_EQ(p.rect("#f"), "0,0 800x53.2");
+        CHECK_EQ(p.rect("#l"), "0,53.2 800x32");
+        CHECK_EQ(p.rect("#m"), "0,85.2 800x32");
+    }
+    {
         // Quirks mode (no doctype): a line of images is as tall as the images; text, a border or an empty line gives
         // the line height of the block; a form has a bottom margin of 1em.
         Page p("<body style='margin:0'><div id=a><img width=20 height=10></div><div id=b><span><img width=20 height=10></span></div>"
