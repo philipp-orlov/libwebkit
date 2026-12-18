@@ -68,6 +68,14 @@ struct Page
 int main()
 {
     {
+        // A negative bottom margin of the last child makes its parent shorter when the margin stays inside the parent
+        // (a border, or a formatting context of its own).
+        Page p("<body style='margin:0'><div id=a style='border-bottom: 1px solid'><div style='height: 32px; margin-bottom: -10px'></div></div>"
+               "<div id=b style='overflow: hidden'><div style='height: 32px; margin-bottom: -4px'></div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 800x23");
+        CHECK_EQ(p.rect("#b"), "0,23 800x28");
+    }
+    {
         // Block flow, body margin, collapsing margins of p.
         Page p("<style>p{margin:10px 0}</style><p id=a>Hello</p><p id=b>World wide</p>");
         // The last margin collapses through the body.

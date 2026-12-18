@@ -284,7 +284,7 @@ void layoutBlockChildren(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
         b->bottomNeg = std::min(b->bottomNeg, pending.neg);
         contentHeight = cursor;
     } else {
-        contentHeight = cursor + std::max(0.f, pending.value());
+        contentHeight = std::max(0.f, cursor + pending.value());  // (a negative last margin makes the box shorter)
     }
 }
 
