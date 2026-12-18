@@ -525,6 +525,12 @@ int main()
             CHECK(painted.find("cccc dddd\xE2\x80\xA6") != std::string::npos && painted.find("eeee") == std::string::npos &&
                   painted.find("ffff") == std::string::npos);
         }
+        // A menu button is as wide as its widest option and the room of its arrows; the padding of the page does not count.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<select id=sw1 style=\"font-size:20px\"><option>aa</option><option>aaaaaa</option></select>"
+                            "<select id=sw2 style=\"font-size:20px;border:0;background:none;padding:9px\"><option>aaaaaa</option></select>"
+                            "<select id=sw3 style=\"font-size:20px;appearance:none;border:0;padding:0 5px\"><option>a</option><option>aaaaaa</option></select>';"
+                            "[sw1.offsetWidth, sw2.offsetWidth, sw3.offsetWidth].join()"),
+                 std::string("\"96,94,70\""));
         // The text of a style keeps a shorthand as it was written, while all of its longhands are there.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<p id=sht style=\"margin: 1px 2px; color: red; border: 1px solid blue\"></p>';"
                             "(() => { const s = sht.style, out = [s.cssText, s.margin, s.border]; s.marginLeft = '5px';"

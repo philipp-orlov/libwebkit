@@ -3979,6 +3979,18 @@ struct StyleResolver::Impl
             for (int i = 0; i < 4; ++i)
                 if (s.padding[i].isFixed() && s.padding[i].px == s.fontSize * (i % 2 ? 0.5f : 0.25f))
                     s.padding[i].px = std::floor(s.padding[i].px);
+        // A menu button (<select>) with its native arrow has the padding and the line height of the browser, whatever
+        // the page gives: 8px before the text, and the room of the arrow after it (the values of Safari).
+        if (!pseudo && element.isHtml() && element.hasTag(names::select) && !s.appearanceNone) {
+            const float arrow = s.controlStyled ? std::ceil(5 * s.fontSize / 11 + 16) : s.fontSize < 11 ? 24.f : s.fontSize < 16 ? 23.f : 26.f;
+            const float box[4] = {s.controlStyled ? 1.f : 2.f, arrow, s.controlStyled ? 2.f : 3.f, 8};
+            for (int i = 0; i < 4; ++i)
+                s.padding[i] = Length::fixed(box[i]);
+            s.lineHeight = -1;
+            s.lineHeightFactor = 0;
+            if (s.controlStyled && !(s.minHeight.isFixed() && s.minHeight.px > 18))
+                s.minHeight = Length::fixed(18);
+        }
         // -webkit-box with -webkit-line-clamp: a block, the vertical box whose lines the clamp counts.
         if (s.webkitBox && s.lineClamp > 0)
             s.display = s.display == Display::InlineFlex ? Display::InlineBlock : Display::FlowRoot;

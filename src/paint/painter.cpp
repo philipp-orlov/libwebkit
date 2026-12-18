@@ -353,8 +353,22 @@ private:
         }
         if (b->kind == BoxKind::Replaced)
             replaced(b, bx, by);
+        // The label of a menu button does not go into the room of the arrows.
+        const bool label = b->control == Control::Select && !clip;
+        if (label) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Clip;
+            item.x = bx + b->contentX(), item.y = by;
+            item.w = b->contentWidth(), item.h = b->h;
+            out_.items.push_back(item);
+        }
         for (LayoutBox* c = b->first; c; c = c->next)
             paintChild(c, bx - sx, by - sy);
+        if (label) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(item);
+        }
         if (b->element && b->element == options_.focused && options_.caretVisible)
             caret(b, bx, by);
         if (clip && b->scrolls() && b->element && (options_.scrollbarsAlways || b->element == options_.scrollbarOwner)) {
@@ -469,6 +483,30 @@ private:
         }
         if (b->listMarkerOutside && b->marker)
             marker(b, x, y);
+        if (b->control == Control::Select && !s.appearanceNone && b->baseline >= 0) {
+            // The arrows of a menu button (one up, one down), in the middle of the room after the text.
+            const float cx = x + b->w - b->border[1] - b->padding[1] / 2, cy = y + b->h / 2;
+            const float half = std::min(s.fontSize, 16.f) * 0.25f, gap = half * 0.6f;
+            DisplayPath p;
+            p.verbBegin = std::uint32_t(out_.pathVerbs.size());
+            p.pointBegin = std::uint32_t(out_.pathPoints.size());
+            for (float dir : {-1.f, 1.f}) {
+                out_.pathVerbs.insert(out_.pathVerbs.end(), {DisplayPath::Move, DisplayPath::Line, DisplayPath::Line});
+                out_.pathPoints.insert(out_.pathPoints.end(),
+                                       {cx - half, cy + dir * gap, cx, cy + dir * (gap + half), cx + half, cy + dir * gap});
+            }
+            p.verbCount = 6;
+            p.fill = RGBA{0, 0, 0, 0};
+            p.stroke = rgba(s.color);
+            p.strokeWidth = std::max(1.f, half * 0.45f);
+            p.lineCap = p.lineJoin = 1;
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Path;
+            item.index = std::uint32_t(out_.paths.size());
+            item.x = cx - half, item.y = cy - gap - half, item.w = half * 2, item.h = (gap + half) * 2;
+            out_.paths.push_back(p);
+            out_.items.push_back(item);
+        }
     }
 
     void boxDecorations(const ComputedStyle& s, float x, float y, float w, float h, const float* r, const float* border,

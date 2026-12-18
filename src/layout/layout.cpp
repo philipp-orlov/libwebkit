@@ -210,6 +210,20 @@ static long countAttribute(const Element& e, const Atom& name, long fallback)
 
 float textControlWidth(LayoutContext& ctx, const LayoutBox* b)
 {
+    if (b->control == Control::Select && b->element) {
+        // The widest option gives the width of the menu button.
+        platform::Font* font = fontFor(*b->style, ctx.platform);
+        float w = 0;
+        for (Node* n = b->element->firstChild(); n; n = n->traverseNext(b->element)) {
+            const Element* o = toElement(n);
+            if (!o || !o->hasTag(names::option))
+                continue;
+            const std::string label = o->hasAttribute(names::label_attr) ? std::string(o->attribute(names::label_attr))
+                                                                         : std::string(trimSpace(o->textContent()));
+            w = std::max(w, font ? measureText(*font, label, *b->style) : 0);
+        }
+        return std::ceil(w);
+    }
     if ((b->control != Control::TextField && b->control != Control::TextArea) || !b->element)
         return -1;
     const Element& e = *b->element;
