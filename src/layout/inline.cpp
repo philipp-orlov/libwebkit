@@ -227,7 +227,13 @@ Metrics metricsOf(LayoutContext& ctx, const ComputedStyle& s)
         m.ascent = font->metrics.ascent;
         m.descent = font->metrics.descent;
     }
-    const float lh = s.usedLineHeight(font ? font->metrics.lineSpacing() : s.fontSize * 1.2f);
+    float lh = s.usedLineHeight(font ? font->metrics.lineSpacing() : s.fontSize * 1.2f);
+    // A line height that the style gives is cut to whole px, as Safari does (19.5px and 19.9px are 19px high lines).
+    // (A number is a percentage there: 1.30769231 of 13px is 16.999998px, a 16px line.)
+    if (s.lineHeightFactor > 0)
+        lh = float(std::floor(double(float(double(s.lineHeightFactor) * 100)) * s.fontSize / 100));
+    else if (s.lineHeight >= 0)
+        lh = std::floor(lh);
     m.half = (lh - (m.ascent + m.descent)) / 2;
     return m;
 }

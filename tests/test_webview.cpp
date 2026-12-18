@@ -503,6 +503,11 @@ int main()
             CHECK(painted.find("cccc dddd\xE2\x80\xA6") != std::string::npos && painted.find("eeee") == std::string::npos &&
                   painted.find("ffff") == std::string::npos);
         }
+        // A line height from the style is cut to whole px.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=lha style=\"font:13px/1.5 Menlo\">x</div><div id=lhb style=\"font:13px/19.9px Menlo\">x<br>x</div>"
+                            "<div id=lhc style=\"font:13px/1.30769231 Menlo\">x</div>';"
+                            "[lha.offsetHeight, lhb.offsetHeight, lhc.offsetHeight].join()"),
+                 std::string("\"19,38,16\""));
         // caption-side on the caption itself: the caption is below the rows.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=cf style=\"display:table\"><div id=cr style=\"height:20px;width:30px\"></div>"
                             "<div id=cc style=\"display:table-caption;caption-side:bottom;height:10px\"></div></div>';"
