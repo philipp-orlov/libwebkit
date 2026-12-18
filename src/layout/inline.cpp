@@ -501,14 +501,24 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
             const LayoutBox* item = b->anonymous && b->parent && b->parent->first == b ? b->parent : b;
             bool strut = firstLine && item->listMarkerOutside && item->marker;
             // (A line break counts on a line with no box: an empty line is a line of text.)
-            bool atomic = false, lineBreak = false;
+            // (Text in an inline box counts for that box, not for the block.)
+            bool content = false;
+            const Item* lineBreak = nullptr;
             for (std::size_t q = lineStart; q < lineEnd && !strut; ++q) {
-                strut = items[q].type == Item::Text && !(items[q].space && q >= last);
-                atomic = atomic || items[q].type == Item::Atomic;
-                lineBreak = lineBreak || items[q].type == Item::Break;
+                const bool text = items[q].type == Item::Text && !(items[q].space && q >= last);
+                strut = text && items[q].box->parent == b;
+                content = content || text || items[q].type == Item::Atomic;
+                if (items[q].type == Item::Break)
+                    lineBreak = &items[q];
             }
-            if (!strut && !(lineBreak && !atomic))
+            if (!strut && lineBreak && !content && lineBreak->box && lineBreak->box->style) {
+                // (An empty line is a line of the text around the break.)
+                const Metrics m = metricsOf(ctx, *lineBreak->box->style);
+                ascent = m.ascent + m.half;
+                descent = m.descent + m.half;
+            } else if (!strut) {
                 ascent = descent = 0;
+            }
         }
         bool lineHasContent = hasContent || forced;
         std::vector<std::pair<LayoutBox*, float>> shifts;  // inline box -> its baseline shift
