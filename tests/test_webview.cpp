@@ -573,6 +573,13 @@ int main()
                             "<input type=search id=bi style=\"width:80px\"><input type=submit id=bu style=\"width:80px\"><meter id=bm></meter>';"
                             "[zbb.offsetWidth, zbb.offsetHeight, bs.offsetWidth, bi.offsetWidth, bu.offsetWidth, bm.offsetWidth].join()"),
                  std::string("\"80,30,80,80,80,80\""));
+        // exportparts: a host passes the parts of its tree on, under their name or a new one.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<style>#xo::part(label) { width: 11px } #xo::part(renamed) { width: 22px } #xo::part(kept) { width: 33px }</style><div id=xo></div>';"
+                            "(() => { const outer = xo.attachShadow({mode: 'open'}); outer.innerHTML = '<div id=xi exportparts=\"label, inner: renamed\"></div>';"
+                            "const inner = outer.getElementById('xi').attachShadow({mode: 'open'});"
+                            "inner.innerHTML = '<p part=label></p><p part=inner></p><p part=kept></p>';"
+                            "return [...inner.querySelectorAll('p')].map(p => p.offsetWidth === 11 || p.offsetWidth === 22 ? p.offsetWidth : 'auto').join() })()"),
+                 std::string("\"11,22,auto\""));
         // ::part(): a rule of the host's tree styles the parts of the shadow tree, above the rules of that tree.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<style>#ph::part(a) { width: 33px } #ph::part(a b) { height: 9px } #ph::part(nope) { width: 99px }</style><div id=ph></div>';"
                             "ph.attachShadow({ mode: 'open' }).innerHTML = '<style>i { display: block; width: 7px; height: 5px }</style><i part=a></i><i part=\"b a\"></i><i></i>';"

@@ -108,7 +108,7 @@ AtomTable& staticAtoms();
     X(placeholder, "placeholder") X(hidden, "hidden") X(async, "async") X(defer, "defer") X(nomodule, "nomodule")      \
     X(srcset, "srcset") X(sizes, "sizes") X(lang, "lang") X(dir_attr, "dir") X(tabindex, "tabindex")                   \
     X(for_, "for") X(start, "start") X(reversed, "reversed") X(open, "open") X(maxlength, "maxlength")                 \
-    X(nowrap, "nowrap") X(clear_attr, "clear") X(part_attr, "part") X(text, "text") X(link_attr, "link") X(vlink, "vlink") X(background, "background")             \
+    X(nowrap, "nowrap") X(clear_attr, "clear") X(part_attr, "part") X(exportparts, "exportparts") X(text, "text") X(link_attr, "link") X(vlink, "vlink") X(background, "background")             \
     X(contenteditable, "contenteditable") X(loading, "loading") X(crossorigin, "crossorigin")                         \
     X(integrity, "integrity") X(cols, "cols") X(rows, "rows") X(label_attr, "label") X(autofocus, "autofocus") X(popover, "popover")         \
     X(download, "download") X(max_attr, "max") X(min_attr, "min") X(step_attr, "step")      \

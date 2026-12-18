@@ -3364,21 +3364,39 @@ struct StyleResolver::Impl
         }
         // A part of a shadow tree: the ::part() rules of the tree of its host.
         if (context.host && e.hasAttribute(names::part_attr)) {
-            Element& host = *const_cast<Element*>(context.host);
-            const RuleSet* outer = &author;
-            css::MatchContext hostContext;
-            if (Node* root = host.root(); root->isShadowRoot()) {
-                outer = &scopeFor(*static_cast<DocumentFragment*>(root));
-                hostContext.host = static_cast<DocumentFragment*>(root)->host();
-            }
             std::vector<std::string_view> names;
             forEachToken(e.attribute(names::part_attr), [&](std::string_view name) { names.push_back(name); });
-            for (const RuleRef& r : outer->parts) {
-                const bool named = std::all_of(r.selector->parts.begin(), r.selector->parts.end(), [&](const std::string& part) {
-                    return std::find(names.begin(), names.end(), part) != names.end();
-                });
-                if (named && conditionHolds(r) && css::matches(*r.selector, host, hostContext))
-                    matched.push_back(&r);
+            // (Then the trees further out, for the names that each host passes on with exportparts.)
+            for (Element* host = const_cast<Element*>(context.host); host && !names.empty();) {
+                const RuleSet* outer = &author;
+                css::MatchContext hostContext;
+                Element* next = nullptr;
+                if (Node* root = host->root(); root->isShadowRoot()) {
+                    outer = &scopeFor(*static_cast<DocumentFragment*>(root));
+                    hostContext.host = next = static_cast<DocumentFragment*>(root)->host();
+                }
+                for (const RuleRef& r : outer->parts) {
+                    const bool named = std::all_of(r.selector->parts.begin(), r.selector->parts.end(), [&](const std::string& part) {
+                        return std::find(names.begin(), names.end(), part) != names.end();
+                    });
+                    if (named && conditionHolds(r) && css::matches(*r.selector, *host, hostContext))
+                        matched.push_back(&r);
+                }
+                // exportparts="name, inner: outer": the names the parts have outside this host.
+                std::vector<std::string_view> exported;
+                std::string_view list = host->attribute(names::exportparts);
+                while (!list.empty()) {
+                    const std::size_t comma = list.find(',');
+                    const std::string_view item = trimSpace(list.substr(0, comma));
+                    list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1);
+                    const std::size_t colon = item.find(':');
+                    const std::string_view inner = trimSpace(item.substr(0, colon));
+                    const std::string_view outerName = colon == std::string_view::npos ? inner : trimSpace(item.substr(colon + 1));
+                    if (!outerName.empty() && std::find(names.begin(), names.end(), inner) != names.end())
+                        exported.push_back(outerName);
+                }
+                names = std::move(exported);
+                host = next;
             }
         }
     }
