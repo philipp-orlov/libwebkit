@@ -32,6 +32,8 @@ struct ElementRare
     std::uint32_t selectionStart = 0;
     std::uint32_t selectionEnd = 0;
     const ComputedStyle* placeholderStyle = nullptr;  ///< the ::placeholder style, when a rule matches
+    const ComputedStyle* thumbStyle = nullptr;        ///< the ::-webkit-slider-thumb style, when a rule matches
+    const ComputedStyle* trackStyle = nullptr;        ///< the ::-webkit-slider-runnable-track style, when a rule matches
 
     // <template>: the contents, not in the tree.
     Ref<DocumentFragment> templateContent;

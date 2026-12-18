@@ -1057,6 +1057,32 @@ private:
             return;
         }
         case Control::Range: {
+            const RangeState range = b->element ? rangeState(*b->element) : RangeState();
+            const float t = range.max > range.min ? float((range.value - range.min) / (range.max - range.min)) : 0;
+            const ElementRare* rare = b->element ? b->element->rareIfExists() : nullptr;
+            if (s.appearanceNone && rare && rare->thumbStyle && rare->thumbStyle->appearanceNone) {
+                // A range field that the page draws: the track and the thumb are boxes with the styles of
+                // ::-webkit-slider-runnable-track and ::-webkit-slider-thumb. The track is as high as the thumb
+                // when it has no height, and sits in the middle; the thumb sits at the top of the track. The sizes are those
+                // of the border boxes (the style sheet of Safari gives the parts box-sizing: border-box).
+                auto part = [&](const ComputedStyle& ps, float px, float py, float pw, float ph) {
+                    float pr[4], pb[4];
+                    for (int i = 0; i < 4; ++i) {
+                        pr[i] = std::min(std::max(0.f, ps.radius[i].resolve(std::min(pw, ph), 0)), std::min(pw, ph) / 2);
+                        pb[i] = ps.usedBorder(i);
+                    }
+                    boxDecorations(ps, px, py, pw, ph, pr, pb, true, true, false);
+                };
+                const ComputedStyle& ts = *rare->thumbStyle;
+                const float tw = ts.width.isFixed() ? ts.width.px : 0, th = ts.height.isFixed() ? ts.height.px : 0;
+                const ComputedStyle* ks = rare->trackStyle;
+                const float kh = ks && ks->height.isFixed() ? ks->height.px : th;
+                const float ky = cy + (ch - kh) / 2;
+                if (ks)
+                    part(*ks, cx, ky, cw, kh);
+                part(ts, cx + t * (cw - tw), ky + ts.margin[0].resolve(0, 0), tw, th);
+                return;
+            }
             DisplayItem track;
             track.kind = DisplayItem::Kind::Rect;
             // A track with the part before the thumb in the accent color, and a white thumb with a thin edge.
@@ -1068,8 +1094,6 @@ private:
                 v = 4;
             track.color = s.dark ? RGBA{255, 255, 255, 50} : RGBA{229, 229, 229, 255};
             out_.items.push_back(track);
-            const RangeState range = b->element ? rangeState(*b->element) : RangeState();
-            const float t = range.max > range.min ? float((range.value - range.min) / (range.max - range.min)) : 0;
             DisplayItem thumb;
             thumb.kind = DisplayItem::Kind::Rect;
             thumb.w = 24, thumb.h = 16;

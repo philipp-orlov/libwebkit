@@ -3115,7 +3115,7 @@ struct StyleResolver::Impl
 
     // Per element; kept to reuse their memory.
     std::vector<const RuleRef*> matched;
-    std::vector<const RuleRef*> before, after, placeholder, scrollbar;
+    std::vector<const RuleRef*> before, after, placeholder, scrollbar, thumb, track;
     std::vector<Applied> applied;
     std::vector<const RuleRef*> importantRules;
     std::size_t normalEnd = 0;  ///< where the important declarations start in `applied`
@@ -3430,6 +3430,8 @@ struct StyleResolver::Impl
         after.clear();
         placeholder.clear();
         scrollbar.clear();
+        thumb.clear();
+        track.clear();
         // The rules of the element's tree: the document's, or those of the shadow tree it is in.
         const RuleSet* own = &author;
         css::MatchContext context;
@@ -3452,6 +3454,8 @@ struct StyleResolver::Impl
                 case css::Pseudo::After: into = &after; break;
                 case css::Pseudo::Placeholder: into = &placeholder; break;
                 case css::Pseudo::Scrollbar: into = &scrollbar; break;
+                case css::Pseudo::SliderThumb: into = &thumb; break;
+                case css::Pseudo::SliderTrack: into = &track; break;
                 default: break;
                 }
                 if (into && (!r.multi || std::none_of(into->begin(), into->end(), [&](const RuleRef* m) { return m->order == r.order; })))
@@ -4322,7 +4326,7 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
     element.style = style;
     element.beforeStyle = element.afterStyle = nullptr;
     if (ElementRare* r = element.rareIfExists())
-        r->placeholderStyle = nullptr;
+        r->placeholderStyle = r->thumbStyle = r->trackStyle = nullptr;
     if (style->display == Display::None)
         return style;
     auto pseudo = [&](std::vector<const RuleRef*>& rules) -> const ComputedStyle* {
@@ -4352,6 +4356,16 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
         std::vector<const RuleRef*> rules = m.placeholder;
         m.sortRules(rules);
         element.rare().placeholderStyle = m.compute(element, style, rules, nullptr, nullptr, true);
+    }
+    // The parts of a range field (the lists are copied: compute reuses them).
+    if (!m.thumb.empty() || !m.track.empty()) {
+        std::vector<const RuleRef*> thumb = m.thumb, track = m.track;
+        m.sortRules(thumb);
+        m.sortRules(track);
+        if (!thumb.empty())
+            element.rare().thumbStyle = m.compute(element, style, thumb, nullptr, nullptr, true);
+        if (!track.empty())
+            element.rare().trackStyle = m.compute(element, style, track, nullptr, nullptr, true);
     }
     return style;
 }

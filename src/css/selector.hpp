@@ -96,6 +96,8 @@ enum class Pseudo : std::uint8_t
     FirstLetter,
     Backdrop,
     Scrollbar,  ///< ::-webkit-scrollbar
+    SliderThumb,  ///< ::-webkit-slider-thumb
+    SliderTrack,  ///< ::-webkit-slider-runnable-track
     Slotted,  ///< ::slotted(S): the selector matches the slot, `Selector::slotted` the element in it
     Part,     ///< ::part(names): the selector matches the host, `Selector::parts` the part names of the element
 };

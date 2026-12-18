@@ -1318,6 +1318,20 @@ int main()
         };
         CHECK_EQ(eval(view, "[c.scrollWidth, c.clientWidth, p.getBoundingClientRect().top].join()"), std::string("\"200,200,102\""));
         CHECK(thumbs() == 0);
+        {
+            // A range field that the page draws: the thumb is a box with the style of ::-webkit-slider-thumb, in the
+            // middle of the field for the middle value.
+            eval(view, "document.head.appendChild(document.createElement('style')).textContent = '#r { appearance: none; "
+                       "position: fixed; left: 300px; top: 300px; width: 120px; height: 6px; margin: 0 }"
+                       " #r::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; background: rgb(1, 2, 3) }';"
+                       "document.body.insertAdjacentHTML('beforeend', '<input id=r type=range>'); 0");
+            int found = 0;
+            for (const DisplayItem& item : view.displayList().items)
+                found += item.kind == DisplayItem::Kind::Rect && item.color.r == 1 && item.color.g == 2 && item.color.b == 3 &&
+                         item.x == 350 && item.y == 293 && item.w == 20 && item.h == 20;
+            CHECK(found == 1);
+            eval(view, "r.remove(); 0");
+        }
         CHECK_EQ(eval(view, "c.scrollTop = 50; s.getBoundingClientRect().top - c.getBoundingClientRect().top"), std::string("1"));
         CHECK(thumbs() == 1);
         CHECK_EQ(eval(view, "scrollTo(0, 300); [p.getBoundingClientRect().top, s.getBoundingClientRect().top].join()"),

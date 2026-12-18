@@ -359,7 +359,9 @@ private:
                                                    {"marker", Pseudo::Marker},       {"placeholder", Pseudo::Placeholder},
                                                    {"selection", Pseudo::Selection}, {"first-line", Pseudo::FirstLine},
                                                    {"first-letter", Pseudo::FirstLetter}, {"backdrop", Pseudo::Backdrop},
-                                                   {"-webkit-scrollbar", Pseudo::Scrollbar}};
+                                                   {"-webkit-scrollbar", Pseudo::Scrollbar},
+                                                   {"-webkit-slider-thumb", Pseudo::SliderThumb},
+                                                   {"-webkit-slider-runnable-track", Pseudo::SliderTrack}};
             for (const Entry& e : pseudoElements) {
                 if (n == e.name && (element || n == "before" || n == "after" || n == "first-line" || n == "first-letter")) {
                     s.pseudoElement = e.pseudo;
