@@ -4,6 +4,7 @@
 // The macOS platform: fonts with Core Text, images with ImageIO, drawing with Core Graphics, the run loop with
 // CFRunLoop and the main dispatch queue.
 
+#import <AppKit/AppKit.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreText/CoreText.h>
 #import <Foundation/Foundation.h>
@@ -119,6 +120,9 @@ class MacFont final : public Font
 public:
     MacFont(FontDescription d, CTFontRef font) : Font(std::move(d)), font_(font)
     {
+        // (font-size: 0 gives text no size at all; Core Text would use its default size for it.)
+        if (description.size <= 0)
+            return;
         metrics.ascent = float(CTFontGetAscent(font));
         metrics.descent = float(CTFontGetDescent(font));
         metrics.lineGap = float(CTFontGetLeading(font));
@@ -132,7 +136,7 @@ public:
     CTLineRef line(std::string_view utf8, CGColorRef color, float letterSpacing) const
     {
         CF<CFStringRef> text(makeString(utf8));
-        if (!text)
+        if (!text || description.size <= 0)
             return nullptr;
         const void* keys[3] = {kCTFontAttributeName, nullptr, nullptr};
         const void* values[3] = {font_, nullptr, nullptr};
@@ -228,7 +232,7 @@ public:
         }
         if (!descriptor.ref && !slant)
             return font;
-        const CGAffineTransform skew = CGAffineTransformMake(1, 0, 0.21, 1, 0, 0);
+        const CGAffineTransform skew = CGAffineTransformMake(1, 0, -0.21, 1, 0, 0);
         CTFontRef out = CTFontCreateCopyWithAttributes(font, size, slant ? &skew : nullptr, descriptor);
         if (!out)
             return font;
@@ -242,7 +246,7 @@ public:
     {
         CTFontRef slanted = CTFontCreateCopyWithSymbolicTraits(font, size, nullptr, kCTFontItalicTrait, kCTFontItalicTrait);
         if (!slanted) {
-            const CGAffineTransform skew = CGAffineTransformMake(1, 0, 0.21, 1, 0, 0);
+            const CGAffineTransform skew = CGAffineTransformMake(1, 0, -0.21, 1, 0, 0);
             slanted = CTFontCreateCopyWithAttributes(font, size, &skew, nullptr);
         }
         if (!slanted)
@@ -944,6 +948,8 @@ public:
         }
         return true;
     }
+
+    bool scrollbarsAlwaysShow() override { return NSScroller.preferredScrollerStyle == NSScrollerStyleLegacy; }
 
     std::string genericFamily(std::string_view generic) override
     {

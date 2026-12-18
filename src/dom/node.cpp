@@ -3,6 +3,9 @@
 
 #include "dom/node.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 #include "css/parser.hpp"
 #include "dom/document.hpp"
 #include "dom/event.hpp"
@@ -574,6 +577,35 @@ Node* Element::cloneSelf(Document& into) const
         e->rare().checkedDirty = true;
     }
     return e;
+}
+
+double RangeState::snap(double v) const
+{
+    v = std::clamp(v, min, max);
+    if (step > 0) {
+        v = min + std::round((v - min) / step) * step;
+        if (v > max)
+            v -= step;
+    }
+    return v;
+}
+
+RangeState rangeState(const Element& input)
+{
+    RangeState s;
+    parseHtmlFloat(input.attribute(names::min_attr), s.min);
+    parseHtmlFloat(input.attribute(names::max_attr), s.max);
+    s.max = std::max(s.max, s.min);
+    if (equalsIgnoringCase(input.attribute(names::step_attr), "any"))
+        s.step = 0;
+    else if (double step = 0; parseHtmlFloat(input.attribute(names::step_attr), step) && step > 0)
+        s.step = step;
+    const ElementRare* r = input.rareIfExists();
+    double v = 0;
+    if (!parseHtmlFloat(r && r->valueDirty ? r->value.view() : input.attribute(names::value), v))
+        v = s.min + (s.max - s.min) / 2;
+    s.value = s.snap(v);
+    return s;
 }
 
 bool isVoidElement(Atom n)

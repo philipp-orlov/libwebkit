@@ -44,6 +44,13 @@ bool isDisabled(const Element& e)
            e.hasTag(names::option) || e.hasTag(names::fieldset);
 }
 
+bool isRange(const Element& e)
+{
+    return e.hasTag(names::input) && equalsIgnoringCase(e.attribute(names::type), "range") && !isDisabled(e);
+}
+
+constexpr float kRangeThumb = 16;  // the width of the thumb that the painter draws
+
 bool isFocusable(const Element& e)
 {
     if (!e.isHtml() || isDisabled(e) || !e.style || e.style->display == Display::None)
@@ -476,6 +483,10 @@ void Page::mouseMove(float x, float y, int modifiers)
             mouseFrame_->mouseMove(fx, fy, modifiers);
         return;
     }
+    if (thumbPressed_) {
+        dragThumb(cx, cy);
+        return;
+    }
     HitResult hit;
     Element* e = elementAt(cx, cy, &hit);
     Page* frame = frameAt(e, cx, cy, fx, fy);
@@ -503,6 +514,14 @@ void Page::mouseMove(float x, float y, int modifiers)
         return;
     lastX_ = cx;
     lastY_ = cy;
+
+    // A drag on a range input moves its thumb.
+    if (pressed_ && isRange(*pressed_)) {
+        Ref<Element> range = pressed_;
+        dragRange(*range, cx);
+        if (gen != generation_)
+            return;
+    }
 
     // A drag in a text field selects.
     if (Element* field = editableField(); field && pressed_.get() == field && field->box && field->style) {
@@ -606,6 +625,8 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         }
         return;
     }
+    if (button == MouseButton::Left && pressThumb(cx, cy, e.get()))
+        return;
     const std::uint64_t gen = generation_;
     userGesture_ = true;
     pressed_ = e;
@@ -654,6 +675,10 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
     }
     if (focusTarget && focusTarget->hasTag(names::select) && !focusTarget->hasAttribute(names::multiple))
         chooseOption(*focusTarget);
+    if (e && isRange(*e)) {
+        rangeAtPress_ = rangeState(*e).value;
+        dragRange(*e, cx);
+    }
     userGesture_ = false;
 }
 
@@ -667,6 +692,11 @@ void Page::mouseUp(float x, float y, MouseButton button, int clickCount, int mod
         float fx, fy;
         if (framePoint(*frame, cx, cy, fx, fy))
             frame->mouseUp(fx, fy, button, clickCount, modifiers);
+        return;
+    }
+    if (thumbPressed_) {
+        thumbPressed_ = false;
+        showScrollbars(barOwner_.get());
         return;
     }
     Ref<Element> e = elementAt(cx, cy);
@@ -687,6 +717,13 @@ void Page::mouseUp(float x, float y, MouseButton button, int clickCount, int mod
     pressed_.reset();
     if (pressed)
         setActive(pressed.get(), false);
+    if (pressed && button == MouseButton::Left && isRange(*pressed) && rangeState(*pressed).value != rangeAtPress_) {
+        fireChange(*pressed);
+        if (gen != generation_) {
+            userGesture_ = false;
+            return;
+        }
+    }
     Ref<Element> target = pressed ? commonAncestor(pressed.get(), e.get()) : nullptr;
     if (target) {
         if (button == MouseButton::Left) {
@@ -975,6 +1012,32 @@ void Page::fireChange(Element& field)
     fireSimpleEvent(field, "change", true);
 }
 
+void Page::setRange(Element& input, double value)
+{
+    const RangeState s = rangeState(input);
+    value = s.snap(value);
+    if (value == s.value)
+        return;
+    ElementRare& r = input.rare();
+    r.value = DomString(formatNumber(value));
+    r.valueDirty = true;
+    input.document().stateChanged(input);
+    needsPaint_ = true;
+    scheduleFrame();
+    fireInput(input, "", std::string());
+}
+
+void Page::dragRange(Element& input, float cx)
+{
+    Rect rect;
+    if (!input.box || !elementRect(input, rect))
+        return;
+    const RangeState s = rangeState(input);
+    const float span = input.box->contentWidth() - kRangeThumb;
+    const float at = cx + pageScrollX - rect.x - input.box->contentX() - kRangeThumb / 2;
+    setRange(input, s.min + (s.max - s.min) * (span > 0 ? std::clamp(at / span, 0.f, 1.f) : 0));
+}
+
 void Page::insertIntoField(Element& field, const std::string& input, const char* inputType)
 {
     if (field.hasAttribute(names::readonly))
@@ -1214,6 +1277,20 @@ bool Page::keyDown(const KeyEventInfo& key)
         } else if (k == " " && focused_ && (focused_->hasTag(names::button) || focused_->hasTag(names::input))) {
             Ref<Element> f = focused_;
             click(*f, 0, 0, 1, key.modifiers);
+            handled = true;
+        } else if (focused_ && isRange(*focused_) &&
+                   (k == "ArrowLeft" || k == "ArrowRight" || k == "ArrowUp" || k == "ArrowDown" || k == "PageUp" ||
+                    k == "PageDown" || k == "Home" || k == "End")) {
+            Ref<Element> range = focused_;
+            const RangeState s = rangeState(*range);
+            const double step = s.step > 0 ? s.step : (s.max - s.min) / 100;
+            const double page = std::max(step, (s.max - s.min) / 10);
+            const double to = k == "Home" ? s.min : k == "End" ? s.max : k == "PageUp" ? s.value + page :
+                              k == "PageDown" ? s.value - page :
+                              k == "ArrowRight" || k == "ArrowUp" ? s.value + step : s.value - step;
+            setRange(*range, to);
+            if (gen == generation_ && rangeState(*range).value != s.value)
+                fireChange(*range);
             handled = true;
         } else if (focused_ && focused_->hasTag(names::select) && (k == "ArrowUp" || k == "ArrowDown")) {
             Element& select = *focused_;

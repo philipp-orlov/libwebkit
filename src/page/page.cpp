@@ -470,6 +470,12 @@ void Page::tearDown()
         platform_.runLoop().cancelTimer(caretTimer_);
         caretTimer_ = 0;
     }
+    if (barTimer_) {
+        platform_.runLoop().cancelTimer(barTimer_);
+        barTimer_ = 0;
+    }
+    barOwner_ = nullptr;
+    barViewport_ = thumbPressed_ = false;
     if (doc_ && bindings_ && loadFired_) {
         fireSimpleEvent(bindings_->window(), "pagehide");
         fireSimpleEvent(bindings_->window(), "unload");
@@ -1795,6 +1801,7 @@ LayoutBox* Page::updateLayout()
     laidOutEpoch_ = epoch_;
     laidOutLayoutEpoch_ = layoutEpoch_;
     clampScroll();
+    placeStickyBoxes();
     needsPaint_ = true;
     laidOut_ = true;
     if (!frames_.empty())
@@ -1911,12 +1918,111 @@ void Page::scrollTo(float x, float y)
     scrollEventPending_ = true;
     needsPaint_ = true;
     scheduleFrame();
+    placeStickyBoxes();
+    showScrollbars(nullptr);
 }
 
-void Page::elementScrolled(Element&)
+void Page::elementScrolled(Element& element)
 {
     needsPaint_ = true;
     scheduleFrame();
+    placeStickyBoxes();
+    showScrollbars(&element);
+}
+
+void Page::placeStickyBoxes()
+{
+    if (layoutResult.root && layoutResult.hasSticky)
+        placeSticky(layoutResult.root, pageScrollX, pageScrollY, viewportWidth(), viewportHeight());
+}
+
+// ------------------------------------------------------------------------------------------------ scroll bars ---
+
+ScrollThumbs Page::viewportThumbs()
+{
+    // (overflow: hidden on the root or the body takes the bar of its axis away.)
+    bool barX = true, barY = true;
+    for (const Element* e : {static_cast<const Element*>(doc_->documentElement()), static_cast<const Element*>(doc_->body())})
+        if (e && e->style) {
+            barX = barX && e->style->overflowX != Overflow::Hidden && e->style->overflowX != Overflow::Clip;
+            barY = barY && e->style->overflowY != Overflow::Hidden && e->style->overflowY != Overflow::Clip;
+        }
+    return scrollThumbs(viewportWidth(), viewportHeight(), layoutResult.documentWidth, layoutResult.documentHeight, pageScrollX,
+                        pageScrollY, barX, barY);
+}
+
+void Page::showScrollbars(Element* owner)
+{
+    barOwner_ = owner;
+    barViewport_ = !owner;
+    if (barTimer_)
+        platform_.runLoop().cancelTimer(barTimer_);
+    barTimer_ = platform_.runLoop().addTimer(1200, [this, alive = alive_] {
+        if (!*alive)
+            return;
+        barTimer_ = 0;
+        if (thumbPressed_)
+            return;
+        barOwner_ = nullptr;
+        barViewport_ = false;
+        needsPaint_ = true;
+        scheduleFrame();
+    });
+}
+
+bool Page::pressThumb(float cx, float cy, Element* under)
+{
+    const bool always = platform_.scrollbarsAlwaysShow();
+    // (A thumb is thin: a press near it counts.)
+    auto on = [&](const Rect& r, float x, float y) { return r.w > 0 && x >= r.x - 4 && x < r.x + r.w + 4 && y >= r.y - 4 && y < r.y + r.h + 4; };
+    auto take = [&](const ScrollThumbs& t, float x, float y, Element* owner) {
+        if (!on(t.vertical, x, y) && !on(t.horizontal, x, y))
+            return false;
+        thumbPressed_ = true;
+        thumbVertical_ = on(t.vertical, x, y);
+        thumbGrab_ = thumbVertical_ ? y - t.vertical.y : x - t.horizontal.x;
+        showScrollbars(owner);
+        return true;
+    };
+    if ((always || barViewport_) && take(viewportThumbs(), cx, cy, nullptr))
+        return true;
+    for (Element* e = under; e; e = e->parentElement()) {
+        Rect r;
+        if (e->box && e->box->scrolls() && (always || e == barOwner_.get()) && elementRect(*e, r) &&
+            take(scrollThumbs(*e->box), cx + pageScrollX - r.x, cy + pageScrollY - r.y, e))
+            return true;
+    }
+    return false;
+}
+
+void Page::dragThumb(float cx, float cy)
+{
+    auto to = [&](float at, float travel, float max) { return travel > 0 ? (at - thumbGrab_ - ScrollThumbs::kMargin) / travel * max : 0; };
+    if (barViewport_) {
+        const ScrollThumbs t = viewportThumbs();
+        if (thumbVertical_)
+            scrollTo(pageScrollX, to(cy, t.travelY, layoutResult.documentHeight - viewportHeight()));
+        else
+            scrollTo(to(cx, t.travelX, layoutResult.documentWidth - viewportWidth()), pageScrollY);
+        return;
+    }
+    Ref<Element> e = barOwner_;
+    Rect rect;
+    if (!e || !e->box || !elementRect(*e, rect))
+        return;
+    const LayoutBox& b = *e->box;
+    const ScrollThumbs t = scrollThumbs(b);
+    ElementRare& r = e->rare();
+    const float maxX = std::max(0.f, b.scrollWidth - (b.w - b.border[1] - b.border[3]));
+    const float maxY = std::max(0.f, b.scrollHeight - (b.h - b.border[0] - b.border[2]));
+    const float x = thumbVertical_ ? r.scrollLeft : std::clamp(to(cx + pageScrollX - rect.x - b.border[3], t.travelX, maxX), 0.f, maxX);
+    const float y = thumbVertical_ ? std::clamp(to(cy + pageScrollY - rect.y - b.border[0], t.travelY, maxY), 0.f, maxY) : r.scrollTop;
+    if (x == r.scrollLeft && y == r.scrollTop)
+        return;
+    r.scrollLeft = x;
+    r.scrollTop = y;
+    fireSimpleEvent(*e, "scroll");
+    elementScrolled(*e);
 }
 
 void Page::setViewport(float width, float height)
@@ -2063,6 +2169,11 @@ const DisplayList& Page::paint()
             return page ? &page->paint() : nullptr;
         };
     options.transparentCanvas = parent_ != nullptr;
+    options.scrollbarsAlways = platform_.scrollbarsAlwaysShow();
+    options.scrollbarOwner = barOwner_.get();
+    const ScrollThumbs thumbs = viewportThumbs();
+    if (options.scrollbarsAlways || barViewport_)
+        options.viewportThumbs = &thumbs;
     paintDocument(layoutResult.root, platform_, options, displayList_);
     return displayList_;
 }

@@ -12,6 +12,8 @@
 
 namespace webkit {
 
+struct ScrollThumbs;
+
 struct PaintOptions
 {
     float viewportWidth = 0;
@@ -26,7 +28,24 @@ struct PaintOptions
     std::function<const DisplayList*(const Element& iframe)> frame;
     /// A canvas with no background stays transparent (the page of a frame), not white.
     bool transparentCanvas = false;
+    /// The scroll bars to draw: those of the viewport (empty: none), and those of every scroll container or of one.
+    const ScrollThumbs* viewportThumbs = nullptr;
+    bool scrollbarsAlways = false;
+    const Element* scrollbarOwner = nullptr;
 };
+
+/// The thumbs of the scroll bars of a scroll port (overlay bars: they take no room). An empty rectangle: no bar.
+struct ScrollThumbs
+{
+    Rect vertical, horizontal;
+    float travelX = 0, travelY = 0;  ///< how far each thumb moves from the start of its track
+    static constexpr float kMargin = 2;  ///< between a thumb and the edges of the port
+};
+/// The thumbs of a port of w x h over content of contentW x contentH scrolled to (scrollX, scrollY), relative to the
+/// port. barX, barY: the axis may have a bar.
+ScrollThumbs scrollThumbs(float w, float h, float contentW, float contentH, float scrollX, float scrollY, bool barX, bool barY);
+/// The thumbs of a scroll container, relative to its border box.
+ScrollThumbs scrollThumbs(const LayoutBox& box);
 
 void paintDocument(LayoutBox* root, platform::Platform& platform, const PaintOptions& options, DisplayList& out);
 

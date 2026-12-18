@@ -57,6 +57,10 @@ int main()
     CHECK(mac.fonts().font(regular) == r);
     CHECK(r->offsetForX("abc", 0.1f) == 0);
     CHECK(r->offsetForX("abc", 1000) == 3);
+    // font-size: 0: the text has no size.
+    platform::FontDescription none = regular;
+    none.size = 0;
+    CHECK(mac.fonts().font(none)->measure("1") == 0 && mac.fonts().font(none)->metrics.ascent == 0);
 
     // A family in parts by unicode-range: Latin text takes the Latin part, wherever it is in the list.
     auto file = [](const char* path) {
@@ -136,6 +140,38 @@ int main()
         if (bitmap && bitmap->width == 50)
             CHECK_EQ(pixel(*bitmap, 25, 25), "0,0,255");
     });
+    // An italic made by a slant (a family with no italic face) leans to the right: the top of an "l" is right of its foot.
+    {
+        WebView slanted(cfg);
+        Done slantedDone;
+        slanted.navigationDelegate = &slantedDone;
+        slanted.setFrame(100, 100);
+        slanted.loadHTMLString("<body style='margin:0;background:#fff'><p style=\"margin:0 0 0 30px;font:italic 80px/100px 'Arial only';color:#000\">l</p>",
+                               "about:blank");
+        runUntil(mac.runLoop(), [&] { return slantedDone.finished; });
+        slanted.takeSnapshot({}, [&](const platform::Bitmap* bitmap, const Error*) {
+            CHECK(bitmap);
+            if (!bitmap)
+                return;
+            // The mean x of the dark pixels of the first and of the last rows that have some.
+            std::vector<double> rows;
+            for (int y = 0; y < bitmap->height; ++y) {
+                double sum = 0;
+                int count = 0;
+                for (int x = 0; x < bitmap->width; ++x)
+                    if (bitmap->pixels[(std::size_t(y) * std::size_t(bitmap->width) + std::size_t(x)) * 4] < 100) {
+                        sum += x;
+                        ++count;
+                    }
+                if (count)
+                    rows.push_back(sum / count);
+            }
+            CHECK(rows.size() > 30);
+            if (rows.size() > 30)
+                CHECK(rows.front() > rows.back() + 5);
+        });
+    }
+
     // SVG: shapes in a viewBox, currentColor, a <use> of a symbol in a hidden sprite, an SVG file as an <img>, a
     // gradient and an arc.
     WebView svgView(cfg);

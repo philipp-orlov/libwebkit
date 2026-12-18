@@ -23,6 +23,7 @@
 #include "net/loader.hpp"
 #include "page/animations.hpp"
 #include "page/image_resource.hpp"
+#include "paint/painter.hpp"
 #include "style/resolver.hpp"
 #include "webkit/webkit.hpp"
 
@@ -212,6 +213,8 @@ private:
     Animations animations_;
     void runAnimations();
     void clampScroll();
+    /// Puts the boxes with position: sticky where the scroll offsets say (after a layout, after a scroll).
+    void placeStickyBoxes();
 
     // The pages of the <iframe>s.
     struct Frame
@@ -260,6 +263,10 @@ private:
     void insertIntoField(Element& field, const std::string& text, const char* inputType);
     void fireInput(Element& field, const char* inputType, const std::string& data);
     void fireChange(Element& field);
+    /// Gives a range input the value (on a step, in its limits) and sends `input` when it changed.
+    void setRange(Element& input, double value);
+    /// Gives a range input the value at the client x of the pointer.
+    void dragRange(Element& input, float cx);
     void caretTick();
     /// Scroll the page so that the element shows: at the top, or (ifNeeded) only as far as it must.
     void scrollIntoView(Element& element, bool ifNeeded = false);
@@ -356,6 +363,22 @@ private:
     std::string toolTip_;
     int cursor_ = -1;
     std::string focusedValueAtFocus_;
+    double rangeAtPress_ = 0;  ///< the value of the pressed range input when the press began
+
+    // Scroll bars. They show for a moment after a scroll of their port, or always when the system says so.
+    /// The thumbs of the viewport's bars, in the viewport.
+    ScrollThumbs viewportThumbs();
+    /// Shows the bars of a scroll container (null: of the viewport) for a moment.
+    void showScrollbars(Element* owner);
+    /// A press at (cx, cy) on a thumb that shows takes it: the moves after it scroll its port.
+    bool pressThumb(float cx, float cy, Element* under);
+    void dragThumb(float cx, float cy);
+    Ref<Element> barOwner_;      ///< the scroll container whose bars show
+    bool barViewport_ = false;   ///< the viewport's bars show
+    std::uint64_t barTimer_ = 0;
+    bool thumbPressed_ = false;  ///< a thumb of barOwner_ (or of the viewport) follows the pointer
+    bool thumbVertical_ = false;
+    float thumbGrab_ = 0;        ///< from the start of the thumb to the pointer
 };
 
 }  // namespace webkit

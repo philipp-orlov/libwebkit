@@ -659,10 +659,18 @@ void layoutPositionedChildren(LayoutContext& ctx, LayoutBox* cb)
 
 namespace {
 
+bool anySticky(const LayoutBox* b)
+{
+    for (; b; b = b->next)
+        if ((b->style && !b->anonymous && b->style->position == Position::Sticky) || anySticky(b->first))
+            return true;
+    return false;
+}
+
 void relativeOffsets(LayoutBox* b, float cbWidth, float cbHeight)
 {
     for (; b; b = b->next) {
-        if (b->style && !b->anonymous && (b->style->position == Position::Relative || b->style->position == Position::Sticky)) {
+        if (b->style && !b->anonymous && b->style->position == Position::Relative) {
             const ComputedStyle& s = *b->style;
             if (s.left.isSpecified())
                 b->x += s.left.resolve(cbWidth, 0);
@@ -709,8 +717,9 @@ void extents(LayoutBox* b, float& right, float& bottom)
         bt = std::max(bt, c->y + cb);
     }
     if (b->scrolls() || (b->style && b->style->overflowX == Overflow::Clip)) {
-        b->scrollWidth = std::max(r, b->w);
-        b->scrollHeight = std::max(bt, b->h);
+        // (The extent is in the padding box: content past the border box counts from the padding edge.)
+        b->scrollWidth = r > b->w ? r - b->border[3] : b->w - b->border[1] - b->border[3];
+        b->scrollHeight = bt > b->h ? bt - b->border[0] : b->h - b->border[0] - b->border[2];
         right = b->w;
         bottom = b->h;
         return;
@@ -744,6 +753,7 @@ LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform
     extents(root, r, b);
     result.root = root;
     result.boxLayouts = ctx.boxLayouts;
+    result.hasSticky = anySticky(root);
     const bool clipX = root->style->overflowX == Overflow::Hidden || root->style->overflowX == Overflow::Clip;
     // A root that scrolls itself reports its box; the page scrolls by its content.
     if (root->scrolls()) {
@@ -771,6 +781,75 @@ void scrollOf(const LayoutBox* b, float& sx, float& sy)
 }
 
 }  // namespace
+
+namespace {
+
+// A rectangle by its edges, in the frame of the content of a scroll port.
+struct Edges
+{
+    float left, top, right, bottom;
+};
+
+// Places the sticky boxes among the children of `parent`, whose border box is at (ox, oy). port: the part of the
+// content that shows. block: the content box of the containing block.
+void placeStickyIn(LayoutBox* parent, float ox, float oy, const Edges& port, const Edges& block)
+{
+    for (LayoutBox* c = parent->first; c; c = c->next) {
+        c->x -= c->stickyX;
+        c->y -= c->stickyY;
+        c->stickyX = c->stickyY = 0;
+        if (!c->style)
+            continue;
+        const ComputedStyle& s = *c->style;
+        const bool own = !c->anonymous && c->kind != BoxKind::Text;
+        if (own && s.position == Position::Sticky) {
+            // The box stays in the port by its insets, as far as its containing block lets it go.
+            const float x = ox + c->x, y = oy + c->y;
+            float dx = 0, dy = 0;
+            if (s.top.isSpecified())
+                dy = std::max(0.f, port.top + s.top.resolve(port.bottom - port.top, 0) - y);
+            else if (s.bottom.isSpecified())
+                dy = std::min(0.f, port.bottom - s.bottom.resolve(port.bottom - port.top, 0) - (y + c->h));
+            dy = std::clamp(dy, std::min(0.f, block.top - (y - c->margin[0])), std::max(0.f, block.bottom - (y + c->h + c->margin[2])));
+            if (s.left.isSpecified())
+                dx = std::max(0.f, port.left + s.left.resolve(port.right - port.left, 0) - x);
+            else if (s.right.isSpecified())
+                dx = std::min(0.f, port.right - s.right.resolve(port.right - port.left, 0) - (x + c->w));
+            dx = std::clamp(dx, std::min(0.f, block.left - (x - c->margin[3])), std::max(0.f, block.right - (x + c->w + c->margin[1])));
+            c->stickyX = dx;
+            c->stickyY = dy;
+            c->x += dx;
+            c->y += dy;
+        }
+        if (!c->first)
+            continue;
+        const float cx = ox + c->x, cy = oy + c->y;
+        if (own && s.position == Position::Fixed) {
+            // (The content of a fixed box does not scroll: nothing sticks in it.)
+            const Edges all{-1e30f, -1e30f, 1e30f, 1e30f};
+            placeStickyIn(c, cx, cy, all, all);
+        } else if (own && c->scrolls()) {
+            float sx, sy;
+            scrollOf(c, sx, sy);
+            const Edges inner{c->border[3] + sx, c->border[0] + sy, c->w - c->border[1] + sx, c->h - c->border[2] + sy};
+            placeStickyIn(c, 0, 0, inner, Edges{c->contentX(), c->contentY(), c->contentX() + c->contentWidth(), c->contentY() + c->contentHeight()});
+        } else if (own && c->kind != BoxKind::Inline) {
+            placeStickyIn(c, cx, cy, port, Edges{cx + c->contentX(), cy + c->contentY(), cx + c->contentX() + c->contentWidth(), cy + c->contentY() + c->contentHeight()});
+        } else {
+            placeStickyIn(c, cx, cy, port, block);
+        }
+    }
+}
+
+}  // namespace
+
+void placeSticky(LayoutBox* root, float scrollX, float scrollY, float viewportWidth, float viewportHeight)
+{
+    const Edges port{scrollX, scrollY, scrollX + viewportWidth, scrollY + viewportHeight};
+    placeStickyIn(root, root->x, root->y, port,
+                  Edges{root->x + root->contentX(), root->y + root->contentY(), root->x + root->contentX() + root->contentWidth(),
+                        root->y + root->contentY() + root->contentHeight()});
+}
 
 void boxOrigin(const LayoutBox* box, float& x, float& y)
 {

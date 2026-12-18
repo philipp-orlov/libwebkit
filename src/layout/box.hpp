@@ -110,6 +110,7 @@ struct LayoutBox
     float baseline = -1;  ///< of the first line, from the border-box top; -1: none
     float lastBaseline = -1;
     float scrollWidth = 0, scrollHeight = 0;  ///< the extent of the content (scroll containers)
+    float stickyX = 0, stickyY = 0;           ///< how far position: sticky moved the box (in x, y)
 
     // Replaced.
     platform::Image* image = nullptr;

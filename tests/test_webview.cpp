@@ -846,6 +846,72 @@ int main()
         CHECK_EQ(eval(view, "a.getBoundingClientRect().width < b.getBoundingClientRect().width"), std::string("true"));
     }
 
+    {
+        // A range input: its value is in the limits and on a step; a press and a drag move it, the arrow keys step it;
+        // `input` comes at each change and `change` at the end.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<body style='margin:0'><input id=r type=range min=0 max=200 step=10 style='display:block;margin:0;width:116px'>"
+                                "<input id=v type=range value=37 step=10><input id=o type=range min=10 max=20 value=99>"
+                                "<script>window.log = []; r.oninput = () => log.push('i' + r.value); r.onchange = () => log.push('c' + r.value);</script>",
+                                base + "/range");
+        });
+        CHECK_EQ(eval(view, "[r.value, r.valueAsNumber, v.value, o.value].join()"), std::string("\"100,100,40,20\""));
+        view.mouseDown(8, 10);
+        view.mouseMove(58, 10, 0);
+        view.mouseMove(63, 10, 0);
+        view.mouseMove(64, 10, 0);
+        view.mouseUp(64, 10);
+        CHECK_EQ(eval(view, "log.join()"), std::string("\"i0,i100,i110,c110\""));
+        for (const char* name : {"ArrowRight", "Home", "ArrowLeft"}) {
+            KeyEventInfo key;
+            key.key = key.code = name;
+            view.keyDown(key);
+            view.keyUp(key);
+        }
+        CHECK_EQ(eval(view, "log.slice(4).join()"), std::string("\"i120,c120,i0,c0\""));
+    }
+    {
+        // position: sticky keeps a box in its scroll port; scroll bars show for a moment after a scroll, and a drag of
+        // a thumb scrolls; the scroll extent of a box with borders has no room for them.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<body style='margin:0'><div id=c style='width:200px;height:100px;overflow:auto;border:1px solid'>"
+                                "<div id=s style='position:sticky;top:0;height:20px'></div><div style='height:500px'></div></div>"
+                                "<div id=p style='position:sticky;top:10px;height:20px'></div><div style='height:2000px'></div>",
+                                base + "/sticky");
+        });
+        const auto thumbs = [&] {
+            int count = 0;
+            for (const DisplayItem& item : view.displayList().items)
+                count += item.kind == DisplayItem::Kind::Rect && item.color.a == 128 && (item.w == 7 || item.h == 7);
+            return count;
+        };
+        CHECK_EQ(eval(view, "[c.scrollWidth, c.clientWidth, p.getBoundingClientRect().top].join()"), std::string("\"200,200,102\""));
+        CHECK(thumbs() == 0);
+        CHECK_EQ(eval(view, "c.scrollTop = 50; s.getBoundingClientRect().top - c.getBoundingClientRect().top"), std::string("1"));
+        CHECK(thumbs() == 1);
+        CHECK_EQ(eval(view, "scrollTo(0, 300); [p.getBoundingClientRect().top, s.getBoundingClientRect().top].join()"),
+                 std::string("\"10,-299\""));
+        CHECK(thumbs() == 1);
+        // (The thumb of the viewport is at the right edge, about 86 px down.)
+        view.mouseDown(795, 100);
+        view.mouseMove(795, 200, 0);
+        view.mouseUp(795, 200);
+        CHECK_EQ(eval(view, "scrollY > 600 && scrollY < 700"), std::string("true"));
+        CHECK(runUntil([&] { return thumbs() == 0; }, 3000));
+    }
+
     server.stop();
     serverThread.join();
     return check::finish("webview");

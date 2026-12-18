@@ -95,6 +95,8 @@ public:
                             std::max(options_.viewportWidth, root->x + root->w + root->margin[1]),
                             std::max(options_.viewportHeight, root->y + root->h + root->margin[2]), nullptr);
         paintContext(root, -options_.scrollX, -options_.scrollY);
+        if (options_.viewportThumbs)
+            scrollbars(*options_.viewportThumbs, 0, 0, root->style->dark);
     }
 
 private:
@@ -340,11 +342,32 @@ private:
             paintChild(c, bx - sx, by - sy);
         if (b->element && b->element == options_.focused && options_.caretVisible)
             caret(b, bx, by);
+        if (clip && b->scrolls() && b->element && (options_.scrollbarsAlways || b->element == options_.scrollbarOwner))
+            scrollbars(scrollThumbs(*b), bx, by, s.dark);
         if (clip) {
             DisplayItem item;
             item.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(item);
             clips_.pop_back();
+        }
+    }
+
+    // The thumbs of the scroll bars of a port at (x, y).
+    void scrollbars(const ScrollThumbs& thumbs, float x, float y, bool dark)
+    {
+        for (const Rect* r : {&thumbs.vertical, &thumbs.horizontal}) {
+            if (r->w <= 0)
+                continue;
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Rect;
+            item.x = x + r->x;
+            item.y = y + r->y;
+            item.w = r->w;
+            item.h = r->h;
+            for (float& v : item.radii)
+                v = std::min(r->w, r->h) / 2;
+            item.color = dark ? RGBA{255, 255, 255, 128} : RGBA{0, 0, 0, 128};
+            out_.items.push_back(item);
         }
     }
 
@@ -895,13 +918,8 @@ private:
                 v = 2;
             track.color = RGBA{200, 200, 200, 255};
             out_.items.push_back(track);
-            double value = 50, min = 0, max = 100;
-            if (b->element) {
-                parseHtmlFloat(b->element->attribute(names::value), value);
-                if (const ElementRare* r = b->element->rareIfExists(); r && r->valueDirty)
-                    parseHtmlFloat(r->value.view(), value);
-            }
-            const float t = float(std::clamp((value - min) / (max - min), 0.0, 1.0));
+            const RangeState range = b->element ? rangeState(*b->element) : RangeState();
+            const float t = range.max > range.min ? float((range.value - range.min) / (range.max - range.min)) : 0;
             DisplayItem thumb;
             thumb.kind = DisplayItem::Kind::Rect;
             thumb.w = thumb.h = 16;
@@ -1124,6 +1142,46 @@ private:
 };
 
 }  // namespace
+
+ScrollThumbs scrollThumbs(float w, float h, float contentW, float contentH, float scrollX, float scrollY, bool barX, bool barY)
+{
+    constexpr float kThickness = 7, kMinLength = 24, kMargin = ScrollThumbs::kMargin;
+    barX = barX && contentW > w + 0.5f;
+    barY = barY && contentH > h + 0.5f;
+    // (Where both bars are, each track ends before the other bar.)
+    const float corner = barX && barY ? kThickness + kMargin : 0;
+    ScrollThumbs t;
+    if (barY) {
+        const float track = h - 2 * kMargin - corner;
+        const float length = std::min(track, std::max(kMinLength, track * h / contentH));
+        t.travelY = track - length;
+        t.vertical = Rect{w - kMargin - kThickness, kMargin + t.travelY * std::clamp(scrollY / (contentH - h), 0.f, 1.f), kThickness, length};
+    }
+    if (barX) {
+        const float track = w - 2 * kMargin - corner;
+        const float length = std::min(track, std::max(kMinLength, track * w / contentW));
+        t.travelX = track - length;
+        t.horizontal = Rect{kMargin + t.travelX * std::clamp(scrollX / (contentW - w), 0.f, 1.f), h - kMargin - kThickness, length, kThickness};
+    }
+    return t;
+}
+
+ScrollThumbs scrollThumbs(const LayoutBox& b)
+{
+    auto bar = [](Overflow o) { return o == Overflow::Auto || o == Overflow::Scroll; };
+    float sx = 0, sy = 0;
+    if (const ElementRare* r = b.element ? b.element->rareIfExists() : nullptr) {
+        sx = r->scrollLeft;
+        sy = r->scrollTop;
+    }
+    ScrollThumbs t = scrollThumbs(b.w - b.border[1] - b.border[3], b.h - b.border[0] - b.border[2], b.scrollWidth, b.scrollHeight,
+                                  sx, sy, bar(b.style->overflowX), bar(b.style->overflowY));
+    for (Rect* r : {&t.vertical, &t.horizontal}) {
+        r->x += b.border[3];
+        r->y += b.border[0];
+    }
+    return t;
+}
 
 void paintDocument(LayoutBox* root, platform::Platform& platform, const PaintOptions& options, DisplayList& out)
 {

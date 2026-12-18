@@ -24,7 +24,11 @@ struct LayoutResult
     float documentWidth = 0;    ///< the scrollable size of the page
     float documentHeight = 0;
     std::uint32_t boxLayouts = 0;  ///< the layouts of boxes in this pass
+    bool hasSticky = false;        ///< a box has position: sticky
 };
+
+/// Moves the boxes with position: sticky to where the scroll offsets put them. Call after a layout and after a scroll.
+void placeSticky(LayoutBox* root, float scrollX, float scrollY, float viewportWidth, float viewportHeight);
 
 /// Lay out the document in a viewport of `width` x `height` CSS px.
 LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform& platform, float width, float height);

@@ -2215,8 +2215,8 @@ void Bindings::Impl::installNodes()
                 std::string v = valueOf(e);
                 if (t != "text" && t != "password" && t != "search" && t != "hidden")
                     v.erase(std::remove_if(v.begin(), v.end(), [](char ch) { return ch == '\n' || ch == '\r'; }), v.end());
-                if (t == "range" && v.empty())
-                    v = "50";
+                if (t == "range")
+                    v = formatNumber(rangeState(e).value);
                 return str(v);
             }, [elementThis, setValue, inputType](CallInfo& c) {
                 Element& e = elementThis(c);
@@ -2229,8 +2229,11 @@ void Bindings::Impl::installNodes()
             });
             reflectString(input, "defaultValue", "value");
             accessor(input, "valueAsNumber", [elementThis, valueOf](CallInfo& c) {
+                Element& e = elementThis(c);
+                if (equalsIgnoringCase(e.attribute(names::type), "range"))
+                    return Value(rangeState(e).value);
                 double v = 0;
-                return Value(parseHtmlFloat(valueOf(elementThis(c)), v) ? v : std::nan(""));
+                return Value(parseHtmlFloat(valueOf(e), v) ? v : std::nan(""));
             }, [elementThis, setValue](CallInfo& c) {
                 setValue(elementThis(c), formatNumber(c.arg(0).toDouble()));
                 return Value::undefined();

@@ -384,6 +384,15 @@ private:
 inline Element* toElement(Node* n) { return n && n->isElement() ? static_cast<Element*>(n) : nullptr; }
 inline const Element* toElement(const Node* n) { return n && n->isElement() ? static_cast<const Element*>(n) : nullptr; }
 
+/// The state of an <input type=range>: its limits, its step (0: any) and its value, as HTML sanitizes them.
+struct RangeState
+{
+    double min = 0, max = 100, step = 1, value = 50;
+    /// `v` brought into the limits and onto a step.
+    double snap(double v) const;
+};
+RangeState rangeState(const Element& input);
+
 /// Elements whose end tag the serializer leaves out and the parser closes at once.
 bool isVoidElement(Atom name);
 

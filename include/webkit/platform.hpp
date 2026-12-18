@@ -213,6 +213,8 @@ public:
     virtual bool render(const DisplayList& list, int width, int height, float scale, Bitmap& out) = 0;
     /// The default fonts of the generic families.
     virtual std::string genericFamily(std::string_view generic) = 0;
+    /// The system shows scroll bars at all times, not only during a scroll.
+    virtual bool scrollbarsAlwaysShow() { return false; }
     /// The pixels of a 2D canvas, transparent black. Null when the platform cannot draw or the size is too large.
     virtual std::unique_ptr<Canvas> createCanvas(int width, int height)
     {
