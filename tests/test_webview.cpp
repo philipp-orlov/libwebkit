@@ -955,7 +955,23 @@ int main()
         view.mouseMove(795, 200, 0);
         view.mouseUp(795, 200);
         CHECK_EQ(eval(view, "scrollY > 600 && scrollY < 700"), std::string("true"));
+        // A press in the track of a bar that shows, off its thumb, scrolls one page toward the press.
+        eval(view, "scrollTo(0, 0); 0");
+        view.mouseDown(795, 500);
+        view.mouseUp(795, 500);
+        CHECK_EQ(eval(view, "scrollY"), std::string("540"));
+        view.mouseDown(795, 5);
+        view.mouseUp(795, 5);
+        CHECK_EQ(eval(view, "scrollY"), std::string("0"));
+        eval(view, "c.scrollTop = 0; c.scrollTop = 1; 0");
+        view.mouseDown(196, 90);
+        view.mouseUp(196, 90);
+        CHECK_EQ(eval(view, "c.scrollTop"), std::string("91"));
         CHECK(runUntil([&] { return thumbs() == 0; }, 3000));
+        // A bar that does not show takes no press.
+        view.mouseDown(795, 500);
+        view.mouseUp(795, 500);
+        CHECK_EQ(eval(view, "scrollY"), std::string("0"));
     }
 
     server.stop();

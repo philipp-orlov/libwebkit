@@ -1993,13 +1993,56 @@ bool Page::pressThumb(float cx, float cy, Element* under)
         showScrollbars(owner);
         return true;
     };
-    if ((always || barViewport_) && take(viewportThumbs(), cx, cy, nullptr))
-        return true;
+    // A press in the track of a bar, off its thumb: one page toward the press (-1, 1), or 0. `w`, `h`: the far edges
+    // of the port, where the tracks are.
+    auto page = [&](const Rect& thumb, bool vertical, float x, float y, float w, float h) {
+        if (thumb.w <= 0)
+            return 0;
+        const float across = vertical ? x : y, along = vertical ? y : x;
+        const float lane = vertical ? thumb.x : thumb.y, edge = vertical ? w : h;
+        const float start = vertical ? thumb.y : thumb.x, length = vertical ? thumb.h : thumb.w;
+        if (across < lane - 4 || across >= edge)
+            return 0;
+        return along < start ? -1 : along >= start + length ? 1 : 0;
+    };
+    if (always || barViewport_) {
+        const ScrollThumbs t = viewportThumbs();
+        if (take(t, cx, cy, nullptr))
+            return true;
+        const float w = viewportWidth(), h = viewportHeight();
+        const int dy = page(t.vertical, true, cx, cy, w, h), dx = page(t.horizontal, false, cx, cy, w, h);
+        if (dx || dy) {
+            scrollTo(pageScrollX + float(dx) * std::round(w * 0.9f), pageScrollY + float(dy) * std::round(h * 0.9f));
+            showScrollbars(nullptr);
+            return true;
+        }
+    }
     for (Element* e = under; e; e = e->parentElement()) {
         Rect r;
-        if (e->box && e->box->scrolls() && (always || e == barOwner_.get()) && elementRect(*e, r) &&
-            take(scrollThumbs(*e->box), cx + pageScrollX - r.x, cy + pageScrollY - r.y, e))
+        if (!e->box || !e->box->scrolls() || !(always || e == barOwner_.get()) || !elementRect(*e, r))
+            continue;
+        const LayoutBox& b = *e->box;
+        const ScrollThumbs t = scrollThumbs(b);
+        const float x = cx + pageScrollX - r.x, y = cy + pageScrollY - r.y;
+        if (take(t, x, y, e))
             return true;
+        const float w = b.w - b.border[1] - b.border[3], h = b.h - b.border[0] - b.border[2];
+        const int dy = page(t.vertical, true, x, y, b.border[3] + w, b.border[0] + h);
+        const int dx = page(t.horizontal, false, x, y, b.border[3] + w, b.border[0] + h);
+        if (!dx && !dy)
+            continue;
+        ElementRare& rare = e->rare();
+        const float left = std::clamp(rare.scrollLeft + float(dx) * std::round(w * 0.9f), 0.f, std::max(0.f, b.scrollWidth - w));
+        const float top = std::clamp(rare.scrollTop + float(dy) * std::round(h * 0.9f), 0.f, std::max(0.f, b.scrollHeight - h));
+        if (left != rare.scrollLeft || top != rare.scrollTop) {
+            rare.scrollLeft = left;
+            rare.scrollTop = top;
+            Ref<Element> keep(e);
+            fireSimpleEvent(*e, "scroll");
+            elementScrolled(*e);
+        }
+        showScrollbars(e);
+        return true;
     }
     return false;
 }
