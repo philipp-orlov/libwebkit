@@ -114,6 +114,17 @@ int main()
         CHECK_EQ(p.value("#a", "height"), "9px");
     }
     {
+        // Each property of a cycle has no value, also when its own reference has a fallback; a property that refers to
+        // one of them from outside the cycle uses its fallback.
+        Page p("<div id=a><div id=b></div></div>",
+               "body { --m: 2px } #a { --m: var(--m, 8px); --x: var(--y, 3px); --y: var(--x, 4px); --o: var(--x, 6px); "
+               "width: var(--x, 50px); height: var(--o) } #b { width: var(--m, 90px) }");
+        CHECK_EQ(p.value("#a", "--m"), "");
+        CHECK_EQ(p.value("#a", "width"), "50px");
+        CHECK_EQ(p.value("#a", "height"), "6px");
+        CHECK_EQ(p.value("#b", "width"), "90px");
+    }
+    {
         // list-style: "none" is both the type and the image.
         Page p("<ul id=a><li id=b></ul><ul id=c><li></ul><ul id=d></ul>",
                "ul { list-style-image: url(b.png) } #a { list-style: none } #c { list-style: square inside } "

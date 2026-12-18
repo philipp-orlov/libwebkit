@@ -3639,6 +3639,8 @@ struct StyleResolver::Impl
         std::vector<CustomProperty> items;   // sorted by name pointer
         std::vector<const Applied*> winners;  // the declaration of each item
         std::vector<std::uint8_t> state;     // 0: not yet, 1: resolving (a reference back is a cycle), 2: done
+        std::vector<std::uint8_t> cyclic;    // the item is in a cycle of references: it has no value
+        std::vector<std::size_t> stack;      // the items that resolve now, the outer ones first
         const CustomProperties* inherited = nullptr;
     };
     PendingVars pending_;
@@ -3655,8 +3657,15 @@ struct StyleResolver::Impl
         if (it == items.end() || it->name != name)
             return findCustomProperty(vars.parent, name);
         const std::size_t i = std::size_t(it - items.begin());
-        if (pending_.state[i] == 1)
-            return nullptr;  // a cycle: no value
+        if (pending_.state[i] == 1) {
+            // A cycle: each property in it has no value.
+            for (std::size_t k = pending_.stack.size(); k-- > 0;) {
+                pending_.cyclic[pending_.stack[k]] = 1;
+                if (pending_.stack[k] == i)
+                    break;
+            }
+            return nullptr;
+        }
         if (pending_.state[i] == 0)
             resolveVar(i);
         return items[i].tokens ? &items[i] : nullptr;
@@ -3665,6 +3674,7 @@ struct StyleResolver::Impl
     void resolveVar(std::size_t i)
     {
         pending_.state[i] = 1;
+        pending_.stack.push_back(i);
         CustomProperty& item = pending_.items[i];
         const css::Declaration& d = *pending_.winners[i]->decl;
         const Token* t = pending_.winners[i]->tokens + d.begin;
@@ -3691,6 +3701,11 @@ struct StyleResolver::Impl
                 item.count = std::uint32_t(out.size());
             }
         }
+        if (pending_.cyclic[i]) {
+            item.tokens = nullptr;
+            item.count = 0;
+        }
+        pending_.stack.pop_back();
         pending_.state[i] = 2;
     }
 
@@ -3745,6 +3760,8 @@ struct StyleResolver::Impl
         for (const Applied* w : winners)
             items.push_back(CustomProperty{w->decl->custom, nullptr, 0});
         pending_.state.assign(n, 0);
+        pending_.cyclic.assign(n, 0);
+        pending_.stack.clear();
         pending_.inherited = inherited;
         resolvingVars_ = true;
         for (std::size_t i = 0; i < n; ++i)
