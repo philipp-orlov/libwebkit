@@ -381,6 +381,11 @@ int main()
         }
     }
     {
+        // The cellpadding of a table is the padding of its cells, of a cell without attributes too.
+        Page p("<table cellpadding=3><tr><td id=a>x</td><td>y</td></tr></table>", "");
+        CHECK_EQ(p.value("#a", "padding-left") + " " + p.value("td + td", "padding-left"), "3px 3px");
+    }
+    {
         // A font face with a range of weights (a variable font).
         Page p("<p>x</p>", "@font-face { font-family: V; src: url(v.woff2); font-weight: 200 900 }");
         const std::vector<css::FontFaceRule>& faces = p.sheets[0]->fontFaces;

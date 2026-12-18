@@ -2604,7 +2604,8 @@ std::string hintsFor(const Element& e)
 {
     if (e.ns() == Namespace::Svg && e.attributes().size() != 0)
         return svgHintsFor(e);
-    if (!e.isHtml() || e.attributes().size() == 0)
+    // (A cell without attributes still has the cellpadding of its table.)
+    if (!e.isHtml() || (e.attributes().size() == 0 && e.localName() != names::td && e.localName() != names::th))
         return std::string();
     std::string out;
     auto add = [&](const char* prop, const std::string& value) {
