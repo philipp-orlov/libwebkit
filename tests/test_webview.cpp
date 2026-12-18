@@ -503,6 +503,12 @@ int main()
             CHECK(painted.find("cccc dddd\xE2\x80\xA6") != std::string::npos && painted.find("eeee") == std::string::npos &&
                   painted.find("ffff") == std::string::npos);
         }
+        // min-width: fit-content, min-content and max-content come from the content, not from the box's own width.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"width:400px;font:10px/10px Menlo\">"
+                            "<div id=mwa style=\"max-width:300px;min-width:fit-content\">aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa</div>"
+                            "<div id=mwb style=\"width:10px;min-width:min-content\">aaaa bb</div><div id=mwc style=\"width:10px;min-width:max-content\">aaaa bb</div></div>';"
+                            "[mwa.offsetWidth, mwb.offsetWidth, mwc.offsetWidth].join()"),
+                 std::string("\"400,20,35\""));
         // A line height from the style is cut to whole px.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=lha style=\"font:13px/1.5 Menlo\">x</div><div id=lhb style=\"font:13px/19.9px Menlo\">x<br>x</div>"
                             "<div id=lhc style=\"font:13px/1.30769231 Menlo\">x</div>';"

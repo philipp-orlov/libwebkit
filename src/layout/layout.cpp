@@ -192,17 +192,39 @@ void resolveBoxModel(LayoutContext&, LayoutBox* b, float cw)
     }
 }
 
+namespace {
+void contentWidths(LayoutContext& ctx, LayoutBox* b, float& mn, float& mx);
+}
+
+/// min-width and max-width that are a content size: the box's content gives it, not its own width.
+static float intrinsicLimit(LayoutContext& ctx, LayoutBox* b, Length::Kind kind, float cw)
+{
+    float mn = 0, mx = 0;
+    if (b->kind == BoxKind::Replaced) {
+        intrinsicWidths(ctx, b);
+        mn = b->minContent, mx = b->maxContent;
+    } else {
+        contentWidths(ctx, b, mn, mx);
+        mx = std::max(mn, mx);
+    }
+    if (kind == Length::MinContent)
+        return mn;
+    if (kind == Length::MaxContent)
+        return mx;
+    // fit-content: the space the container has, between the two.
+    return std::min(std::max(mn, cw - b->margin[1] - b->margin[3]), mx);
+}
+
+static bool intrinsicKind(const Length& l)
+{
+    return l.kind == Length::MinContent || l.kind == Length::MaxContent || l.kind == Length::FitContent;
+}
+
 static float minWidthOf(LayoutContext& ctx, LayoutBox* b, float cw)
 {
     const Length& l = b->style->minWidth;
-    if (l.kind == Length::MinContent || l.kind == Length::FitContent) {
-        intrinsicWidths(ctx, b);
-        return b->minContent;
-    }
-    if (l.kind == Length::MaxContent) {
-        intrinsicWidths(ctx, b);
-        return b->maxContent;
-    }
+    if (intrinsicKind(l))
+        return intrinsicLimit(ctx, b, l.kind, cw);
     if (!l.isSpecified())
         return 0;
     float v = l.resolve(cw, 0);
@@ -212,14 +234,8 @@ static float minWidthOf(LayoutContext& ctx, LayoutBox* b, float cw)
 static float maxWidthOf(LayoutContext& ctx, LayoutBox* b, float cw)
 {
     const Length& l = b->style->maxWidth;
-    if (l.kind == Length::MinContent) {
-        intrinsicWidths(ctx, b);
-        return b->minContent;
-    }
-    if (l.kind == Length::MaxContent || l.kind == Length::FitContent) {
-        intrinsicWidths(ctx, b);
-        return b->maxContent;
-    }
+    if (intrinsicKind(l))
+        return intrinsicLimit(ctx, b, l.kind, cw);
     if (!l.isSpecified())
         return 1e9f;
     float v = l.resolve(cw, 0);
