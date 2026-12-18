@@ -3206,6 +3206,7 @@ void Bindings::Impl::installNodes()
             }
             return a;
         });
+        method(p, "__fontsPending", [this](CallInfo&) { return Value(double(host.fontsPending())); });
         accessor(p, "fonts", [this](CallInfo& c) {
             Value self = c.thisValue();
             Value cached = self.get("__fonts");

@@ -82,6 +82,8 @@ public:
     virtual Element* pointerCapture() { return nullptr; }
     /// The @font-face rules of the page, each as "family|weight|first source", with an i after the weight of an italic face.
     virtual std::vector<std::string> fontFaceKeys() { return {}; }
+    /// The number of font faces whose file has not come yet.
+    virtual int fontsPending() { return 0; }
 
     /// A frame is wanted (requestAnimationFrame): call `Bindings::animationFrame` before the next paint.
     virtual void scheduleAnimationFrame() = 0;
@@ -196,6 +198,8 @@ public:
     void frameMessage(Message& message, const std::string& origin, std::uint64_t source);
     /// The page has `count` frames now: the window gets or loses the properties of their indexes.
     void framesChanged(std::size_t count);
+    /// The last font file of the page came (or failed): document.fonts.ready resolves.
+    void fontsSettled();
     /// An attribute changed: the "on*" attribute handlers are compiled again on use; custom elements hear of it.
     void attributeChanged(Element& element, Atom name, const std::string* oldValue);
 

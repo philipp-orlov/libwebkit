@@ -515,8 +515,20 @@ hidden(global, '__makeStyleSheet', (element) => new CSSStyleSheet({ key: sheetOw
 }
 hidden(global, '__makeFontFaceSet', () => {
     const set = new EventTarget();
-    set.status = 'loaded';
-    set.ready = Promise.resolve(set);
+    // `ready` waits for the font files of the page's @font-face rules.
+    let ready = null, settle = null;
+    Object.defineProperty(set, 'ready', { get() {
+        if (!ready) ready = document.__fontsPending() > 0 ? new Promise((resolve) => { settle = resolve; }) : Promise.resolve(set);
+        return ready;
+    } });
+    Object.defineProperty(set, 'status', { get: () => (document.__fontsPending() > 0 ? 'loading' : 'loaded') });
+    hidden(global, '__fontsSettled', () => {
+        if (settle) settle(set);
+        settle = null;
+        // A font face that comes later makes a new promise.
+        ready = null;
+        set.dispatchEvent(new Event('loadingdone'));
+    });
     set.check = () => true;
     set.load = () => Promise.resolve([]);
     set.add = () => set;

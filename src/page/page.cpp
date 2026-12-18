@@ -611,6 +611,7 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
     deferredIndex_ = 0;
     loadsStarted_ = loadsDone_ = 0;
     fontsRequested_.clear();
+    fontsPending_ = 0;
     deferredWaiting_ = false;
     inlineModules_ = 0;
     ++epoch_;
@@ -1130,21 +1131,29 @@ void Page::loadFonts(const std::shared_ptr<css::StyleSheet>& sheet)
                                 (face.sources.empty() ? std::string() : face.sources[0].href());
         if (!fontsRequested_.insert(key).second)
             continue;
-        // The sources in order, until the system takes one.
+        // The sources in order, until the system takes one. (document.fonts.ready waits for each face.)
+        ++fontsPending_;
+        const std::uint64_t gen = generation_;
+        const auto settled = [this, gen] {
+            if (gen == generation_ && --fontsPending_ == 0 && bindings_)
+                bindings_->fontsSettled();
+        };
         auto tryNext = std::make_shared<std::function<void(std::size_t)>>();
         auto weak = std::weak_ptr<std::function<void(std::size_t)>>(tryNext);
-        *tryNext = [this, face, weak](std::size_t i) {
+        *tryNext = [this, face, weak, settled](std::size_t i) {
             if (i >= face.sources.size())
-                return;
+                return settled();
             auto self = weak.lock();
-            loadResource(face.sources[i], [this, face, i, self](ResourceResponse&& r) {
+            loadResource(face.sources[i], [this, face, i, self, settled](ResourceResponse&& r) {
                 if (r.ok() && platform_.fonts().registerFont(face.family, face.weight, face.italic, r.body, face.ranges, face.weightMax)) {
                     ++epoch_;
                     invalidate();
-                    return;
+                    return settled();
                 }
                 if (self)
                     (*self)(i + 1);
+                else
+                    settled();
             });
         };
         (*tryNext)(0);
@@ -1871,6 +1880,7 @@ LayoutBox* Page::updateLayout()
             env.minimumFontSize = config_.minimumFontSize;
             env.containers = &containerSizes_;
             env.animator = &animations_;
+            env.fonts = &platform_.fonts();
             resolver_.reset();
             styleArena_.reset();
             resolverSheets_ = std::move(sheets);

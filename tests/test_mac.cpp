@@ -304,6 +304,15 @@ int main()
                                });
     runUntil(mac.runLoop(), [&] { return !sizes.empty(); });
     CHECK_EQ(sizes, "\"0 30x20\"");
+    // The ch and ex units are of the element's font: the advance of "0" and the x-height.
+    sizes.clear();
+    imgView.evaluateJavaScript("document.body.insertAdjacentHTML('beforeend', '<div id=ch style=\"font:20px Menlo;width:10ch;height:10ex\"></div>');"
+                               "const c = document.getElementById('ch').getBoundingClientRect(); c.width.toFixed(1) + 'x' + c.height.toFixed(1)",
+                               [&](const std::string& result, const Error* error) {
+                                   sizes = error ? "error: " + error->description : result;
+                               });
+    runUntil(mac.runLoop(), [&] { return !sizes.empty(); });
+    CHECK_EQ(sizes, "\"120.4x109.4\"");
     // A new source: the next layout has the new size.
     sizes.clear();
     imgView.evaluateJavaScript("document.getElementById('i').src = \"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' "

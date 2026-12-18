@@ -116,6 +116,7 @@ public:
     void setPointerCapture(Element* element) override { capture_ = element; }
     Element* pointerCapture() override { return capture_.get(); }
     std::vector<std::string> fontFaceKeys() override { return {fontsRequested_.begin(), fontsRequested_.end()}; }
+    int fontsPending() override { return fontsPending_; }
     Element* focusedElement() override { return focused_.get(); }
     void scheduleAnimationFrame() override { scheduleFrame(); }
     void canvasChanged() override { invalidate(); }
@@ -313,6 +314,7 @@ private:
     float restoreX_ = 0, restoreY_ = 0;
     int loadsStarted_ = 0, loadsDone_ = 0;
     std::unordered_set<std::string> fontsRequested_;
+    int fontsPending_ = 0;  ///< font faces whose file has not come yet (document.fonts.ready waits for them)
     std::unordered_map<std::string, std::shared_ptr<ImageResource>> images_;
     std::vector<ImageWaiter> imageWaiters_;
 

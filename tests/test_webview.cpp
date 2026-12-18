@@ -591,6 +591,12 @@ int main()
         runUntil([&] { return eval(view, "pv !== null") == "true"; }, 2000);
         CHECK_EQ(eval(view, "pv"), std::string("\"auto,manual,false,false,true,true,fixed,false,true,true,false,true,true,false,true,"
                                                "NotSupportedError|before:open,before:closed,toggle:closed\""));
+        // document.fonts.ready waits for the font files of the page (here one that does not come).
+        eval(view, "window.fr = null; document.head.insertAdjacentHTML('beforeend', '<style>@font-face { font-family: Late; src: url(/nofont.woff2) }</style>');"
+                   " getComputedStyle(document.body).color; const st = document.fonts.status;"
+                   " document.fonts.ready.then((s) => { fr = st + ' ' + (s === document.fonts) + ' ' + document.fonts.status; }); 0");
+        runUntil([&] { return eval(view, "fr !== null") == "true"; }, 2000);
+        CHECK_EQ(eval(view, "fr"), std::string("\"loading true loaded\""));
         // A change of a link's media loads nothing again: the sheet that sets media from its load event loads once.
         eval(view, "window.ml = 0; document.body.insertAdjacentHTML('beforeend', '<i id=ml style=display:block></i>"
                    "<link rel=stylesheet media=print onload=\"this.media=\\'all\\'; ++ml\" href=/media.css>'); 0");

@@ -506,8 +506,8 @@ float unitToPx(Unit unit, float v, const LengthContext& c)
     case Unit::Px: return v;
     case Unit::Em: return v * c.fontSize;
     case Unit::Rem: return v * c.rootFontSize;
-    case Unit::Ex: return v * c.fontSize * 0.5f;
-    case Unit::Ch: return v * c.fontSize * 0.5f;
+    case Unit::Ex: return v * (c.fontUnit ? c.fontUnit(c.fontUnitData, true) : c.fontSize * 0.5f);
+    case Unit::Ch: return v * (c.fontUnit ? c.fontUnit(c.fontUnitData, false) : c.fontSize * 0.5f);
     case Unit::Lh: return v * c.lineHeight;
     case Unit::Vw: return v * c.viewportWidth / 100;
     case Unit::Vh: return v * c.viewportHeight / 100;

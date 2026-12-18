@@ -13,6 +13,7 @@
 
 #include "base/string.hpp"
 #include "css/values.hpp"
+#include "webkit/platform.hpp"
 #include "dom/document.hpp"
 #include "dom/flat_tree.hpp"
 #include "dom/node.hpp"
@@ -160,6 +161,37 @@ bool isCssWide(const Token* t, std::size_t n)
 }
 
 // ------------------------------------------------------------------------------------------- computing ---
+
+/// For the ch and ex units: the font of the style in work, looked up when the first such unit comes.
+struct FontUnits
+{
+    platform::FontBackend* fonts;
+    const ComputedStyle* s;
+    platform::Font* font = nullptr;
+    float ch = -1;
+
+    static float get(void* data, bool ex)
+    {
+        FontUnits& u = *static_cast<FontUnits*>(data);
+        if (!u.font) {
+            platform::FontDescription d;
+            d.family = u.s->fontFamily ? u.s->fontFamily : "serif";
+            d.size = u.s->fontSize;
+            d.weight = u.s->fontWeight;
+            d.italic = u.s->italic;
+            if (u.s->fontFeatures)
+                d.features = u.s->fontFeatures;
+            u.font = u.fonts->font(d);
+        }
+        if (!u.font)
+            return u.s->fontSize * 0.5f;
+        if (ex)
+            return u.font->metrics.xHeight;
+        if (u.ch < 0)
+            u.ch = u.font->measure("0");
+        return u.ch;
+    }
+};
 
 struct Ctx
 {
@@ -3776,6 +3808,11 @@ struct StyleResolver::Impl
         for (PropertyId p : kFontProperties)
             if (p != PropertyId::FontSize)
                 run(p);
+        FontUnits fontUnits{env.fonts, s};
+        if (env.fonts) {
+            c.lc.fontUnit = &FontUnits::get;
+            c.lc.fontUnitData = &fontUnits;
+        }
         run(PropertyId::LineHeight);
         c.lc.lineHeight = s->usedLineHeight(s->fontSize * 1.2f);
         // The color scheme before the colors: dark when the element takes it and the user prefers it, or it is the only one.

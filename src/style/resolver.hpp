@@ -21,6 +21,9 @@ namespace webkit {
 class Document;
 class Element;
 class Node;
+namespace platform {
+class FontBackend;
+}
 
 /// The content-box size of a query container in the last layout.
 struct ContainerSize
@@ -57,6 +60,8 @@ struct StyleEnvironment
     /// The sizes that @container rules query; a container that is not here (not laid out yet) meets no query.
     const ContainerSizes* containers = nullptr;
     StyleAnimator* animator = nullptr;
+    /// For the ch and ex units (the font of the element); null: they are half of em.
+    platform::FontBackend* fonts = nullptr;
 };
 
 class StyleResolver

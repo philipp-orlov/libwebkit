@@ -315,4 +315,16 @@ void Bindings::framesChanged(std::size_t count)
     d.leave();
 }
 
+void Bindings::fontsSettled()
+{
+    Impl& d = *impl_;
+    Impl::Here here(d);
+    Value settled = d.global.get("__fontsSettled");
+    if (!settled.isFunction())
+        return;
+    d.enter();
+    d.guarded([&] { settled.call({}); });
+    d.leave();
+}
+
 }  // namespace webkit
