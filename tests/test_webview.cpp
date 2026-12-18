@@ -1408,6 +1408,33 @@ int main()
         CHECK_EQ(eval(view, "getComputedStyle(g).color"), std::string("\"rgb(0, 128, 0)\""));
         CHECK_EQ(counts(), "0 0 1");
     }
+    {
+        // A new size of the view keeps the styles, unless a media query has another result or a length has a viewport unit.
+        auto passes = [&](const char* css, int width) {
+            WebViewConfiguration cfg;
+            cfg.platform = &platform::headlessPlatform();
+            WebView view(cfg);
+            Delegate d;
+            view.navigationDelegate = &d;
+            view.setFrame(800, 600);
+            loadAndWait(view, d, [&] {
+                view.loadHTMLString(std::string("<style>") + css + "</style><body style='margin:0'><div id=a>a</div>", base + "/resize");
+            });
+            view.displayList();
+            Page& page = view.page();
+            const std::uint64_t styles = page.fullStylePasses, layouts = page.layoutPasses;
+            view.setFrame(width, 600);
+            view.displayList();
+            return std::to_string(page.fullStylePasses - styles) + " " + std::to_string(page.layoutPasses - layouts) + " " +
+                   eval(view, "a.getBoundingClientRect().width + ' ' + getComputedStyle(a).color");
+        };
+        // (full style passes, layouts, the width and the color of the block)
+        CHECK_EQ(passes("#a { color: red }", 600), "0 1 \"600 rgb(255, 0, 0)\"");
+        CHECK_EQ(passes("@media (max-width: 500px) { #a { color: red } }", 600), "0 1 \"600 rgb(0, 0, 0)\"");
+        CHECK_EQ(passes("@media (max-width: 500px) { #a { color: red } }", 400), "1 1 \"400 rgb(255, 0, 0)\"");
+        CHECK_EQ(passes("#a { width: 50vw }", 600), "1 1 \"300 rgb(0, 0, 0)\"");
+        CHECK_EQ(passes("#a { width: calc(10vw + 10px) }", 600), "1 1 \"70 rgb(0, 0, 0)\"");
+    }
     // (Each update that kept the boxes was compared with a new layout: verifyPaintOnly.)
     CHECK(Page::paintOnlyMismatches == 0);
     return check::finish("webview");

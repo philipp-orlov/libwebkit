@@ -81,6 +81,9 @@ public:
 
     static const ComputedStyle& initialStyle();
 
+    /// The viewport has a new size. True when a style can be different with it (a media query has another result, a
+    /// length used a viewport unit): compute all styles again. False: the styles hold, only the layout changes.
+    bool viewportChanges(float width, float height);
     /// True when a sheet has @container rules: their result can change with the sizes of the last layout.
     bool usesContainerQueries() const;
     /// True when a selector tests the attribute (any case): a change of it can then change other elements.

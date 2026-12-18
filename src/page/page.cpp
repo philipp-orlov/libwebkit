@@ -2272,7 +2272,11 @@ void Page::setViewport(float width, float height)
         return;
     viewWidth = std::max(1.f, width);
     viewHeight = std::max(1.f, height);
-    ++epoch_;
+    // The styles hold when no media query has another result and no length used a viewport unit: only a layout then.
+    if (resolver_ && epoch_ == laidOutEpoch_ && !resolver_->viewportChanges(viewportWidth(), viewportHeight()))
+        ++layoutEpoch_;
+    else
+        ++epoch_;
     resizeEventPending_ = true;
     invalidate();
     chooseImagesAgain();

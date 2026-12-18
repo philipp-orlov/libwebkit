@@ -3178,16 +3178,32 @@ struct StyleResolver::Impl
         visit(visit, 0);
     }
 
+    /// The media queries that the styles came from, with their results, and whether a length used the size of the
+    /// viewport: a new size of the viewport that changes none of them keeps all styles (viewportChanges).
+    std::vector<std::pair<const css::MediaQueryList*, bool>> mediaResults;  ///< lists of the sheets
+    std::vector<std::pair<css::MediaQueryList, bool>> mediaResultsOwned;    ///< lists of media attributes
+    bool usedViewport = false;
+
+    bool mediaHolds(const css::MediaQueryList& list, bool temporary)
+    {
+        const bool holds = css::evaluate(list, env.media);
+        if (temporary)
+            mediaResultsOwned.emplace_back(list, holds);
+        else
+            mediaResults.emplace_back(&list, holds);
+        return holds;
+    }
+
     void addSheet(const css::StyleSheet& sheet, bool userAgent, int depth, RuleSet& into)
     {
-        if (depth > 8 || !css::evaluate(sheet.media, env.media))
+        if (depth > 8 || !mediaHolds(sheet.media, false))
             return;
         for (const css::ImportRule& imp : sheet.imports) {
-            if (!imp.sheet || !css::evaluate(imp.media, env.media))
+            if (!imp.sheet || !mediaHolds(imp.media, false))
                 continue;
             bool ok = true;
             for (const auto& list : sheet.conditions[imp.condition])
-                ok = ok && css::evaluate(list, env.media);
+                ok = ok && mediaHolds(list, false);
             if (ok)
                 addSheet(*imp.sheet, userAgent, depth + 1, into);
         }
@@ -3214,7 +3230,7 @@ struct StyleResolver::Impl
         for (const css::KeyframesRule& kf : sheet.keyframes) {
             bool ok = true;
             for (const auto& list : sheet.conditions[kf.condition])
-                ok = ok && css::evaluate(list, env.media);
+                ok = ok && mediaHolds(list, false);
             if (!ok)
                 continue;
             std::vector<KeyframeDecls>& frames = keyframes[kf.name];
@@ -3356,7 +3372,7 @@ struct StyleResolver::Impl
         if (cached < 0) {
             bool ok = true;
             for (const auto& list : entry.sheet->conditions[r.rule->condition])
-                ok = ok && css::evaluate(list, env.media);
+                ok = ok && mediaHolds(list, false);
             cached = ok ? 1 : 0;
         }
         return cached == 1;
@@ -3380,7 +3396,7 @@ struct StyleResolver::Impl
                     text = r.editedSheet;
                 if (!r.sheet || r.sheet->source != text)
                     r.sheet = shadowSheet(std::move(text), doc.baseUrl(), doc.atoms());
-                if (!e->hasAttribute(names::media) || css::evaluate(css::parseMediaQueryList(e->attribute(names::media)), env.media))
+                if (!e->hasAttribute(names::media) || mediaHolds(css::parseMediaQueryList(e->attribute(names::media)), true))
                     list.push_back(r.sheet);
             } else if (e->hasTag(names::link)) {
                 if (const ElementRare* r = e->rareIfExists(); r && r->sheet && !e->hasAttribute(names::disabled))
@@ -3923,6 +3939,7 @@ struct StyleResolver::Impl
         c.lc.rootFontSize = rootFontSize;
         c.lc.viewportWidth = env.media.width;
         c.lc.viewportHeight = env.media.height;
+        c.lc.usedViewport = &usedViewport;
         // The container query units: the size of the nearest query container in the last layout (a container of the
         // inline size only has no height to give).
         if (usesContainers && env.containers) {
@@ -4240,6 +4257,22 @@ ComputedStyle* StyleResolver::inheritOnly(const ComputedStyle& parent)
     auto* s = impl_->arena.create<ComputedStyle>(initialStyle());
     inheritFrom(*s, parent);
     return s;
+}
+
+bool StyleResolver::viewportChanges(float width, float height)
+{
+    Impl& impl = *impl_;
+    impl.env.media.width = width;
+    impl.env.media.height = height;
+    if (impl.usedViewport)
+        return true;
+    for (const auto& [list, held] : impl.mediaResults)
+        if (css::evaluate(*list, impl.env.media) != held)
+            return true;
+    for (const auto& [list, held] : impl.mediaResultsOwned)
+        if (css::evaluate(list, impl.env.media) != held)
+            return true;
+    return false;
 }
 
 bool StyleResolver::usesContainerQueries() const

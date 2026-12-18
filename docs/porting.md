@@ -105,7 +105,7 @@ The numbers below are from macOS (Core Graphics, 1200 x 900 CSS px at scale 2, a
 
 ### What the engine does not do yet
 
-- A resize of the view computes all styles again (media queries and viewport units can change).
+- A resize of the view computes all styles again when a media query has another result or a length has a viewport unit. Otherwise only the layout runs.
 - A layout makes all boxes again. No part of the box tree stays.
 - The engine has no tiles and no layers of its own. A scroll paints and draws the viewport again.
 - The engine gives no damage rectangle. Each change draws the full viewport again, also when one small box changed.

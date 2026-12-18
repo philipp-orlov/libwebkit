@@ -38,6 +38,7 @@ struct LengthContext
     float viewportHeight = 600;
     float containerWidth = -1;   ///< cqw, cqi: of the nearest query container; negative: the viewport's
     float containerHeight = -1;  ///< cqh, cqb
+    bool* usedViewport = nullptr;  ///< set to true when a length takes the size of the viewport (vw, vh, vmin, vmax)
     float lineHeight = 19.2f; ///< lh
     /// ch and ex: the advance of "0" and the x-height of the element's font, asked for when such a unit comes. Null:
     /// half of em.

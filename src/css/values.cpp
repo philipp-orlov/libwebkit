@@ -509,16 +509,25 @@ float unitToPx(Unit unit, float v, const LengthContext& c)
     case Unit::Ex: return v * (c.fontUnit ? c.fontUnit(c.fontUnitData, true) : c.fontSize * 0.5f);
     case Unit::Ch: return v * (c.fontUnit ? c.fontUnit(c.fontUnitData, false) : c.fontSize * 0.5f);
     case Unit::Lh: return v * c.lineHeight;
-    case Unit::Vw: return v * c.viewportWidth / 100;
-    case Unit::Vh: return v * c.viewportHeight / 100;
-    case Unit::Vmin: return v * std::min(c.viewportWidth, c.viewportHeight) / 100;
-    case Unit::Vmax: return v * std::max(c.viewportWidth, c.viewportHeight) / 100;
+    case Unit::Vw:
+    case Unit::Vh:
+    case Unit::Vmin:
+    case Unit::Vmax:
+        if (c.usedViewport)
+            *c.usedViewport = true;
+        return v / 100 *
+               (unit == Unit::Vw     ? c.viewportWidth
+                : unit == Unit::Vh   ? c.viewportHeight
+                : unit == Unit::Vmin ? std::min(c.viewportWidth, c.viewportHeight)
+                                     : std::max(c.viewportWidth, c.viewportHeight));
     case Unit::Cqw:
     case Unit::Cqh:
     case Unit::Cqmin:
     case Unit::Cqmax: {
         const float w = c.containerWidth < 0 ? c.viewportWidth : c.containerWidth;
         const float h = c.containerHeight < 0 ? c.viewportHeight : c.containerHeight;
+        if (c.usedViewport && (c.containerWidth < 0 || c.containerHeight < 0))
+            *c.usedViewport = true;
         return v / 100 * (unit == Unit::Cqw ? w : unit == Unit::Cqh ? h : unit == Unit::Cqmin ? std::min(w, h) : std::max(w, h));
     }
     case Unit::Pt: return v * 4 / 3;
