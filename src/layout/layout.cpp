@@ -234,6 +234,18 @@ float textControlWidth(LayoutContext& ctx, const LayoutBox* b)
         return -1;
     const Element& e = *b->element;
     platform::Font* font = fontFor(*b->style, ctx.platform);
+    if (const std::string_view type = e.attribute(names::type);
+        b->control == Control::TextField && font &&
+        (equalsIgnoringCase(type, "date") || equalsIgnoringCase(type, "time") || equalsIgnoringCase(type, "datetime-local"))) {
+        // A date or time field: the room of its parts (digits, separators, AM or PM), each with 1px on its sides.
+        auto w = [&](std::string_view t) { return measureText(*font, t, *b->style); };
+        const float digit = w("0");
+        const float date = 8 * digit + 2 * w("/") + 8;
+        float time = 4 * digit + w(":") + w(" ") + w("PM") + 6.5f;
+        if (b->first && b->first->kind == BoxKind::Text && b->first->textLength == 11 && !equalsIgnoringCase(type, "date"))
+            time += w(":") + 2 * digit + 2;  // (with seconds: "08:08:08 AM")
+        return equalsIgnoringCase(type, "date") ? date : equalsIgnoringCase(type, "time") ? time : date + time + w(",") + 1;
+    }
     const float avg = font ? font->metrics.avgCharWidth : b->style->fontSize * 0.5f;
     if (b->control == Control::TextArea)
         return std::ceil(avg * float(countAttribute(e, names::cols, 20)));

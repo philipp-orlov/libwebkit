@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 
 #include "base/string.hpp"
 #include "dom/document.hpp"
@@ -140,6 +141,58 @@ std::string controlValue(const Element& e)
     if (e.hasTag(names::textarea))
         return e.textContent();
     return std::string(e.attribute(names::value));
+}
+
+// What a date or time field shows for `value` ("2026-03-09", "14:05", "2026-03-09T14:05"): the date as month/day/year
+// and the time with AM or PM. An empty field shows today and 12:30 PM as a placeholder. A value of another form: as it is.
+static std::string dateTimeLabel(std::string_view type, const std::string& value, bool& placeholder)
+{
+    auto digits = [&](std::size_t at, std::size_t n) {
+        if (at + n > value.size())
+            return -1;
+        int v = 0;
+        for (std::size_t i = at; i < at + n; ++i) {
+            if (value[i] < '0' || value[i] > '9')
+                return -1;
+            v = v * 10 + (value[i] - '0');
+        }
+        return v;
+    };
+    auto two = [](int v) { return std::string(1, char('0' + v / 10)) + char('0' + v % 10); };
+    // The date at 0 and the time at `at`, or an empty string.
+    auto date = [&]() {
+        const int y = digits(0, 4), m = digits(5, 2), d = digits(8, 2);
+        if (y < 0 || m < 1 || m > 12 || d < 1 || d > 31 || value[4] != '-' || value[7] != '-')
+            return std::string();
+        return two(m) + "/" + two(d) + "/" + value.substr(0, 4);
+    };
+    auto time = [&](std::size_t at) {
+        const int h = digits(at, 2), m = digits(at + 3, 2);
+        if (h < 0 || h > 23 || m < 0 || m > 59 || value[at + 2] != ':')
+            return std::string();
+        std::string out = two(h % 12 ? h % 12 : 12) + ":" + two(m);
+        if (const int s = digits(at + 6, 2); s >= 0 && s <= 59 && value[at + 5] == ':')
+            out += ":" + two(s);
+        return out + (h < 12 ? " AM" : " PM");
+    };
+    const bool hasDate = type != "time", hasTime = type != "date";
+    if (value.empty()) {
+        placeholder = true;
+        std::string out;
+        if (hasDate) {
+            const std::time_t now = std::time(nullptr);
+            const std::tm* t = std::localtime(&now);
+            out = two(t->tm_mon + 1) + "/" + two(t->tm_mday) + "/" + std::to_string(t->tm_year + 1900);
+        }
+        if (hasTime)
+            out += std::string(hasDate ? ", " : "") + "12:30 PM";
+        return out;
+    }
+    const std::string d = hasDate ? date() : std::string();
+    const std::string t = hasTime ? time(hasDate ? 11 : 0) : std::string();
+    if ((hasDate && d.empty()) || (hasTime && t.empty()) || (hasDate && hasTime && value[10] != 'T'))
+        return value;
+    return hasDate && hasTime ? d + ", " + t : d + t;
 }
 
 std::string markerText(const LayoutBox* li, const Element* e)
@@ -528,6 +581,8 @@ private:
                 text = std::string(e.attribute(names::placeholder));
                 placeholder = true;
             }
+            if (type == "date" || type == "time" || type == "datetime-local")
+                text = dateTimeLabel(type, text, placeholder);
         }
         // (An empty field still has its line: a zero-width space holds it.)
         if (text.empty())
@@ -550,6 +605,15 @@ private:
             ts->color = ps ? ps->color : Color::rgb(117, 117, 117);
             if (ps)
                 ts->color.a = std::uint8_t(std::lround(ts->color.a * std::clamp(ps->opacity, 0.f, 1.f)));
+        }
+        if (c == Control::TextField && e.hasTag(names::input)) {
+            // The parts of a date or time field have 2px above and below.
+            const std::string type = asciiLower(inputType(e));
+            if (type == "date" || type == "time" || type == "datetime-local") {
+                platform::Font* font = fontFor(*s, ctx_.platform);
+                ts->lineHeight = std::floor(font ? font->metrics.lineSpacing() : s->fontSize * 1.2f) + 4;
+                ts->lineHeightFactor = 0;
+            }
         }
         t->style = ts;
         t->text = copyText(ctx_, text);

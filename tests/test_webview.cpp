@@ -537,6 +537,10 @@ int main()
                             "[fw1.offsetWidth, getComputedStyle(fw1).borderTopWidth, getComputedStyle(fw2).paddingTop, getComputedStyle(fw2).paddingBottom,"
                             " getComputedStyle(fw3).paddingTop].join()"),
                  std::string("\"170,0px,2px,3px,7px\""));
+        // A date field has the room of its parts (8 digits, 2 separators, 8px), and 4px more height than a text field.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<input type=date id=dw1 value=2026-03-09 style=\"font-size:10px\">"
+                            "<input id=dw2 style=\"font-size:10px\">'; [dw1.offsetWidth, dw1.offsetHeight - dw2.offsetHeight].join()"),
+                 std::string("\"72,4\""));
         // The text of a style keeps a shorthand as it was written, while all of its longhands are there.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<p id=sht style=\"margin: 1px 2px; color: red; border: 1px solid blue\"></p>';"
                             "(() => { const s = sht.style, out = [s.cssText, s.margin, s.border]; s.marginLeft = '5px';"
