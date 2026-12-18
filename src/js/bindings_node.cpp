@@ -24,6 +24,7 @@
 #include "page/image_resource.hpp"
 #include "style/resolver.hpp"
 #include "style/style.hpp"
+#include "svg/svg.hpp"
 #include "webkit/platform.hpp"
 
 namespace webkit {
@@ -129,6 +130,21 @@ void Bindings::Impl::installNodes()
         if (!n)
             throwType("Illegal invocation");
         return *n;
+    };
+    // The bounds of an element of an <svg> that has a box: on the page, or with `local` in the element's user space.
+    auto svgBounds = [this](Element& e, bool local, float out[4]) {
+        if (e.ns() != Namespace::Svg)
+            return false;
+        const Element* root = nullptr;
+        for (const Element* a = &e; a; a = toElement(a->parent()))
+            if (a->ns() == Namespace::Svg && a->localName() == names::svg && a->box)
+                root = a;
+        Rect r;
+        if (!root || !elementRect(*root, r))
+            return false;
+        const LayoutBox& box = *root->box;
+        return svg::bounds(*root, r.x + box.contentX(), r.y + box.contentY(), box.contentWidth(), box.contentHeight(), e, local,
+                           host.platform(), out);
     };
     auto elementThis = [this](CallInfo& c) -> Element& {
         Element* e = elementOf(c.thisValue());
@@ -823,12 +839,13 @@ void Bindings::Impl::installNodes()
             host.updateLayout();
             return e.box;
         };
-        method(p, "getBoundingClientRect", [this, elementThis](CallInfo& c) {
+        method(p, "getBoundingClientRect", [this, elementThis, svgBounds](CallInfo& c) {
             Element& e = elementThis(c);
             host.updateLayout();
             Rect r;
+            float b[4];
             if (!elementRect(e, r))
-                return rect(0, 0, 0, 0);
+                return svgBounds(e, false, b) ? rect(b[0] - host.scrollX(), b[1] - host.scrollY(), b[2], b[3]) : rect(0, 0, 0, 0);
             return rect(r.x - host.scrollX(), r.y - host.scrollY(), r.w, r.h);
         });
         method(p, "getClientRects", [this, elementThis](CallInfo& c) {
@@ -1520,6 +1537,11 @@ void Bindings::Impl::installNodes()
     {
         Value graphics, geometry, gradient, textContent, textPositioning;
         makeClass("SVGGraphicsElement", graphics, svgElementProto);
+        method(graphics, "getBBox", [this, elementThis, svgBounds](CallInfo& c) {
+            host.updateLayout();
+            float b[4];
+            return svgBounds(elementThis(c), true, b) ? rect(b[0], b[1], b[2], b[3]) : rect(0, 0, 0, 0);
+        });
         makeClass("SVGGeometryElement", geometry, graphics);
         makeClass("SVGGradientElement", gradient, svgElementProto);
         makeClass("SVGTextContentElement", textContent, graphics);

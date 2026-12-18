@@ -30,6 +30,12 @@ void paint(const Element& root, float x, float y, float w, float h, DisplayList&
 const Element* hitTest(const Element& root, float x, float y, float w, float h, float px, float py,
                        platform::Platform& platform);
 
+/// The bounds of the fills of the shapes and of the text of `element`, which is `root` or in it (drawn as paint draws
+/// it): `out` is x, y, width, height, in CSS px, or with `local` in the user space of the element (getBBox). False
+/// when the element draws nothing.
+bool bounds(const Element& root, float x, float y, float w, float h, const Element& element, bool local,
+            platform::Platform& platform, float out[4]);
+
 /// An SVG file as an image. Null when the data is not SVG.
 std::shared_ptr<platform::Image> decodeImage(const std::string& data, const Url& base);
 

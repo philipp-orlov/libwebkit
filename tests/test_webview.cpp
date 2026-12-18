@@ -386,6 +386,14 @@ int main()
         view.setFrame(400, 600);
         CHECK_EQ(sources(), std::string("\"s.png,s.png,s.png,narrow.png\""));
         view.setFrame(800, 600);
+        // The bounds of the shapes and the groups of an <svg>: on the page, and in their own user space (getBBox).
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<svg id=sv width=200 height=100 viewBox=\"0 0 100 50\" style=\"position:absolute;left:20px;top:30px\">"
+                            "<g id=sg transform=\"translate(10,5)\"><rect id=sr x=5 y=5 width=20 height=10 transform=\"translate(1,1)\"/>"
+                            "<circle id=sc cx=50 cy=20 r=10 /></g><g id=se></g></svg>';"
+                            "const bb = (e, f) => { const r = e[f](); return [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 10) / 10).join(' '); };"
+                            "[bb(sr, 'getBoundingClientRect'), bb(sr, 'getBBox'), bb(sg, 'getBBox'), bb(sg, 'getBoundingClientRect'),"
+                            " bb(sc, 'getBBox'), bb(se, 'getBBox'), bb(sv, 'getBBox'), bb(sv, 'getBoundingClientRect')].join('|')"),
+                 std::string("\"52 52 40 20|5 5 20 10|6 6 54 24|52 52 108 48|40 10 20 20|0 0 0 0|16 11 54 24|20 30 200 100\""));
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),

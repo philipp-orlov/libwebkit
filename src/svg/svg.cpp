@@ -589,6 +589,25 @@ public:
         return hit_;
     }
 
+    /// The bounds of the fills of the shapes and of the text of `element` and of the elements in it: `out` is x, y,
+    /// width, height, in CSS px, or with `local` in the user space of the element. False when it has none.
+    bool measureRoot(float x, float y, float w, float h, const Element& element, bool local, float out[4])
+    {
+        measure_ = &element;
+        measureLocal_ = local;
+        inside_ = &element == &root_ ? 1 : 0;
+        point_[0] = point_[1] = -1e9f;
+        hitTesting_ = true;
+        paintRoot(x, y, w, h);
+        if (!measured_)
+            return false;
+        out[0] = bounds_[0];
+        out[1] = bounds_[1];
+        out[2] = bounds_[2] - bounds_[0];
+        out[3] = bounds_[3] - bounds_[1];
+        return true;
+    }
+
     void paintRoot(float x, float y, float w, float h)
     {
         if (w <= 0 || h <= 0 || !root_.style)
@@ -598,7 +617,9 @@ public:
         state.color = root_.style->color;
         float vb[4];
         const bool box = viewBox(root_, vb);
-        const Matrix m = box ? fitViewBox(vb, attr(root_, "preserveAspectRatio"), x, y, w, h) : translate(x, y);
+        Matrix m = box ? fitViewBox(vb, attr(root_, "preserveAspectRatio"), x, y, w, h) : translate(x, y);
+        if (measureLocal_ && measure_ == &root_)
+            m = Matrix{};
         viewportW_ = box ? vb[2] : w;
         viewportH_ = box ? vb[3] : h;
         // The viewport clips (overflow: hidden is the default of <svg>).
@@ -734,6 +755,11 @@ private:
         } else if (const std::string_view t = attr(e, "transform"); !t.empty()) {
             m = m * parseTransform(t);
         }
+        // (Measured in its own user space: its transform is not part of that.)
+        const bool measured = &e == measure_ && !instance;
+        if (measured && measureLocal_)
+            m = Matrix{};
+        inside_ += measured;
         const bool layer = opacity < 1;
         if (layer) {
             DisplayItem item;
@@ -752,6 +778,7 @@ private:
         } else {
             shape(e, tag, m, state);
         }
+        inside_ -= measured;
         if (layer) {
             DisplayItem item;
             item.kind = DisplayItem::Kind::Restore;
@@ -986,6 +1013,14 @@ private:
         const float shift = t.anchor == 1 ? -width / 2 : t.anchor == 2 ? -width : 0;
         for (const Run& r : t.runs) {
             const float x = r.x + shift;
+            if (measure_) {
+                if (inside_)
+                    addBounds(x, r.y - r.font->metrics.ascent, x + r.width, r.y + r.font->metrics.descent, t.m);
+                else if (r.element == measure_)
+                    addBounds(x, r.y - r.font->metrics.ascent, x + r.width, r.y + r.font->metrics.descent,
+                              measureLocal_ ? Matrix{} : t.m);
+                continue;
+            }
             if (hitTesting_) {
                 if (!r.style->pointerEventsNone && t.px >= x && t.px < x + r.width && t.py >= r.y - r.font->metrics.ascent &&
                     t.py < r.y + r.font->metrics.descent)
@@ -1101,6 +1136,14 @@ private:
         const bool fixed = (e.style && e.style->nonScalingStroke) || trimSpace(attr(e, "vector-effect")) == "non-scaling-stroke";
         const float strokeScale = fixed ? 1 : m.scale();
         const float strokeWidth = state.svg.strokeWidthPercent ? state.svg.strokeWidth * diagonal / 100 : state.svg.strokeWidth;
+        if (measure_) {
+            float bx, by, bw, bh;
+            p.bounds(bx, by, bw, bh);
+            if (inside_ && !p.empty())
+                addBounds(bx, by, bx + bw, by + bh, Matrix{});
+            p.discard();
+            return;
+        }
         if (hitTesting_) {
             // pointer-events: visiblePainted: the fill and the stroke that have a paint, a transparent one too.
             const float half = std::max(strokeWidth * strokeScale / 2, 1.f);
@@ -1298,6 +1341,20 @@ private:
         return std::int32_t(out_.gradients.size() - 1);
     }
 
+    /// Add the rectangle x0, y0, x1, y1 under `m` to the measured bounds.
+    void addBounds(float x0, float y0, float x1, float y1, const Matrix& m)
+    {
+        const float corners[4][2] = {{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}};
+        for (const auto& c : corners) {
+            const float x = m.a * c[0] + m.c * c[1] + m.e, y = m.b * c[0] + m.d * c[1] + m.f;
+            bounds_[0] = measured_ ? std::min(bounds_[0], x) : x;
+            bounds_[1] = measured_ ? std::min(bounds_[1], y) : y;
+            bounds_[2] = measured_ ? std::max(bounds_[2], x) : x;
+            bounds_[3] = measured_ ? std::max(bounds_[3], y) : y;
+            measured_ = true;
+        }
+    }
+
     const Element& root_;
     DisplayList& out_;
     const RGBA* color_;  // the one color of a mask
@@ -1306,6 +1363,11 @@ private:
     float point_[2] = {0, 0};
     const Element* hit_ = nullptr;
     const Element* owner_ = nullptr;  // the outermost <use> whose copy is being drawn
+    const Element* measure_ = nullptr;  // the element whose bounds measureRoot takes
+    bool measureLocal_ = false;
+    int inside_ = 0;  // > 0 in the measured element
+    bool measured_ = false;
+    float bounds_[4] = {0, 0, 0, 0};
     float viewportW_ = 300, viewportH_ = 150;
     int uses_ = 0;
     std::deque<std::string> urls_;  // url(#id) of presentation attributes
@@ -1336,6 +1398,13 @@ const Element* hitTest(const Element& root, float x, float y, float w, float h, 
 {
     DisplayList scratch;
     return Painter(root, scratch, nullptr, &platform).hitRoot(x, y, w, h, px, py);
+}
+
+bool bounds(const Element& root, float x, float y, float w, float h, const Element& element, bool local,
+            platform::Platform& platform, float out[4])
+{
+    DisplayList scratch;
+    return Painter(root, scratch, nullptr, &platform).measureRoot(x, y, w, h, element, local, out);
 }
 
 std::shared_ptr<platform::Image> decodeImage(const std::string& data, const Url& base)
