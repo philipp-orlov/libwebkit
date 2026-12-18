@@ -939,7 +939,9 @@ static void fragmentRects(const LayoutBox* b, float ox, float oy, std::vector<Re
     out.push_back(Rect{ox, oy, b->w, b->h});
 }
 
-void elementRects(const Element& element, std::vector<Rect>& out)
+static void applyTransforms(const LayoutBox* b, std::vector<Rect>& rects);
+
+void elementRects(const Element& element, std::vector<Rect>& out, bool transformed)
 {
     out.clear();
     const LayoutBox* b = element.box;
@@ -954,6 +956,37 @@ void elementRects(const Element& element, std::vector<Rect>& out)
         oy -= sy;
     }
     fragmentRects(b, ox, oy, out);
+    if (transformed)
+        applyTransforms(b, out);
+}
+
+/// The rectangles, which are on the page as layout placed them, as the transforms of `b` and of the boxes around it
+/// show them: the box around each turned rectangle.
+static void applyTransforms(const LayoutBox* b, std::vector<Rect>& rects)
+{
+    for (const LayoutBox* a = b; a; a = a->parent) {
+        if (a->anonymous || !a->style || !a->style->transformed() || a->kind == BoxKind::Inline || a->kind == BoxKind::Text)
+            continue;
+        float m[6];
+        a->style->transformMatrix(a->w, a->h, m);
+        float ox = a->x, oy = a->y;
+        if (a->parent) {
+            boxOrigin(a->parent, ox, oy);
+            float sx, sy;
+            scrollOf(a->parent, sx, sy);
+            ox += a->x - sx;
+            oy += a->y - sy;
+        }
+        for (Rect& r : rects) {
+            float l = 1e30f, t = 1e30f, rt = -1e30f, bt = -1e30f;
+            for (const float px : {r.x - ox, r.x + r.w - ox})
+                for (const float py : {r.y - oy, r.y + r.h - oy}) {
+                    const float x = m[0] * px + m[2] * py + m[4], y = m[1] * px + m[3] * py + m[5];
+                    l = std::min(l, x), t = std::min(t, y), rt = std::max(rt, x), bt = std::max(bt, y);
+                }
+            r = Rect{ox + l, oy + t, rt - l, bt - t};
+        }
+    }
 }
 
 static const LayoutBox* textBoxOf(const LayoutBox* b, const Node& text)
@@ -992,12 +1025,13 @@ void textRects(const Node& text, const Element& parent, std::size_t start, std::
                             : font ? measureText(*font, std::string_view(b->text + from, to - from), *b->style) : 0;
         out.push_back(Rect{ox + f.x + before, oy + f.y, std::max(0.f, width), f.h});
     }
+    applyTransforms(b, out);
 }
 
-bool elementRect(const Element& element, Rect& out)
+bool elementRect(const Element& element, Rect& out, bool transformed)
 {
     std::vector<Rect> rects;
-    elementRects(element, rects);
+    elementRects(element, rects, transformed);
     if (rects.empty())
         return false;
     float l = rects[0].x, t = rects[0].y, r = l + rects[0].w, bt = t + rects[0].h;

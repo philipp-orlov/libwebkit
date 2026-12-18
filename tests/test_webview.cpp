@@ -525,6 +525,12 @@ int main()
             CHECK(painted.find("cccc dddd\xE2\x80\xA6") != std::string::npos && painted.find("eeee") == std::string::npos &&
                   painted.find("ffff") == std::string::npos);
         }
+        // getBoundingClientRect gives the box as its transforms and those of the boxes around it show it.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=gta style=\"width:100px;height:50px;transform:rotate(90deg)\"></div>"
+                            "<div style=\"width:100px;height:50px;transform:scale(2);transform-origin:0 0\"><div id=gtb style=\"width:10px;height:10px;transform:translateX(5px)\"></div></div>';"
+                            "(() => { const o = gta.offsetLeft, p = gta.offsetTop, a = gta.getBoundingClientRect(), b = gtb.getBoundingClientRect();"
+                            "return [a.left - o, a.top - p, a.width, a.height, b.left - o, b.top - p - 50, b.width, b.height].map(Math.round).join() })()"),
+                 std::string("\"25,-25,50,100,10,0,20,20\""));
         // A range gives the rectangles of its text on the lines, and of the elements that are whole in it.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<p id=rga style=\"font:10px/10px Menlo;width:100px;margin:0\">aaaa bbbb cccc dddd eeee ffff</p>';"
                             "(() => { const t = rga.firstChild, r = document.createRange(); r.setStart(t, 5); r.setEnd(t, 9);"

@@ -863,7 +863,7 @@ void Bindings::Impl::installNodes()
             host.updateLayout();
             Rect r;
             float b[4];
-            if (!elementRect(e, r))
+            if (!elementRect(e, r, true))
                 return svgBounds(e, false, b) ? rect(b[0] - host.scrollX(), b[1] - host.scrollY(), b[2], b[3]) : rect(0, 0, 0, 0);
             return rect(r.x - host.scrollX(), r.y - host.scrollY(), r.w, r.h);
         });
@@ -871,7 +871,7 @@ void Bindings::Impl::installNodes()
             Element& e = elementThis(c);
             host.updateLayout();
             std::vector<Rect> rects;
-            elementRects(e, rects);
+            elementRects(e, rects, true);
             Value a = ctx.array();
             for (const Rect& r : rects)
                 a.push(rect(r.x - host.scrollX(), r.y - host.scrollY(), r.w, r.h));

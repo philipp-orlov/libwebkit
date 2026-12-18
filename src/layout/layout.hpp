@@ -56,10 +56,11 @@ struct Rect
 };
 
 /// The border box of an element's boxes in page coordinates (getBoundingClientRect before scrolling). False when
-/// the element has no box.
-bool elementRect(const Element& element, Rect& out);
+/// the element has no box. With `transformed`, as the transforms of the element and of the boxes around it show it;
+/// else as layout placed it.
+bool elementRect(const Element& element, Rect& out, bool transformed = false);
 /// The rectangles of an element's boxes (getClientRects).
-void elementRects(const Element& element, std::vector<Rect>& out);
+void elementRects(const Element& element, std::vector<Rect>& out, bool transformed = false);
 /// The rectangles of the bytes [start, end) of a text node on its lines (a child of `parent`), on the page.
 void textRects(const Node& text, const Element& parent, std::size_t start, std::size_t end, platform::Platform& platform,
                std::vector<Rect>& out);
