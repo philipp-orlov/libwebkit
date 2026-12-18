@@ -654,6 +654,8 @@ private:
                             face.weightMax = int(t()[second].number);
                     } else if (t()[v].type == TokenType::Ident && equalsIgnoringCase(t()[v].text, "bold"))
                         face.weight = 700;
+                } else if (prop == "size-adjust" && v < j && t()[v].type == TokenType::Percentage && t()[v].number > 0) {
+                    face.sizeAdjust = float(t()[v].number) / 100;
                 } else if (prop == "font-style" && v < j) {
                     face.italic = t()[v].type == TokenType::Ident &&
                                   (equalsIgnoringCase(t()[v].text, "italic") || equalsIgnoringCase(t()[v].text, "oblique"));

@@ -485,6 +485,15 @@ int main()
                             "<tr><td id=tc5><div style=\"height:10px;width:5px\"></div></td></tr></table>';"
                             "[tc1.offsetHeight, tc2.offsetHeight, tc3.getBoundingClientRect().top - tc2.getBoundingClientRect().top, tc4.offsetHeight, tc5.offsetHeight].join()"),
                  std::string("\"30,60,25,60,30\""));
+        // ::part(): a rule of the host's tree styles the parts of the shadow tree, above the rules of that tree.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<style>#ph::part(a) { width: 33px } #ph::part(a b) { height: 9px } #ph::part(nope) { width: 99px }</style><div id=ph></div>';"
+                            "ph.attachShadow({ mode: 'open' }).innerHTML = '<style>i { display: block; width: 7px; height: 5px }</style><i part=a></i><i part=\"b a\"></i><i></i>';"
+                            "[...ph.shadowRoot.querySelectorAll('i')].map((e) => e.offsetWidth + 'x' + e.offsetHeight).join()"),
+                 std::string("\"33x5,33x9,7x5\""));
+        // A min-content grid track counts the negative margins of its items.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=gm style=\"display:grid;grid-template-columns:min-content 1fr;width:300px\"><div style=\"width:50px;height:5px;margin-left:-20px\"></div><div></div></div>';"
+                            "getComputedStyle(gm).gridTemplateColumns"),
+                 std::string("\"30px 270px\""));
         // A <br> that clears: the next line starts below the floats (the clear attribute and the property).
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=bc0 style=\"font:10px/10px Menlo\"><div style=\"float:left;width:30px;height:30px\"></div>x<br clear=all><span id=bc1>a</span>"
                             "<div style=\"float:left;width:30px;height:30px\"></div>x<br style=\"clear:left\"><span id=bc2>a</span><br><span id=bc3>a</span></div>';"

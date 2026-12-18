@@ -1145,7 +1145,7 @@ void Page::loadFonts(const std::shared_ptr<css::StyleSheet>& sheet)
                 return settled();
             auto self = weak.lock();
             loadResource(face.sources[i], [this, face, i, self, settled](ResourceResponse&& r) {
-                if (r.ok() && platform_.fonts().registerFont(face.family, face.weight, face.italic, r.body, face.ranges, face.weightMax)) {
+                if (r.ok() && platform_.fonts().registerFont(face.family, face.weight, face.italic, r.body, face.ranges, face.weightMax, face.sizeAdjust)) {
                     ++epoch_;
                     invalidate();
                     return settled();

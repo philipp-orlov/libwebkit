@@ -197,6 +197,7 @@ struct FontFaceRule
     std::vector<Url> sources;
     int weight = 400;
     int weightMax = 0;  ///< the end of a range of weights (a variable font: `font-weight: 200 900`); 0 for one weight
+    float sizeAdjust = 1;  ///< size-adjust: the glyphs and the metrics of the font are this much of the font size
     bool italic = false;
     std::vector<std::pair<char32_t, char32_t>> ranges;  ///< unicode-range, first and last; empty for all characters
 };

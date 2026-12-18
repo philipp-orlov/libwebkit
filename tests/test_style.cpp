@@ -389,7 +389,10 @@ int main()
         // A font face with a range of weights (a variable font).
         Page p("<p>x</p>", "@font-face { font-family: V; src: url(v.woff2); font-weight: 200 900 }");
         const std::vector<css::FontFaceRule>& faces = p.sheets[0]->fontFaces;
-        CHECK(faces.size() == 1 && faces[0].weight == 200 && faces[0].weightMax == 900);
+        CHECK(faces.size() == 1 && faces[0].weight == 200 && faces[0].weightMax == 900 && faces[0].sizeAdjust == 1);
+        // size-adjust scales the font.
+        Page q("<p>x</p>", "@font-face { font-family: V; src: url(v.woff2); size-adjust: 95% }");
+        CHECK(q.sheets[0]->fontFaces.size() == 1 && q.sheets[0]->fontFaces[0].sizeAdjust == 0.95f);
     }
     return check::finish("style");
 }
