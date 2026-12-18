@@ -509,6 +509,12 @@ int main()
                             "<div id=mwb style=\"width:10px;min-width:min-content\">aaaa bb</div><div id=mwc style=\"width:10px;min-width:max-content\">aaaa bb</div></div>';"
                             "[mwa.offsetWidth, mwb.offsetWidth, mwc.offsetWidth].join()"),
                  std::string("\"400,20,35\""));
+        // An SVG with a viewBox and height: 100% in a grid or a flex box of a known height: the width follows the ratio.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"display:grid;place-items:center;height:26px;width:600px\">"
+                            "<svg id=sga viewBox=\"0 0 104 27\" style=\"display:block;width:auto;height:100%\"></svg></div>"
+                            "<div style=\"display:flex;height:26px\"><svg id=sgb viewBox=\"0 0 104 27\" style=\"height:100%\"></svg></div>';"
+                            "[sga, sgb].map(e => { const r = e.getBoundingClientRect(); return [r.left, r.width, r.height].map(Math.round).join('/') }).join()"),
+                 std::string("\"258/100/26,8/100/26\""));
         // A line height from the style is cut to whole px.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=lha style=\"font:13px/1.5 Menlo\">x</div><div id=lhb style=\"font:13px/19.9px Menlo\">x<br>x</div>"
                             "<div id=lhc style=\"font:13px/1.30769231 Menlo\">x</div>';"

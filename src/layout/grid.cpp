@@ -605,6 +605,23 @@ void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
         Space cs;
         cs.width = w;
         cs.height = -1;
+        if (c->kind == BoxKind::Replaced && c->ratioOnly && !c->anonymous && c->style->height.hasPercent()) {
+            // A percentage height of a replaced item with no size of its own (an SVG with a viewBox): the height of its
+            // rows when the items do not give it (rows of a fixed size, or the one row of a grid that has a height).
+            float sum = 0;
+            bool fixed = true;
+            const int end = std::min<int>(p.row + p.rowSpan, int(g.rowTracks.size()));
+            for (int r = p.row; r < end; ++r) {
+                const GridTrack& t = g.rowTracks[std::size_t(r)];
+                fixed = fixed && t.kind == GridTrack::Fixed && !t.hasMin;
+                sum += t.value + (r > p.row ? rowGap : 0);
+            }
+            if (fixed && end > p.row)
+                cs.height = sum;
+            else if (inner.height >= 0 && g.rowTracks.size() == 1 &&
+                     (s.alignContent == Align::Normal || s.alignContent == Align::Stretch))
+                cs.height = inner.height;
+        }
         FloatContext floats;
         cs.floats = &floats;
         resolveBoxModel(ctx, c, w);

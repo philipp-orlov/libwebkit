@@ -142,6 +142,9 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             // min-width: auto of a flex item: the min-content width of its content, but no more than its specified
             // width or its max-width.
             it.minMain = contentMinWidth(ctx, c);
+            // (A replaced item whose width comes from its height and its ratio needs no more than that.)
+            if (c->kind == BoxKind::Replaced && !c->anonymous && !cs.width.isSpecified() && cs.height.isSpecified())
+                it.minMain = std::min(it.minMain, base);
             if (!c->anonymous && cs.width.isSpecified() && !(cs.width.hasPercent() && mainSize < 0))
                 it.minMain = std::min(it.minMain, cs.width.resolve(std::max(0.f, mainSize), 0) + (contentBox ? mainExtras : 0));
             it.minMain = std::min(it.minMain, it.maxMain);
