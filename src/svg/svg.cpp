@@ -218,9 +218,18 @@ Matrix fitViewBox(const float vb[4], std::string_view aspect, float x, float y, 
 // ------------------------------------------------------------------------------------------------- paths ---
 
 /// Builds one DisplayPath: the points go through the matrix into CSS px.
+/// A vertex of a path in its user space, with the directions of the path into it and out of it (for markers).
+struct Vertex
+{
+    float x, y;
+    float inX = 0, inY = 0, outX = 0, outY = 0;
+};
+
 class PathBuilder
 {
 public:
+    std::vector<Vertex>* vertices = nullptr;  ///< takes the vertices when it is set
+
     PathBuilder(DisplayList& out, const Matrix& m) : out_(out), m_(m)
     {
         path_.verbBegin = std::uint32_t(out.pathVerbs.size());
@@ -233,6 +242,10 @@ public:
         point(x, y);
         cx_ = sx_ = x;
         cy_ = sy_ = y;
+        if (vertices) {
+            start_ = vertices->size();
+            vertices->push_back(Vertex{x, y});
+        }
     }
     void line(float x, float y)
     {
@@ -240,6 +253,7 @@ public:
             move(cx_, cy_);
         verb(DisplayPath::Line);
         point(x, y);
+        vertex(x - cx_, y - cy_, x - cx_, y - cy_, x, y);
         cx_ = x;
         cy_ = y;
     }
@@ -251,6 +265,11 @@ public:
         point(x1, y1);
         point(x2, y2);
         point(x, y);
+        // (A control point on its end point gives no direction: the next point does.)
+        const bool out1 = x1 != cx_ || y1 != cy_, out2 = x2 != cx_ || y2 != cy_;
+        const bool in2 = x2 != x || y2 != y, in1 = x1 != x || y1 != y;
+        vertex(out1 ? x1 - cx_ : out2 ? x2 - cx_ : x - cx_, out1 ? y1 - cy_ : out2 ? y2 - cy_ : y - cy_,
+               in2 ? x - x2 : in1 ? x - x1 : x - cx_, in2 ? y - y2 : in1 ? y - y1 : y - cy_, x, y);
         cx_ = x;
         cy_ = y;
     }
@@ -263,6 +282,16 @@ public:
         if (!started())
             return;
         verb(DisplayPath::Close);
+        if (vertices && start_ < vertices->size()) {
+            // The closing line; the last vertex is the first one again, and both take the two directions.
+            const float dx = sx_ - cx_, dy = sy_ - cy_;
+            if (dx != 0 || dy != 0)
+                vertex(dx, dy, dx, dy, sx_, sy_);
+            Vertex& first = (*vertices)[start_];
+            Vertex& last = vertices->back();
+            first.inX = last.inX, first.inY = last.inY;
+            last.outX = first.outX, last.outY = first.outY;
+        }
         cx_ = sx_;
         cy_ = sy_;
     }
@@ -317,8 +346,7 @@ public:
             auto [ex, ey] = i + 1 == segments ? std::pair<float, float>{x, y} : at(c2, s2);
             cubic(ax, ay, bx, by, ex, ey);
             t += step;
-        }
-    }
+        }    }
     void ellipse(float cx, float cy, float rx, float ry)
     {
         const float k = 0.5522847f, kx = rx * k, ky = ry * k;
@@ -440,6 +468,17 @@ private:
             fn(x, y, sx, sy);
     }
     bool started() const { return path_.verbCount != 0; }
+    /// A segment to x, y that leaves the last vertex in the direction (ox, oy) and comes in with (ix, iy).
+    void vertex(float ox, float oy, float ix, float iy, float x, float y)
+    {
+        if (!vertices || vertices->empty())
+            return;
+        Vertex& last = vertices->back();
+        last.outX = ox, last.outY = oy;
+        Vertex v{x, y};
+        v.inX = ix, v.inY = iy;
+        vertices->push_back(v);
+    }
     void verb(DisplayPath::Verb v)
     {
         out_.pathVerbs.push_back(v);
@@ -460,6 +499,7 @@ private:
     Matrix m_;
     DisplayPath path_;
     float cx_ = 0, cy_ = 0, sx_ = 0, sy_ = 0;
+    std::size_t start_ = 0;  // the vertex at the start of the subpath
     float minX_ = 1e30f, minY_ = 1e30f, maxX_ = -1e30f, maxY_ = -1e30f;
 };
 
@@ -1126,6 +1166,16 @@ private:
         if (e.style && e.style->visibility != Visibility::Visible)
             return;
         PathBuilder p(out_, m);
+        // Markers go on the vertices of paths and lines.
+        const Element* markers[3] = {nullptr, nullptr, nullptr};
+        std::vector<Vertex> vertices;
+        if (!hitTesting_ && !clipping_ && !color_ && (tag == "path" || tag == "line" || tag == "polyline" || tag == "polygon")) {
+            markers[0] = markerOf(e, "marker-start");
+            markers[1] = markerOf(e, "marker-mid");
+            markers[2] = markerOf(e, "marker-end");
+            if (markers[0] || markers[1] || markers[2])
+                p.vertices = &vertices;
+        }
         auto len = [&](const char* name, float reference) { return length(attr(e, name), reference, 0); };
         const float diagonal = std::sqrt((viewportW_ * viewportW_ + viewportH_ * viewportH_) / 2);
         if (tag == "path") {
@@ -1249,6 +1299,115 @@ private:
         path.lineCap = state.svg.lineCap;
         path.lineJoin = state.svg.lineJoin;
         p.finish(path);
+        for (std::size_t i = 0; i < vertices.size(); ++i) {
+            const Vertex& v = vertices[i];
+            const int which = i == 0 ? 0 : i + 1 == vertices.size() ? 2 : 1;
+            if (!markers[which] || ++uses_ > kMaxUses)
+                continue;
+            // The direction: out of the first vertex, into the last, between the two at the others.
+            const float in = std::atan2(v.inY, v.inX), out = std::atan2(v.outY, v.outX);
+            float angle = which == 0 ? out : which == 2 ? in : in + std::remainder(out - in, 2 * kPi) / 2;
+            if ((v.inX == 0 && v.inY == 0) || (v.outX == 0 && v.outY == 0))
+                angle = v.inX == 0 && v.inY == 0 ? out : in;
+            marker(*markers[which], m, state, v.x, v.y, angle, which == 0, strokeWidth);
+        }
+    }
+
+    /// The <marker> that the property `name` of `e` names (it inherits): the attribute, or the style attribute.
+    const Element* markerOf(const Element& e, std::string_view name)
+    {
+        for (const Element* a = &e; a && a->ns() == Namespace::Svg; a = toElement(a->parent())) {
+            std::string_view v = trimSpace(attr(*a, name));
+            const std::string_view style = attr(*a, "style");
+            for (const std::string_view key : {name, std::string_view("marker")}) {
+                if (!v.empty())
+                    break;
+                std::size_t k = style.find(key);
+                // ("marker" alone, not the start of "marker-end".)
+                while (k != std::string_view::npos && k + key.size() < style.size() && style[k + key.size()] == '-')
+                    k = style.find(key, k + 1);
+                if (k == std::string_view::npos)
+                    continue;
+                v = style.substr(k + key.size());
+                v = trimSpace(v.substr(0, v.find(';')));
+                v = !v.empty() && v[0] == ':' ? trimSpace(v.substr(1)) : std::string_view();
+            }
+            if (v.empty())
+                continue;
+            if (v.substr(0, 4) != "url(" || v.back() != ')')
+                return nullptr;  // (none)
+            v = trimSpace(v.substr(4, v.size() - 5));
+            if (v.size() >= 2 && (v[0] == '"' || v[0] == '\'') && v.back() == v[0])
+                v = v.substr(1, v.size() - 2);
+            const Element* found = v.size() >= 2 && v[0] == '#' ? byId(v.substr(1)) : nullptr;
+            return found && isSvg(*found, "marker") ? found : nullptr;
+        }
+        return nullptr;
+    }
+
+    /// One <marker> at the vertex x, y of a shape, turned to `angle` (radians) when its orient is auto.
+    void marker(const Element& e, const Matrix& m, const State& state, float x, float y, float angle, bool start, float strokeWidth)
+    {
+        const float mw = attr(e, "markerWidth").empty() ? 3 : length(attr(e, "markerWidth"), viewportW_, 3);
+        const float mh = attr(e, "markerHeight").empty() ? 3 : length(attr(e, "markerHeight"), viewportH_, 3);
+        if (mw <= 0 || mh <= 0)
+            return;
+        const std::string_view orient = trimSpace(attr(e, "orient"));
+        float turn = 0;
+        if (orient == "auto") {
+            turn = angle;
+        } else if (orient == "auto-start-reverse") {
+            turn = start ? angle + kPi : angle;
+        } else {
+            Scanner s(orient);
+            float degrees = 0;
+            if (s.number(degrees))
+                turn = degrees * kPi / 180;
+        }
+        const float cs = std::cos(turn), sn = std::sin(turn);
+        const float unit = trimSpace(attr(e, "markerUnits")) == "userSpaceOnUse" ? 1 : strokeWidth;
+        float vb[4];
+        const bool box = viewBox(e, vb);
+        const Matrix fit = box ? fitViewBox(vb, attr(e, "preserveAspectRatio"), 0, 0, mw, mh) : Matrix{};
+        // The reference point of the marker goes on the vertex.
+        const float rx = length(attr(e, "refX"), box ? vb[2] : mw, 0), ry = length(attr(e, "refY"), box ? vb[3] : mh, 0);
+        const float px = fit.a * rx + fit.c * ry + fit.e, py = fit.b * rx + fit.d * ry + fit.f;
+        const Matrix place = m * translate(x, y) * Matrix{cs, sn, -sn, cs, 0, 0} * scaling(unit, unit) * translate(-px, -py);
+        const std::string_view overflow = trimSpace(attr(e, "overflow"));
+        const bool clips = overflow != "visible" && overflow != "auto" && attr(e, "style").find("overflow") == std::string_view::npos;
+        if (clips) {
+            // The viewport of the marker clips (it can be turned: a path).
+            PathBuilder p(out_, place);
+            p.move(0, 0);
+            p.line(mw, 0);
+            p.line(mw, mh);
+            p.line(0, mh);
+            p.close();
+            DisplayPath path;
+            path.verbBegin = std::uint32_t(out_.pathVerbs.size()) - 5;
+            path.verbCount = 5;
+            path.pointBegin = std::uint32_t(out_.pathPoints.size()) - 8;
+            out_.paths.push_back(path);
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::ClipPath;
+            item.index = std::uint32_t(out_.paths.size() - 1);
+            out_.items.push_back(item);
+        }
+        // (The content takes its paint from the marker, not from the shape.)
+        State base;
+        base.svg = e.style ? *e.style->svg : SvgStyle::initial();
+        base.color = e.style ? e.style->color : state.color;
+        const float savedW = viewportW_, savedH = viewportH_;
+        viewportW_ = box ? vb[2] : mw;
+        viewportH_ = box ? vb[3] : mh;
+        children(e, place * fit, base, !e.style, 0);
+        viewportW_ = savedW;
+        viewportH_ = savedH;
+        if (clips) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(item);
+        }
     }
 
     static RGBA alpha(RGBA c, float a)

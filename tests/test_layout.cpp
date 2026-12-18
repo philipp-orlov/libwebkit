@@ -610,6 +610,21 @@ int main()
         CHECK_EQ(order, "clip11 path restore path restore ");
     }
     {
+        // Markers: the <marker> is drawn at the vertices of a line, turned along it, in units of the stroke width.
+        Page p("<style>body{margin:0}</style><svg width=100 height=100><marker id=m markerWidth=4 markerHeight=4 refX=2 refY=2 orient=auto overflow=visible>"
+               "<rect width=4 height=4 /></marker><polyline points='10,10 50,10 50,50' fill=none stroke=black stroke-width=2"
+               " marker-start='url(#m)' marker-mid='url(#m)' marker-end='url(#m)' /></svg>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string boxes;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Path && list.paths[item.index].fill.a)
+                boxes += std::to_string(std::lround(item.x)) + "," + std::to_string(std::lround(item.y)) + " " +
+                         std::to_string(std::lround(item.w)) + "x" + std::to_string(std::lround(item.h)) + ";";
+        // (8 px squares; the one at the corner is turned by 45 degrees.)
+        CHECK_EQ(boxes, "6,6 8x8;44,4 11x11;46,46 8x8;");
+    }
+    {
         // A gradient is sized, placed and repeated as background-size, -position and -repeat say.
         Page p("<style>body{margin:0} div{width:100px;height:40px;background-image:linear-gradient(red,blue)}</style><div></div>"
                "<div style='background-size:400% 2px;background-position:left 100% top 100%;background-repeat:no-repeat'></div>"
