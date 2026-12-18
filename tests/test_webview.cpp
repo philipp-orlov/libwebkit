@@ -1007,6 +1007,11 @@ int main()
                             " [sr.evaluate('typeof document + typeof window + typeof Array'), twice((n) => n),"
                             " (() => { try { sr.evaluate('({})'); } catch (e) { return e instanceof TypeError; } })()].join()"),
                  std::string("\"undefinedundefinedfunction,42,true\""));
+        // importValue loads a module into the shadow realm and gives one of its exports; a missing export rejects.
+        eval(view, "window.iv = []; sr.importValue('" + base + "/dep.js', 'v').then((v) => iv.push(v), (e) => iv.push('E' + e));"
+                   " sr.importValue('" + base + "/dep.js', 'none').then((v) => iv.push(v), (e) => iv.push(e instanceof TypeError)); 0");
+        CHECK(runUntil([&] { return eval(view, "iv.length") == "2"; }, 3000));
+        CHECK_EQ(eval(view, "iv.sort().join()"), std::string("\"module,true\""));
         // The page writes the document of an empty frame; a script of that markup runs in the frame.
         CHECK_EQ(eval(view, "window.w = document.createElement('iframe'); document.body.append(w);"
                             " w.contentDocument.write('<p id=wp>written</p><script>window.inner = parent.log.length + 40<\\/script>');"

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <unordered_set>
 
 #include <json/json.hpp>
@@ -861,6 +862,20 @@ void Bindings::Impl::setUpContext()
             g->first->host.consoleMessage(ConsoleLevel::Error,
                                           "Uncaught " + (error.isObject() && error.isError() ? error.toString() : error.inspect()));
     });
+    // A ShadowRealm gets the modules of the page's origin: importValue loads them into a module map of that realm.
+    // (The realm has no other object of the host. Module URLs are relative to the first document of the context.)
+    ctx.setShadowRealmHandler([g](script::Context::Realm realm) {
+        if (!g->first)
+            return;
+        Impl* d = g->first;
+        Value moduleObject = d->ctx.object();
+        moduleObject.set("import", d->ctx.function("import", [g, realm](CallInfo& c) -> Value {
+            if (!g->first)
+                return Value::undefined();
+            return g->first->importModule(c.arg(0).toString(), g->first->host.document().url, realm);
+        }, 1));
+        d->ctx.global().defineProperty("%module", moduleObject, script::PropertyFlags::Hidden);
+    });
     // A script that runs too long stops: a page must not hang the browser.
     ctx.setInterruptHandler([g]() { return g->deadline > 0 && monotonicMilliseconds() > g->deadline; });
 }
@@ -1032,15 +1047,17 @@ bool Bindings::addImportMap(std::string_view text, const Url& base)
     return true;
 }
 
-Bindings::Impl::Module* Bindings::Impl::module(const Url& url)
+Bindings::Impl::Module* Bindings::Impl::module(const Url& url, script::Context::Realm shadowRealm)
 {
-    // The module map is keyed by the whole URL, the fragment included (an inline module of the page has one).
-    const std::string key = url.href();
+    // The module map is keyed by the whole URL, the fragment included (an inline module of the page has one). Each
+    // ShadowRealm has its own modules.
+    const std::string key = (shadowRealm ? std::to_string(shadowRealm) + " " : std::string()) + url.href();
     auto it = modules.find(key);
     if (it != modules.end())
         return it->second.get();
     auto m = std::make_unique<Module>();
     m->url = url;
+    m->shadowRealm = shadowRealm;
     Module* p = m.get();
     modules.emplace(key, std::move(m));
     return p;
@@ -1051,6 +1068,9 @@ bool Bindings::Impl::compileModule(Module& m)
     if (m.json)
         return true;
     return guarded([&] {
+        std::optional<script::Context::RealmScope> scope;
+        if (m.shadowRealm)
+            scope.emplace(ctx, m.shadowRealm);
         script::Assembly a = ctx.compileModule(m.source, m.url.href(), m.info, {}, script::Language::JavaScript);
         m.function = ctx.run(a);
     });
@@ -1089,7 +1109,7 @@ void Bindings::Impl::loadGraph(Module* root, std::function<void(bool ok)> done)
                 m->failed = true;
                 continue;
             }
-            Module* child = module(u);
+            Module* child = module(u, m->shadowRealm);
             child->json = r.type == "json";
             m->requests.push_back(child);
             (*visit)(child);
@@ -1165,6 +1185,10 @@ bool Bindings::Impl::evaluateModule(Module& m)
     if (m.evaluated)
         return !m.failed;
     m.evaluated = true;
+    // (The objects of a module of a ShadowRealm are of that realm.)
+    std::optional<script::Context::RealmScope> scope;
+    if (m.shadowRealm)
+        scope.emplace(ctx, m.shadowRealm);
     if (m.ns.isNull()) {
         m.ns = ctx.object();
         m.ns.setPrototype(Value::null());
@@ -1199,8 +1223,9 @@ bool Bindings::Impl::evaluateModule(Module& m)
         return Value::undefined();
     }));
     const Url base = m.url;
-    moduleObject.set("import", ctx.function("import", [this, base](CallInfo& c) -> Value {
-        return importModule(c.arg(0).toString(), base);
+    const script::Context::Realm shadowRealm = m.shadowRealm;
+    moduleObject.set("import", ctx.function("import", [this, base, shadowRealm](CallInfo& c) -> Value {
+        return importModule(c.arg(0).toString(), base, shadowRealm);
     }, 1));
     Value meta = ctx.object();
     meta.set("url", str(m.url.href()));
@@ -1243,7 +1268,7 @@ bool Bindings::Impl::evaluateModule(Module& m)
     return ok;
 }
 
-Value Bindings::Impl::importModule(const std::string& specifier, const Url& base)
+Value Bindings::Impl::importModule(const std::string& specifier, const Url& base, script::Context::Realm shadowRealm)
 {
     Value promise = ctx.newPromise();
     Url u = resolveSpecifier(specifier, base);
@@ -1251,7 +1276,7 @@ Value Bindings::Impl::importModule(const std::string& specifier, const Url& base
         ctx.rejectPromise(promise, ctx.makeException(script::ErrorCode::TypeError, "Cannot resolve module " + specifier));
         return promise;
     }
-    Module* m = module(u);
+    Module* m = module(u, shadowRealm);
     if (m->evaluated) {
         if (m->failed)
             ctx.rejectPromise(promise, ctx.makeException(script::ErrorCode::TypeError, "Module failed: " + u.href()));

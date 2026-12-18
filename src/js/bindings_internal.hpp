@@ -193,13 +193,14 @@ struct Bindings::Impl
         bool failed = false;
         bool evaluated = false;
         std::vector<std::function<void()>> waiters;  ///< other graphs that wait until it is ready
+        script::Context::Realm shadowRealm = 0;  ///< a module of a ShadowRealm: that realm (it has its own module map)
     };
     std::unordered_map<std::string, std::unique_ptr<Module>> modules;
-    Module* module(const Url& url);
+    Module* module(const Url& url, script::Context::Realm shadowRealm = 0);
     void loadGraph(Module* root, std::function<void(bool ok)> done);
     bool compileModule(Module& m);
     bool evaluateModule(Module& m);
-    Value importModule(const std::string& specifier, const Url& base);
+    Value importModule(const std::string& specifier, const Url& base, script::Context::Realm shadowRealm = 0);
 
     // The import map (<script type="importmap">): specifier keys to URLs. A key that ends in "/" maps a prefix.
     using SpecifierMap = std::vector<std::pair<std::string, std::string>>;  ///< longest key first
