@@ -627,11 +627,39 @@ public:
         width = int(CGImageGetWidth(image));
         height = int(CGImageGetHeight(image));
     }
-    ~MacImage() override { CGImageRelease(image_); }
+    ~MacImage() override
+    {
+        CGImageRelease(image_);
+        CGImageRelease(scaled_);
+    }
     CGImageRef image() const { return image_; }
 
+    /// The image at w x h device pixels. To scale an image with good quality costs much more than to copy it, and a
+    /// page draws its images at the same size frame after frame: the image keeps its last scaled copy. Null when the
+    /// copy would be too large (draw the image itself then).
+    CGImageRef scaled(std::size_t w, std::size_t h)
+    {
+        if (w == std::size_t(width) && h == std::size_t(height))
+            return image_;
+        if (scaled_ && CGImageGetWidth(scaled_) == w && CGImageGetHeight(scaled_) == h)
+            return scaled_;
+        if (w == 0 || h == 0 || w * h > kMaxScaledPixels)
+            return nullptr;
+        static CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CF<CGContextRef> context(CGBitmapContextCreate(nullptr, w, h, 8, 0, space, kCGImageAlphaPremultipliedLast));
+        if (!context)
+            return nullptr;
+        CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+        CGContextDrawImage(context, CGRectMake(0, 0, w, h), image_);
+        CGImageRelease(scaled_);
+        scaled_ = CGBitmapContextCreateImage(context);
+        return scaled_;
+    }
+
 private:
+    static constexpr std::size_t kMaxScaledPixels = 4u * 1024 * 1024;
     CGImageRef image_;
+    CGImageRef scaled_ = nullptr;
 };
 
 // ------------------------------------------------------------------------------------------- run loop ---
@@ -1393,11 +1421,25 @@ void drawImage(CGContextRef context, const DisplayList& list, const DisplayItem&
         CGContextAddPath(context, path);
         CGContextClip(context);
     }
+    // Without a rotation, the image goes to whole device pixels, from a copy of that size (MacImage::scaled).
+    const CGAffineTransform ctm = CGContextGetCTM(context);
+    const bool upright = ctm.b == 0 && ctm.c == 0 && ctm.a > 0 && ctm.d != 0;
     auto one = [&](CGFloat x, CGFloat y, CGFloat w, CGFloat h) {
+        CGImageRef picture = image->image();
+        if (upright) {
+            const CGRect device = CGRectApplyAffineTransform(CGRectMake(x, y, w, h), ctm);
+            const CGFloat dw = std::round(device.size.width), dh = std::round(device.size.height);
+            if (CGImageRef copy = dw >= 1 && dh >= 1 ? image->scaled(std::size_t(dw), std::size_t(dh)) : nullptr) {
+                const CGRect snapped = CGRectApplyAffineTransform(CGRectMake(std::round(device.origin.x), std::round(device.origin.y), dw, dh),
+                                                                  CGAffineTransformInvert(ctm));
+                x = snapped.origin.x, y = snapped.origin.y, w = snapped.size.width, h = snapped.size.height;
+                picture = copy;
+            }
+        }
         CGContextSaveGState(context);
         CGContextTranslateCTM(context, x, y + h);
         CGContextScaleCTM(context, 1, -1);
-        CGContextDrawImage(context, CGRectMake(0, 0, w, h), image->image());
+        CGContextDrawImage(context, CGRectMake(0, 0, w, h), picture);
         CGContextRestoreGState(context);
     };
     if (it.tiled && it.tileW > 0.5f && it.tileH > 0.5f) {

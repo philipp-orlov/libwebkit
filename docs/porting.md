@@ -92,7 +92,7 @@ The numbers below are from macOS (Core Graphics, 1200 x 900 CSS px at scale 2, a
    - Do not put the color in the key. Set the color when you draw (the Cairo source, the Direct2D brush).
    - Limit the map. The macOS font drops all lines when it has 4096.
 3. Draw into the window's surface in the paint event. Do not use `Platform::render` for the view: it copies the pixels to an RGBA bitmap, which is for snapshots only.
-4. Decode each image one time, into the pixel format that the 2D library draws without a conversion (Cairo: premultiplied `CAIRO_FORMAT_ARGB32`; Direct2D: an `ID2D1Bitmap` of the render target). Keep that object in your `Image` subclass.
+4. Decode each image one time, into the pixel format that the 2D library draws without a conversion (Cairo: premultiplied `CAIRO_FORMAT_ARGB32`; Direct2D: an `ID2D1Bitmap` of the render target). Keep that object in your `Image` subclass. Keep also the last scaled copy of each image, at its size in device pixels, and draw it at whole device pixels (`MacImage::scaled`): a page draws an image at the same size frame after frame, and good scaling costs much more than a copy. On macOS this took the image part of a frame of amazon.com from 42% to 11%.
 5. Keep each `Font` for its `FontDescription`. The engine asks for the font of each style, so `FontBackend::font` must be a map lookup in the usual case.
 6. Keep the system's font objects for the generic families and the fallback fonts. Do not search the system's font list for each text.
 
@@ -108,6 +108,8 @@ The numbers below are from macOS (Core Graphics, 1200 x 900 CSS px at scale 2, a
 - A resize of the view computes all styles again (media queries and viewport units can change).
 - A layout makes all boxes again. No part of the box tree stays.
 - The engine has no tiles and no layers of its own. A scroll paints and draws the viewport again.
+- The engine gives no damage rectangle. Each change draws the full viewport again, also when one small box changed.
+- Large gradients and blurred shadows are drawn again for each frame. On a page with many of them (amazon.com), they are half of the draw step (6 ms a frame on macOS).
 
 ## Steps for a new port
 
