@@ -54,6 +54,11 @@ enum class Position : std::uint8_t { Static, Relative, Absolute, Fixed, Sticky }
 enum class FloatType : std::uint8_t { None, Left, Right };
 enum class Clear : std::uint8_t { None, Left, Right, Both };
 enum class BoxSizing : std::uint8_t { ContentBox, BorderBox };
+
+/// The native look of a search field: the size of its magnifying glass and of its clear button, and the room that the
+/// glass takes before the text (Safari: 11px and 15px for the 11px font of a field, 21px and 33px for 24px).
+inline float searchIconSize(float fontSize) { return std::round(0.77f * fontSize + 2.5f); }
+inline float searchIconRoom(float fontSize) { return std::round(1.385f * fontSize); }
 enum class Overflow : std::uint8_t { Visible, Hidden, Clip, Scroll, Auto };
 enum class Visibility : std::uint8_t { Visible, Hidden, Collapse };
 enum class BorderStyle : std::uint8_t { None, Hidden, Dotted, Dashed, Solid, Double, Groove, Ridge, Inset, Outset, Auto };

@@ -517,6 +517,8 @@ private:
                 shape.color = s.dark ? RGBA{255, 255, 255, 63} : RGBA{0, 0, 0, 28};
             }
             out_.items.push_back(shape);
+            if (field && b->element && b->element->hasTag(names::input))
+                fieldParts(b, s, x, y, search);
         } else {
             boxDecorations(s, x, y, b->w, b->h, r, border, true, true, b == canvasOwner_ || b->parent == nullptr);
         }
@@ -545,6 +547,86 @@ private:
             item.x = cx - half, item.y = cy - gap - half, item.w = half * 2, item.h = (gap + half) * 2;
             out_.paths.push_back(p);
             out_.items.push_back(item);
+        }
+    }
+
+    /// A stroked path (points are x, y pairs).
+    void strokePath(std::initializer_list<DisplayPath::Verb> verbs, std::initializer_list<float> points, RGBA color, float width,
+                    float x, float y, float w, float h)
+    {
+        DisplayPath p;
+        p.verbBegin = std::uint32_t(out_.pathVerbs.size());
+        p.pointBegin = std::uint32_t(out_.pathPoints.size());
+        for (DisplayPath::Verb v : verbs)
+            out_.pathVerbs.push_back(v);
+        out_.pathPoints.insert(out_.pathPoints.end(), points);
+        p.verbCount = std::uint32_t(verbs.size());
+        p.fill = RGBA{0, 0, 0, 0};
+        p.stroke = color;
+        p.strokeWidth = width;
+        p.lineCap = p.lineJoin = 1;
+        DisplayItem item;
+        item.kind = DisplayItem::Kind::Path;
+        item.index = std::uint32_t(out_.paths.size());
+        item.x = x, item.y = y, item.w = w, item.h = h;
+        out_.paths.push_back(p);
+        out_.items.push_back(item);
+    }
+
+    /// The parts of the native look of a search field (a magnifying glass, and a button that clears a value) and of a
+    /// number field (two arrows on a gray capsule).
+    void fieldParts(const LayoutBox* b, const ComputedStyle& s, float x, float y, bool search)
+    {
+        const float cy = y + b->h / 2;
+        const RGBA gray = s.dark ? RGBA{255, 255, 255, 150} : RGBA{0, 0, 0, 150};
+        if (search) {
+            const float size = searchIconSize(s.fontSize);
+            // The glass: a ring and a handle.
+            const float left = x + b->border[3] + b->padding[3] - searchIconRoom(s.fontSize);
+            const float line = std::max(1.2f, size * 0.1f), d = size * 0.8f;
+            DisplayItem ring;
+            ring.kind = DisplayItem::Kind::Rect;
+            ring.x = left, ring.y = cy - size / 2, ring.w = ring.h = d;
+            for (float& v : ring.radii)
+                v = d / 2;
+            ring.color = gray;
+            out_.items.push_back(ring);
+            ring.x += line, ring.y += line, ring.w = ring.h = d - 2 * line;
+            ring.color = s.dark ? RGBA{30, 30, 30, 255} : RGBA{255, 255, 255, 255};
+            out_.items.push_back(ring);
+            const float from = d * 0.85f, to = size - line / 2;
+            strokePath({DisplayPath::Move, DisplayPath::Line}, {left + from, cy - size / 2 + from, left + to, cy - size / 2 + to}, gray, line,
+                       left + from, cy - size / 2 + from, to - from, to - from);
+            const ElementRare* rare = b->element->rareIfExists();
+            const bool empty = rare && rare->valueDirty ? rare->value.empty() : b->element->attribute(names::value).empty();
+            if (empty)
+                return;
+            // The clear button: a gray disc with a cross.
+            DisplayItem disc = ring;
+            disc.w = disc.h = size;
+            disc.x = x + b->w - b->border[1] - b->padding[1] - size, disc.y = cy - size / 2;
+            for (float& v : disc.radii)
+                v = size / 2;
+            disc.color = gray;
+            out_.items.push_back(disc);
+            const float mx = disc.x + size / 2, arm = size * 0.19f;
+            strokePath({DisplayPath::Move, DisplayPath::Line, DisplayPath::Move, DisplayPath::Line},
+                       {mx - arm, cy - arm, mx + arm, cy + arm, mx - arm, cy + arm, mx + arm, cy - arm},
+                       s.dark ? RGBA{30, 30, 30, 255} : RGBA{255, 255, 255, 255}, std::max(1.f, size * 0.12f), mx - arm, cy - arm, 2 * arm, 2 * arm);
+        } else if (equalsIgnoringCase(b->element->attribute(names::type), "number")) {
+            const float w = std::round(s.fontSize * 0.75f), h = std::min(b->h - 6, std::round(s.fontSize * 1.1f));
+            DisplayItem pill;
+            pill.kind = DisplayItem::Kind::Rect;
+            pill.w = w, pill.h = h;
+            pill.x = x + b->w - b->border[1] - 1 - w, pill.y = cy - h / 2;
+            for (float& v : pill.radii)
+                v = std::min(w, h) * 0.35f;
+            pill.color = s.dark ? RGBA{255, 255, 255, 30} : RGBA{0, 0, 0, 15};
+            out_.items.push_back(pill);
+            const float mx = pill.x + w / 2, half = w * 0.28f, rise = half * 0.6f, off = h * 0.14f;
+            strokePath({DisplayPath::Move, DisplayPath::Line, DisplayPath::Line, DisplayPath::Move, DisplayPath::Line, DisplayPath::Line},
+                       {mx - half, cy - off, mx, cy - off - rise, mx + half, cy - off, mx - half, cy + off, mx, cy + off + rise, mx + half, cy + off},
+                       gray, std::max(1.f, w * 0.1f), pill.x, pill.y, w, h);
         }
     }
 

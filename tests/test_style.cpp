@@ -242,6 +242,12 @@ int main()
         CHECK_EQ(t.value("#c", "padding-left"), "7px");
         CHECK_EQ(t.value("#c", "padding-right"), "1px");
         CHECK_EQ(t.value("#d", "padding-left"), "2px");
+        // The native look of a number field has its arrows in half of the padding on the right; that of a search
+        // field has a magnifying glass before the text.
+        Page n("<input id=a type=number><input id=b type=search><input id=c type=search style='border: 1px solid'>", "");
+        CHECK_EQ(n.value("#a", "padding-right"), "2px");
+        CHECK_EQ(n.value("#b", "padding-left"), "20px");
+        CHECK_EQ(n.value("#c", "padding-left"), "1px");
         Element* span = nullptr;
         querySelector(*p.doc, "span", span);
         CHECK_EQ(span->style->fontFeatureText(), "kern=0");

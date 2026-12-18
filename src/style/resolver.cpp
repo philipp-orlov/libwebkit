@@ -4184,6 +4184,15 @@ struct StyleResolver::Impl
             if (s.controlStyled && !(s.minHeight.isFixed() && s.minHeight.px > 18))
                 s.minHeight = Length::fixed(18);
         }
+        // The native look of a search field has a magnifying glass before its text; that of a number field has its
+        // arrows in half of the padding on the right.
+        if (!pseudo && element.isHtml() && element.hasTag(names::input) && !s.appearanceNone && !s.controlStyled) {
+            const std::string_view type = element.attribute(names::type);
+            if (equalsIgnoringCase(type, "search") && s.padding[3].isFixed())
+                s.padding[3] = Length::fixed(s.padding[3].px + searchIconRoom(s.fontSize));
+            else if (equalsIgnoringCase(type, "number") && s.padding[1].isFixed())
+                s.padding[1] = Length::fixed(std::floor(s.padding[1].px / 2));
+        }
         // -webkit-box with -webkit-line-clamp: a block, the vertical box whose lines the clamp counts.
         if (s.webkitBox && s.lineClamp > 0)
             s.display = s.display == Display::InlineFlex ? Display::InlineBlock : Display::FlowRoot;
