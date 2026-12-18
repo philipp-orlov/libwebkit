@@ -68,7 +68,7 @@ namespace webkit::css {
     X(UserSelect, "user-select", true) X(Resize, "resize", false) X(Appearance, "appearance", false)                  \
     X(ColumnCount, "column-count", false) X(Filter, "filter", false) X(ClipPath, "clip-path", false) X(Clip, "clip", false)                 \
     X(Isolation, "isolation", false) X(Contain, "contain", false) X(ContentVisibility, "content-visibility", false)   \
-    X(WebkitLineClamp, "-webkit-line-clamp", false) X(TabSize, "tab-size", true) X(FontFeatureSettings, "font-feature-settings", true) X(FontSmoothing, "-webkit-font-smoothing", true) X(ColorScheme, "color-scheme", true) \
+    X(WebkitLineClamp, "-webkit-line-clamp", false) X(TextBoxTrim, "text-box-trim", false) X(TextBoxEdge, "text-box-edge", true) X(TabSize, "tab-size", true) X(FontFeatureSettings, "font-feature-settings", true) X(FontSmoothing, "-webkit-font-smoothing", true) X(ColorScheme, "color-scheme", true) \
     X(AccentColor, "accent-color", true) X(CaretColor, "caret-color", true) X(Hyphens, "hyphens", true)              \
     X(MaskImage, "mask-image", false) X(Fill, "fill", true) X(Stroke, "stroke", true)                               \
     X(StrokeWidth, "stroke-width", true) X(FillOpacity, "fill-opacity", true) X(StrokeOpacity, "stroke-opacity", true) \
@@ -96,7 +96,7 @@ namespace webkit::css {
     X(Mask, "mask") X(MaskPosition, "mask-position")                                                                \
     X(Font, "font") X(Flex, "flex") X(FlexFlow, "flex-flow") X(Gap, "gap") X(ListStyle, "list-style")               \
     X(Overflow, "overflow") X(Outline, "outline") X(TextDecoration, "text-decoration") X(Inset, "inset")            \
-    X(PlaceItems, "place-items") X(PlaceContent, "place-content") X(PlaceSelf, "place-self")                        \
+    X(PlaceItems, "place-items") X(PlaceContent, "place-content") X(PlaceSelf, "place-self") X(TextBox, "text-box")                        \
     X(GridColumn, "grid-column") X(GridRow, "grid-row") X(GridArea, "grid-area") X(GridTemplate, "grid-template")   \
     X(Grid, "grid") X(MarginInline, "margin-inline") X(MarginBlock, "margin-block")                                 \
     X(PaddingInline, "padding-inline") X(PaddingBlock, "padding-block") X(InsetInline, "inset-inline")              \

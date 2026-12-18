@@ -491,6 +491,45 @@ bool flex(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const
     return true;
 }
 
+// text-box: normal, or a trim and an edge in any order. An edge with no trim trims both sides.
+bool textBox(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const Emit& emit)
+{
+    auto v = values(t, begin, count);
+    if (v.empty() || v.size() > 3)
+        return false;
+    if (isCssWideKeyword(t, v)) {
+        emit(PropertyId::TextBoxTrim, v[0].first, 1);
+        emit(PropertyId::TextBoxEdge, v[0].first, 1);
+        return true;
+    }
+    std::uint32_t trim = 0, edgeBegin = 0, edgeEnd = 0;
+    bool hasTrim = false;
+    if (!(v.size() == 1 && isKeyword(t[v[0].first], {"normal"}))) {
+        for (const auto& x : v) {
+            if (!hasTrim && isKeyword(t[x.first], {"none", "trim-start", "trim-end", "trim-both"})) {
+                hasTrim = true;
+                trim = x.first;
+            } else if (isKeyword(t[x.first], {"auto", "text", "cap", "ex", "alphabetic", "ideographic", "ideographic-ink"})) {
+                if (edgeEnd == 0)
+                    edgeBegin = x.first;
+                edgeEnd = x.second;
+            } else {
+                return false;
+            }
+        }
+        if (!hasTrim)
+            trim = identToken(t, "trim-both");
+    } else {
+        trim = identToken(t, "none");
+    }
+    emit(PropertyId::TextBoxTrim, trim, 1);
+    if (edgeEnd)
+        emit(PropertyId::TextBoxEdge, edgeBegin, edgeEnd - edgeBegin);
+    else
+        emit(PropertyId::TextBoxEdge, identToken(t, "auto"), 1);
+    return true;
+}
+
 bool anyOrder(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
               std::initializer_list<std::pair<PropertyId, bool (*)(const std::vector<Token>&, std::uint32_t, std::uint32_t)>> parts,
               const Emit& emit)
@@ -757,6 +796,8 @@ bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, 
         return pair(t, begin, count, P::AlignContent, P::JustifyContent, emit);
     case P::PlaceSelf:
         return pair(t, begin, count, P::AlignSelf, P::JustifySelf, emit);
+    case P::TextBox:
+        return textBox(t, begin, count, emit);
     case P::Animation: {
         // Each animation of the list. The longhands get new comma lists at the end of `t`.
         struct One

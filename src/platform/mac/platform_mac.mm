@@ -135,6 +135,7 @@ public:
         metrics.descent = std::round(descent);
         metrics.lineGap = std::round(float(CTFontGetLeading(font)));
         metrics.xHeight = float(CTFontGetXHeight(font));
+        metrics.capHeight = float(CTFontGetCapHeight(font));
         metrics.spaceWidth = measure(" ");
         // The character width of text fields, as Safari's engine has it: the average width from the OS/2 table and the
         // width of the font's bounding box; for system fonts and some old families, the width of "0" only.

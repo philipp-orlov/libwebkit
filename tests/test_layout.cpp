@@ -68,6 +68,18 @@ struct Page
 int main()
 {
     {
+        // text-box-trim: the box starts at the top of the capitals (0.7em here) and ends at the baseline; the first
+        // and the last block of a trimmed block are trimmed.
+        Page p("<!doctype html><body style='margin:0;font-size:20px;line-height:30px'><div id=a style='text-box: trim-both cap alphabetic'>One<br>two</div>"
+               "<div id=b style='text-box: trim-start cap alphabetic'>One</div><div id=c style='text-box: trim-end cap alphabetic'>One</div>"
+               "<div id=d style='text-box: cap alphabetic'><p id=e style='margin:0'>One</p><p id=f style='margin:0'>two</p></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 800x44");   // (two lines of 30; 7 above the capitals of the first, 9 under the last baseline)
+        CHECK_EQ(p.rect("#b"), "0,44 800x23");
+        CHECK_EQ(p.rect("#c"), "0,67 800x21");
+        CHECK_EQ(p.rect("#e"), "0,88 800x23");
+        CHECK_EQ(p.rect("#f"), "0,111 800x21");
+    }
+    {
         // align-items: baseline in a row: the items sit on one baseline, and the line is as tall as that needs. An item
         // with no baseline has it at its bottom.
         Page p("<!doctype html><body style='margin:0'><div id=f style='display:flex;align-items:baseline'>"

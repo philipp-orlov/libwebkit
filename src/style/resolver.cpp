@@ -2136,6 +2136,36 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         s.font = nullptr;
         return true;
     }
+    case P::TextBoxTrim:
+        if ((k = keyword(t, n, {"none", "trim-start", "trim-end", "trim-both"})) < 0)
+            return false;
+        s.textBoxTrim = std::uint8_t(k);
+        return true;
+    case P::TextBoxEdge: {
+        // auto, or the top edge and then the bottom edge (the text when it is not there).
+        int over = -1, under = -1;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (isWs(t[i]))
+                continue;
+            if (over < 0) {
+                over = isIdent(t[i], "auto") ? 0 : isIdent(t[i], "cap") ? 1 : isIdent(t[i], "ex") ? 2 : isIdent(t[i], "text") ? 3 : -1;
+                if (over < 0)
+                    return false;
+                under = isIdent(t[i], "auto") ? -2 : -1;
+            } else if (under == -1) {
+                under = isIdent(t[i], "text") ? 0 : isIdent(t[i], "alphabetic") ? 1 : -1;
+                if (under < 0)
+                    return false;
+            } else {
+                return false;
+            }
+        }
+        if (over < 0)
+            return false;
+        s.textBoxEdgeOver = std::uint8_t(over);
+        s.textBoxEdgeUnder = std::uint8_t(std::max(under, 0));
+        return true;
+    }
     case P::TabSize: {
         double v;
         if (css::parseNumber(t, n, v) && v >= 0) {
@@ -2505,6 +2535,8 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::Direction: d.rtl = s.rtl; break;
     case P::UserSelect: d.userSelectNone = s.userSelectNone; break;
     case P::WebkitLineClamp: d.lineClamp = s.lineClamp; break;
+    case P::TextBoxTrim: d.textBoxTrim = s.textBoxTrim; break;
+    case P::TextBoxEdge: d.textBoxEdgeOver = s.textBoxEdgeOver, d.textBoxEdgeUnder = s.textBoxEdgeUnder; break;
     case P::TabSize: d.tabSize = s.tabSize; break;
     case P::FontFeatureSettings: d.fontFeatures = s.fontFeatures; break;
     case P::ColorScheme: d.colorScheme = s.colorScheme; break;
@@ -2551,6 +2583,8 @@ void inheritFrom(ComputedStyle& d, const ComputedStyle& p)
     d.userSelectNone = p.userSelectNone;
     d.textShadow = p.textShadow;
     d.tabSize = p.tabSize;
+    d.textBoxEdgeOver = p.textBoxEdgeOver;
+    d.textBoxEdgeUnder = p.textBoxEdgeUnder;
     d.fontFeatures = p.fontFeatures;
     d.colorScheme = p.colorScheme;
     d.dark = p.dark;
@@ -4978,6 +5012,16 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
     case P::Appearance: return s.appearanceNone ? "none" : "auto";
     case P::OutlineOffset: return px(s.outlineOffset);
     case P::BorderCollapse: return s.borderCollapse ? "collapse" : "separate";
+    case P::TextBoxTrim: {
+        static const char* const names[] = {"none", "trim-start", "trim-end", "trim-both"};
+        return names[s.textBoxTrim & 3];
+    }
+    case P::TextBoxEdge: {
+        static const char* const over[] = {"text", "cap", "ex", "text"};
+        if (!s.textBoxEdgeOver)
+            return "auto";
+        return s.textBoxEdgeUnder ? std::string(over[s.textBoxEdgeOver]) + " alphabetic" : over[s.textBoxEdgeOver];
+    }
     case P::TabSize: return formatNumber(s.tabSize);
     case P::ObjectFit: {
         static const char* const names[] = {"fill", "contain", "cover", "none", "scale-down"};

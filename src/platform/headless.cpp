@@ -29,6 +29,7 @@ public:
         metrics.descent = d.size * 0.2f;
         metrics.lineGap = 0;
         metrics.xHeight = d.size * 0.5f;
+        metrics.capHeight = d.size * 0.7f;
         metrics.spaceWidth = d.size * 0.5f;
         metrics.avgCharWidth = d.size * 0.5f;
     }

@@ -183,6 +183,16 @@ int main()
         CHECK_EQ(p.value("em", "color"), "rgb(0, 128, 0)");
     }
     {
+        // text-box: an edge with no trim trims both sides; the edge is inherited, the trim is not.
+        Page p("<div><span>s</span></div><p>t</p>", "div { text-box: cap alphabetic } p { text-box: trim-start ex; text-box-edge: text }");
+        CHECK_EQ(p.value("div", "text-box-trim"), "trim-both");
+        CHECK_EQ(p.value("div", "text-box-edge"), "cap alphabetic");
+        CHECK_EQ(p.value("span", "text-box-trim"), "none");
+        CHECK_EQ(p.value("span", "text-box-edge"), "cap alphabetic");
+        CHECK_EQ(p.value("p", "text-box-trim"), "trim-start");
+        CHECK_EQ(p.value("p", "text-box-edge"), "text");
+    }
+    {
         // The number 0 is a line height of zero, not "normal"; a child inherits it.
         Page p("<div><span>s</span></div>", "div { line-height: 0 }");
         CHECK_EQ(p.value("div", "line-height"), "0px");

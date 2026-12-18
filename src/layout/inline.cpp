@@ -263,6 +263,28 @@ struct Placed
 
 }  // namespace
 
+/// text-box-trim of a block container: bit 1 the start, bit 2 the end. A block has the trim of its parent block too
+/// when it is the first box (the start) or the last box (the end) of the parent's flow.
+int textBoxTrimOf(const LayoutBox* b)
+{
+    int trim = b->anonymous ? 0 : b->style->textBoxTrim;
+    const LayoutBox* p = b->parent;
+    auto inFlow = [](const LayoutBox* c) { return !c->style->isFloating() && !c->style->isOutOfFlow(); };
+    if (trim == 3 || !p || p->kind != BoxKind::Block || p->childrenInline || b->kind != BoxKind::Block || !inFlow(b))
+        return trim;
+    const int up = textBoxTrimOf(p);
+    const LayoutBox* first = nullptr;
+    const LayoutBox* last = nullptr;
+    for (const LayoutBox* c = p->first; c && up; c = c->next) {
+        if (!inFlow(c))
+            continue;
+        if (!first)
+            first = c;
+        last = c;
+    }
+    return trim | (first == b ? up & 1 : 0) | (last == b ? up & 2 : 0);
+}
+
 void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& contentHeight)
 {
     std::vector<Item> items;
@@ -281,6 +303,14 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
     const Metrics strut = metricsOf(ctx, cs);
     const float strutAscent = strut.ascent + strut.half;
     const float strutDescent = strut.descent + strut.half;
+    // text-box-trim: the first line starts at the top edge of the text (text-box-edge), the last one ends at its bottom.
+    const int trim = textBoxTrimOf(b);
+    float trimOver = strut.ascent;
+    if (trim && (cs.textBoxEdgeOver == 1 || cs.textBoxEdgeOver == 2)) {
+        platform::Font* font = fontFor(cs, ctx.platform);
+        const float em = cs.textBoxEdgeOver == 1 ? 0.7f : 0.5f;
+        trimOver = std::round(font ? (cs.textBoxEdgeOver == 1 ? font->metrics.capHeight : font->metrics.xHeight) : cs.fontSize * em);
+    }
     FloatContext& floats = *inner.floats;
     const float originX = b->contentX(), originY = b->contentY();
 
@@ -600,6 +630,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
             i = lineEnd;
             continue;
         }
+        if (firstLine && (trim & 1))
+            y += trimOver - ascent;
         const float baseline = y + ascent;
         const float lineHeight = ascent + descent;
 
@@ -826,6 +858,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
         b->lineCount = std::uint32_t(lines.size());
         b->baseline = lines.front().baseline;
         b->lastBaseline = lines.back().baseline;
+        if (trim & 2)
+            y = lines.back().baseline - originY + (cs.textBoxEdgeUnder ? 0 : strut.descent);
     }
     contentHeight = y;
 }

@@ -443,6 +443,9 @@ struct ComputedStyle
     float aspectRatio = 0;
     bool tableLayoutFixed = false;
     std::uint8_t lineClamp = 0;
+    std::uint8_t textBoxTrim = 0;      ///< text-box-trim: bit 1 the start, bit 2 the end
+    std::uint8_t textBoxEdgeOver = 0;  ///< text-box-edge, the top: 0 auto (the text), 1 the capitals, 2 the x-height, 3 the text
+    std::uint8_t textBoxEdgeUnder = 0; ///< the bottom: 0 the text, 1 the baseline
     bool isLink = false;  ///< an <a href> or inside one (for the pointer and the status text)
     bool hasFilterOrClip = false;
     bool appearanceNone = false;  ///< appearance: none: a control draws no parts of its own (the arrow of a select)

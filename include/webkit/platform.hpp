@@ -57,6 +57,7 @@ struct FontMetrics
     float descent = 0;  ///< positive
     float lineGap = 0;
     float xHeight = 0;
+    float capHeight = 0;
     float spaceWidth = 0;
     float avgCharWidth = 0;  ///< the width of one character of a text field (size, cols)
     float maxCharWidth = 0;  ///< the widest glyph, where a text field adds it to its width; 0: it does not
