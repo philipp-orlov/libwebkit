@@ -71,7 +71,8 @@ public:
     virtual ~Font() = default;
     const FontDescription description;
     FontMetrics metrics;
-    /// The advance of UTF-8 text in px. The engine caches the results of words.
+    /// The advance of UTF-8 text in px. The engine caches the results of words of 64 bytes or less; a backend that
+    /// keeps the shaped text (for this call and for the drawing of Text items) makes layout and drawing faster.
     virtual float measure(std::string_view utf8) = 0;
     /// The byte offset in `utf8` that is nearest to `x` (for the caret and selection).
     virtual std::size_t offsetForX(std::string_view utf8, float x);
@@ -214,7 +215,8 @@ public:
     virtual FontBackend& fonts() = 0;
     /// Decode an image file (PNG, JPEG, GIF, WebP, SVG where the system can). Null when it cannot.
     virtual std::shared_ptr<Image> decodeImage(const std::string& data) = 0;
-    /// Draw a display list into a bitmap (snapshots). `scale`: device pixels per CSS px.
+    /// Draw a display list into a bitmap (snapshots). `scale`: device pixels per CSS px. A view draws the list into
+    /// its window directly: the copy to the bitmap costs more than the drawing of most frames.
     virtual bool render(const DisplayList& list, int width, int height, float scale, Bitmap& out) = 0;
     /// The default fonts of the generic families.
     virtual std::string genericFamily(std::string_view generic) = 0;

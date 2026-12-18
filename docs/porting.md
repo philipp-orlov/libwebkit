@@ -52,6 +52,64 @@ A display list is a flat array of `DisplayItem` values. Draw them in order. The 
 
 The macOS renderer (`drawDisplayList` in `platform_mac.mm`) is a complete example of about 400 lines.
 
+## Performance
+
+A frame has four steps. The engine does the first three. The port does the last one.
+
+| Step   | What it does                                        | Who      |
+| ------ | --------------------------------------------------- | -------- |
+| Style  | Computes the styles that a change can affect        | Engine   |
+| Layout | Makes the boxes again, unless only paint changed    | Engine   |
+| Paint  | Makes the display list for the viewport             | Engine   |
+| Draw   | Draws the display list with the system's 2D library | Port     |
+
+The numbers below are from macOS (Core Graphics, 1200 x 900 CSS px at scale 2, an article of en.wikipedia.org). Use them to judge a new port.
+
+| Case                                   | Time      |
+| -------------------------------------- | --------- |
+| Paint after a scroll                   | 0.4 ms    |
+| Draw after a scroll                    | 0.8 ms    |
+| A color change of one element          | 0.4 ms    |
+| A pointer move                         | 0.4 ms    |
+| A full style pass and layout           | 6.6 ms    |
+
+### What the engine does for the port
+
+1. The engine takes the items outside the viewport out of the display list (`cullDisplayList` in `src/paint/painter.cpp`). Draw the whole list on each paint event. Do not cull it again.
+2. The engine gives each `Opacity` item the bounds of its content in `x`, `y`, `w`, `h` (`w` is 0 when the bounds are not known).
+3. The engine calls `WebViewHost::setNeedsDisplay` only when the picture can change. Do not draw on a timer.
+4. The engine keeps the widths of words of 64 bytes or less (`measureText` in `src/layout/layout.cpp`). `Font::measure` gets each other text again.
+
+### What the port must do
+
+1. Make each opacity layer as small as its bounds. A layer without bounds is as large as the clip, and the system then blends the full view for each small icon. This one change made the draw step 20 times faster on macOS.
+   - Linux (Cairo): call `cairo_rectangle` and `cairo_clip` with the bounds, then `cairo_push_group`. End with `cairo_pop_group_to_source` and `cairo_paint_with_alpha`.
+   - Linux (Skia): call `SkCanvas::saveLayerAlphaf` with the bounds.
+   - Windows (Direct2D): call `PushLayer` with `D2D1_LAYER_PARAMETERS1::contentBounds` set to the bounds and `opacity` set to the alpha.
+2. Keep the shaped text. Shaping (glyph choice, kerning) costs much more than drawing. Layout measures a text and each frame draws it again. On macOS, a map in each font from (letter spacing, text) to the shaped line took 30% off the draw step and 15% off the layout step.
+   - Linux (Pango or HarfBuzz): keep the `PangoGlyphString` or the glyphs and positions of the `hb_buffer_t`. Use the same map for `Font::measure` and for the `Text` items.
+   - Windows (DirectWrite): keep the `IDWriteTextLayout`, or the glyph run from `IDWriteTextAnalyzer`. Use it for `Font::measure` and for `DrawGlyphRun`.
+   - Do not put the color in the key. Set the color when you draw (the Cairo source, the Direct2D brush).
+   - Limit the map. The macOS font drops all lines when it has 4096.
+3. Draw into the window's surface in the paint event. Do not use `Platform::render` for the view: it copies the pixels to an RGBA bitmap, which is for snapshots only.
+4. Decode each image one time, into the pixel format that the 2D library draws without a conversion (Cairo: premultiplied `CAIRO_FORMAT_ARGB32`; Direct2D: an `ID2D1Bitmap` of the render target). Keep that object in your `Image` subclass.
+5. Keep each `Font` for its `FontDescription`. The engine asks for the font of each style, so `FontBackend::font` must be a map lookup in the usual case.
+6. Keep the system's font objects for the generic families and the fallback fonts. Do not search the system's font list for each text.
+
+### How to measure a port
+
+1. Time `WebView::displayList()` and your draw function for each frame of a scroll. `displayList()` includes style, layout and paint.
+2. Read `Page::fullStylePasses`, `Page::layoutPasses` and `Page::paintOnlyUpdates` (`src/page/page.hpp`) to see which steps ran.
+3. Profile the draw function. If one system call has most of the time, look for a layer, a text or an image that the port makes again for each frame.
+4. Set `Page::verifyPaintOnly` in tests. The engine then makes a layout after each update that kept the boxes, and counts the display lists that differ in `Page::paintOnlyMismatches`.
+
+### What the engine does not do yet
+
+- A resize of the view computes all styles again (media queries and viewport units can change).
+- A layout makes all boxes again. No part of the box tree stays.
+- The engine has no tiles and no layers of its own. A scroll paints and draws the viewport again.
+- A change of `transform` makes a layout, because the scrollable area follows transforms.
+
 ## Steps for a new port
 
 1. Copy `src/platform/headless.cpp` to the platform file of the system. Keep the class names unique.
