@@ -17,6 +17,7 @@
 @interface AddressField : NSView
 @property(nonatomic, weak) id<AddressFieldDelegate> delegate;
 @property(nonatomic, copy) NSString* url;  ///< the address of the page; empty for the start page
+@property(nonatomic, strong) NSImage* siteIcon;  ///< the icon of the site, shown before the site at rest; nil: none
 @property(nonatomic) BOOL loading;
 @property(nonatomic) double progress;      ///< 0 to 1
 @property(nonatomic) BOOL privateBrowsing;

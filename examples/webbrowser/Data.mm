@@ -315,9 +315,29 @@ static NSString* typedForm(NSString* url)
     return cache;
 }
 
-+ (NSImage*)cachedIconForHost:(NSString*)host { return host.length ? [self.cache objectForKey:host] : nil; }
+/// The file of the icon of a site: the icons stay from one run of the browser to the next.
++ (NSURL*)fileForHost:(NSString*)host
+{
+    NSURL* support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL* folder = [support URLByAppendingPathComponent:@"WebBrowser/Icons" isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    return [folder URLByAppendingPathComponent:[host stringByReplacingOccurrencesOfString:@"/" withString:@"_"]];
+}
 
-+ (void)fetch:(NSArray<NSURL*>*)urls at:(NSUInteger)index host:(NSString*)host completion:(void (^)(NSImage*))completion
++ (NSImage*)cachedIconForHost:(NSString*)host
+{
+    if (!host.length)
+        return nil;
+    if (NSImage* cached = [self.cache objectForKey:host])
+        return cached;
+    NSImage* stored = [[NSImage alloc] initWithContentsOfURL:[self fileForHost:host]];
+    if (!stored.isValid)
+        return nil;
+    [self.cache setObject:stored forKey:host];
+    return stored;
+}
+
++ (void)fetch:(NSArray<NSURL*>*)urls at:(NSUInteger)index host:(NSString*)host store:(BOOL)store completion:(void (^)(NSImage*))completion
 {
     if (index >= urls.count) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -328,35 +348,44 @@ static NSString* typedForm(NSString* url)
     static NSURLSession* session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
     [[session dataTaskWithURL:urls[index]
             completionHandler:^(NSData* data, NSURLResponse* response, NSError* error) {
+                // (The session gives the text of a data: URL as it is in the URL, with its percent escapes.)
+                if ([urls[index].scheme isEqualToString:@"data"] && [urls[index].absoluteString rangeOfString:@";base64,"].location == NSNotFound)
+                    data = [[[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] stringByRemovingPercentEncoding]
+                        dataUsingEncoding:NSUTF8StringEncoding];
                 NSImage* image = data.length ? [[NSImage alloc] initWithData:data] : nil;
                 if (!image.isValid || image.size.width < 1) {
-                    [self fetch:urls at:index + 1 host:host completion:completion];
+                    [self fetch:urls at:index + 1 host:host store:store completion:completion];
                     return;
                 }
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self.cache setObject:image forKey:host];
+                    if (store)
+                        [data writeToURL:[self fileForHost:host] atomically:YES];
                     completion(image);
                 });
             }] resume];
 }
 
-+ (void)iconForPage:(NSString*)pageURL candidates:(NSArray<NSString*>*)candidates completion:(void (^)(NSImage*))completion
++ (void)iconForPage:(NSString*)pageURL candidates:(NSArray<NSString*>*)candidates store:(BOOL)store completion:(void (^)(NSImage*))completion
 {
     NSURL* page = [NSURL URLWithString:pageURL];
     if (!page.host.length || ![page.scheme hasPrefix:@"http"]) {
         completion(nil);
         return;
     }
-    if (NSImage* cached = [self.cache objectForKey:page.host]) {
+    if (NSImage* cached = [self cachedIconForHost:page.host]) {
         completion(cached);
         return;
     }
     NSMutableArray<NSURL*>* urls = [NSMutableArray array];
     for (NSString* candidate in candidates)
-        if (NSURL* u = [NSURL URLWithString:candidate relativeToURL:page]; [u.scheme hasPrefix:@"http"])
+        // (a page can give its icon in the link itself, as a data: URL)
+        if (NSURL* u = [NSURL URLWithString:candidate relativeToURL:page]; [u.scheme hasPrefix:@"http"] || [u.scheme isEqualToString:@"data"])
             [urls addObject:u.absoluteURL];
-    [urls addObject:[NSURL URLWithString:[NSString stringWithFormat:@"%@://%@/favicon.ico", page.scheme, page.host]]];
-    [self fetch:urls at:0 host:page.host completion:completion];
+    // (with the port of the site: a local server is not at port 80)
+    if (NSURL* root = [NSURL URLWithString:@"/favicon.ico" relativeToURL:page])
+        [urls addObject:root.absoluteURL];
+    [self fetch:urls at:0 host:page.host store:store completion:completion];
 }
 
 @end

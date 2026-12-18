@@ -86,7 +86,11 @@ static const CGFloat kListPadding = 6;
         NSImage* symbol = [NSImage imageWithSystemSymbolName:row[@"symbol"] accessibilityDescription:nil];
         symbol = [symbol imageWithSymbolConfiguration:[[NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightRegular]
                                                           configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithHierarchicalColor:secondary]]];
-        const NSSize s = symbol.size;
+        NSSize s = symbol.size;
+        if (NSImage* icon = row[@"icon"]) {
+            symbol = icon;
+            s = NSMakeSize(16, 16);
+        }
         [symbol drawInRect:NSMakeRect(NSMinX(r) + 10 + (16 - s.width) / 2, NSMidY(r) - s.height / 2, s.width, s.height)
                   fromRect:NSZeroRect
                  operation:NSCompositingOperationSourceOver
@@ -168,6 +172,13 @@ static const CGFloat kListPadding = 6;
     _text.cell.scrollable = YES;
     _text.cell.usesSingleLineMode = YES;
     _text.delegate = self;
+    // The field has its own completion: the system offers none (its suggestion window takes the Return key).
+    _text.automaticTextCompletionEnabled = NO;
+    _text.contentType = NSTextContentTypeURL;
+    // Return also sends the action: it is the second way to "entered:" when the system does not ask the delegate.
+    _text.target = self;
+    _text.action = @selector(entered:);
+    _text.cell.sendsActionOnEndEditing = NO;
     [self addSubview:_text];
 
     _reload = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"arrow.clockwise" accessibilityDescription:@"Reload"]
@@ -261,10 +272,21 @@ static const CGFloat kListPadding = 6;
     NSString* host = displayHost(_url);
     _text.alignment = NSTextAlignmentCenter;
     _text.textColor = [self restColor];
-    if ([_url hasPrefix:@"http:"] && host.length) {
-        NSMutableAttributedString* s = [[NSMutableAttributedString alloc]
-            initWithString:@"Not Secure — "
-                attributes:@{NSForegroundColorAttributeName : NSColor.secondaryLabelColor, NSFontAttributeName : _text.font}];
+    const BOOL insecure = [_url hasPrefix:@"http:"];
+    if (host.length && (insecure || _siteIcon)) {
+        NSMutableAttributedString* s = [[NSMutableAttributedString alloc] init];
+        if (_siteIcon) {
+            // The icon of the site, 16 pt, on the line of the text.
+            NSTextAttachment* icon = [[NSTextAttachment alloc] init];
+            icon.image = _siteIcon;
+            icon.bounds = NSMakeRect(0, std::round(_text.font.descender), 16, 16);
+            [s appendAttributedString:[NSAttributedString attributedStringWithAttachment:icon]];
+            [s appendAttributedString:[[NSAttributedString alloc] initWithString:@"  " attributes:@{NSFontAttributeName : _text.font}]];
+        }
+        if (insecure)
+            [s appendAttributedString:[[NSAttributedString alloc]
+                                          initWithString:@"Not Secure — "
+                                              attributes:@{NSForegroundColorAttributeName : NSColor.secondaryLabelColor, NSFontAttributeName : _text.font}]];
         [s appendAttributedString:[[NSAttributedString alloc] initWithString:host
                                                                   attributes:@{NSForegroundColorAttributeName : [self restColor], NSFontAttributeName : _text.font}]];
         NSMutableParagraphStyle* style = [[NSMutableParagraphStyle alloc] init];
@@ -293,6 +315,14 @@ static const CGFloat kListPadding = 6;
     _reload.hidden = YES;
     _typed = nil;
     [self.window makeFirstResponder:_text];
+    if (NSTextView* editor = (NSTextView*)_text.currentEditor; [editor isKindOfClass:NSTextView.class]) {
+        editor.automaticTextCompletionEnabled = NO;
+        editor.automaticSpellingCorrectionEnabled = NO;
+        editor.continuousSpellCheckingEnabled = NO;
+        editor.automaticTextReplacementEnabled = NO;
+        if (@available(macOS 14.0, *))
+            editor.inlinePredictionType = NSTextInputTraitTypeNo;
+    }
     self.needsDisplay = YES;
 }
 
@@ -302,6 +332,15 @@ static const CGFloat kListPadding = 6;
     if ([_url isEqualToString:url])
         return;
     _url = [url copy];
+    if (!self.editing)
+        [self showAtRest];
+}
+
+- (void)setSiteIcon:(NSImage*)siteIcon
+{
+    if (_siteIcon == siteIcon)
+        return;
+    _siteIcon = siteIcon;
     if (!self.editing)
         [self showAtRest];
 }
@@ -452,7 +491,11 @@ static const CGFloat kListPadding = 6;
         [rows addObject:search];
     for (NSDictionary* match in [BrowserData.shared matchesFor:query limit:6]) {
         NSString* title = [match[@"title"] length] ? match[@"title"] : displayHost(match[@"url"]);
-        [rows addObject:@{@"title" : title, @"detail" : displayHost(match[@"url"]) ?: @"", @"symbol" : @"globe", @"url" : match[@"url"]}];
+        NSMutableDictionary* row = [@{@"title" : title, @"detail" : displayHost(match[@"url"]) ?: @"", @"symbol" : @"globe", @"url" : match[@"url"]} mutableCopy];
+        // The icon of the site, when the browser has it; else the globe.
+        if (NSImage* icon = [Favicons cachedIconForHost:[NSURL URLWithString:match[@"url"]].host])
+            row[@"icon"] = icon;
+        [rows addObject:row];
     }
     if (site)
         [rows addObject:search];

@@ -743,6 +743,7 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
     __weak BrowserWindowController* weakSelf = self;
     [Favicons iconForPage:url
                candidates:candidates
+                    store:!_private
                completion:^(NSImage* icon) {
                    BrowserTab* t = weakTab;
                    // (the tab can be on another site by now)
@@ -750,6 +751,8 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
                        return;
                    t.icon = icon;
                    [weakSelf updateTabBar];
+                   if (t == weakSelf.tab)
+                       [weakSelf updateState];
                }];
 }
 
@@ -1080,6 +1083,7 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
     WebView& view = tab.webView;
     self.window.title = _private ? [tab.title stringByAppendingString:@" — Private"] : tab.title;
     _address.url = view.isLoading() && tab.pendingURL.length ? tab.pendingURL : tab.url;
+    _address.siteIcon = tab.icon;
     _address.loading = view.isLoading();
     _address.progress = view.estimatedProgress();
     [_navigation setEnabled:view.canGoBack() forSegment:0];
