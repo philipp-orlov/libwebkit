@@ -129,6 +129,10 @@ void centerInAlignedParent(LayoutBox* box, float available);
 float clampHeight(const LayoutBox* box, float borderBoxHeight, float containingHeight);
 /// The used border-box height from the style, or -1 for auto.
 float specifiedHeight(const LayoutBox* box, float containingHeight);
+/// The content width that a text field or a text area has from its size or cols and its font; -1 for other boxes.
+float textControlWidth(LayoutContext& ctx, const LayoutBox* box);
+/// The content height of a text area from its rows.
+float textAreaHeight(LayoutContext& ctx, const LayoutBox* box);
 void intrinsicWidths(LayoutContext& ctx, LayoutBox* box);
 /// The min-content width of a box's content with its padding and border, not of its own fixed width.
 float contentMinWidth(LayoutContext& ctx, LayoutBox* box);

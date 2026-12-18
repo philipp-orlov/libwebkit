@@ -3932,6 +3932,11 @@ struct StyleResolver::Impl
 
     void finish(const Element& element, ComputedStyle& s, const ComputedStyle& parent, bool isRoot, bool pseudo)
     {
+        // The padding of a text field and a text area is a whole number of px (0.25em 0.5em in the browser's sheet).
+        if (!pseudo && (element.hasTag(names::input) || element.hasTag(names::textarea)))
+            for (int i = 0; i < 4; ++i)
+                if (s.padding[i].isFixed() && s.padding[i].px == s.fontSize * (i % 2 ? 0.5f : 0.25f))
+                    s.padding[i].px = std::floor(s.padding[i].px);
         // -webkit-box with -webkit-line-clamp: a block, the vertical box whose lines the clamp counts.
         if (s.webkitBox && s.lineClamp > 0)
             s.display = s.display == Display::InlineFlex ? Display::InlineBlock : Display::FlowRoot;

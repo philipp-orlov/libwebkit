@@ -30,6 +30,7 @@ public:
         metrics.lineGap = 0;
         metrics.xHeight = d.size * 0.5f;
         metrics.spaceWidth = d.size * 0.5f;
+        metrics.avgCharWidth = d.size * 0.5f;
     }
 
     float measure(std::string_view utf8) override

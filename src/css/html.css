@@ -96,17 +96,16 @@ table[border]:not([border="0"]) > * > tr > td, table[border]:not([border="0"]) >
 input, select, button, textarea { font-family: system-ui; font-size: 11px; letter-spacing: normal; word-spacing: normal;
   line-height: normal; text-transform: none; text-indent: 0; text-shadow: none; display: inline-block; text-align: start;
   color: FieldText; }
-input, textarea { background-color: Field; border: 2px inset rgb(128, 128, 128); padding: 2px 5px; cursor: text; }
-input { width: 142px; }
+input, textarea { background-color: Field; border: 2px inset rgb(128, 128, 128); padding: 0.25em 0.5em; cursor: text; }
 input::placeholder, textarea::placeholder { color: rgb(117, 117, 117); }
-textarea { border: 1px solid; white-space: pre-wrap; width: 140px; height: 26px; overflow: auto; vertical-align: text-bottom; }
+textarea { border: 1px solid; white-space: pre-wrap; overflow: auto; vertical-align: text-bottom; }
 input[type=checkbox i], input[type=radio i] { width: 12px; height: 12px; margin: 3px 3px 3px 4px; padding: 0; border: 1px solid GrayText;
   border-radius: 3px; background-color: Field; cursor: default; box-sizing: border-box; }
 input[type=checkbox i], input[type=radio i] { margin: 3px 2px; }
 input[type=radio i] { border-radius: 50%; }
 input[type=submit i], input[type=button i], input[type=reset i], button { background-color: ButtonFace; color: ButtonText;
   border: 2px outset ButtonFace; padding: 0 6px 1px; text-align: center; cursor: default; width: auto; box-sizing: border-box; }
-input[type=search i] { width: 156px; box-sizing: border-box; }
+input[type=search i] { box-sizing: border-box; }
 input[type=image i] { width: auto; border: none; padding: 0; }
 input[type=range i], input[type=file i] { width: auto; }
 input[type=color i] { width: 44px; height: 23px; padding: 1px; box-sizing: border-box; }

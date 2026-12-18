@@ -136,6 +136,32 @@ public:
         metrics.lineGap = std::round(float(CTFontGetLeading(font)));
         metrics.xHeight = float(CTFontGetXHeight(font));
         metrics.spaceWidth = measure(" ");
+        // The character width of text fields, as Safari's engine has it: the average width from the OS/2 table and the
+        // width of the font's bounding box; for system fonts and some old families, the width of "0" only.
+        static const char* const kNoAverage[] = {
+            "American Typewriter", "Arial Hebrew", "Chalkboard", "Cochin", "Corsiva Hebrew", "Courier", "Euphemia UCAS",
+            "Geneva", "Gill Sans", "Hei", "Helvetica", "Hoefler Text", "Inai Mathi", "Kai", "Lucida Grande", "Marker Felt",
+            "Monaco", "Mshtakan", "New Peninim MT", "Osaka", "Raanana", "Sathu", "Symbol", "Times", "Apple Braille",
+            "Apple LiGothic", "Apple LiSung", "Apple Symbols", "AppleGothic", "AppleMyungjo"};
+        bool average = family.ref != nullptr;
+        if (average) {
+            char name[128] = "";
+            CFStringGetCString(family.ref, name, sizeof name, kCFStringEncodingUTF8);
+            average = name[0] != '.' && name[0] != '\0';
+            for (const char* n : kNoAverage)
+                average = average && std::strcmp(n, name) != 0;
+        }
+        metrics.avgCharWidth = measure("0");
+        if (average) {
+            CF<CFDataRef> os2(CTFontCopyTable(font, kCTFontTableOS2, kCTFontTableOptionNoOptions));
+            const unsigned unitsPerEm = CTFontGetUnitsPerEm(font);
+            if (os2.ref && CFDataGetLength(os2.ref) >= 4 && unitsPerEm) {
+                const UInt8* p = CFDataGetBytePtr(os2.ref);
+                const std::int16_t xAvgCharWidth = std::int16_t((p[2] << 8) | p[3]);
+                metrics.avgCharWidth = std::round(float(xAvgCharWidth) / float(unitsPerEm) * description.size);
+                metrics.maxCharWidth = std::round(float(CTFontGetBoundingBox(font).size.width));
+            }
+        }
     }
     ~MacFont() override { CFRelease(font_); }
 
@@ -332,8 +358,21 @@ private:
             CTFontRef base = CTFontCreateUIFontForLanguage(d.weight >= 600 ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem, d.size, nullptr);
             return withTraits(base, d);
         }
-        if (family == "ui-monospace")
-            return withTraits(CTFontCreateWithName(CFSTR("Menlo"), d.size, nullptr), d);
+        if (family == "ui-monospace" || family == "ui-serif" || family == "ui-rounded") {
+            // The system font in its other designs (SF Mono, New York, SF Rounded).
+            NSFontDescriptorSystemDesign design = family == "ui-monospace" ? NSFontDescriptorSystemDesignMonospaced
+                                                  : family == "ui-serif"   ? NSFontDescriptorSystemDesignSerif
+                                                                           : NSFontDescriptorSystemDesignRounded;
+            NSFont* system = [NSFont systemFontOfSize:d.size weight:d.weight >= 600 ? NSFontWeightBold : NSFontWeightRegular];
+            NSFontDescriptor* descriptor = [system.fontDescriptor fontDescriptorWithDesign:design];
+            NSFont* designed = descriptor ? [NSFont fontWithDescriptor:descriptor size:d.size] : nil;
+            if (designed) {
+                FontDescription slant = d;
+                slant.weight = 400;  // (the weight is in the font)
+                return withTraits((CTFontRef)CFRetain((__bridge CFTypeRef)designed), slant);
+            }
+            return withTraits(CTFontCreateWithName(family == "ui-serif" ? CFSTR("Times") : CFSTR("Menlo"), d.size, nullptr), d);
+        }
         std::string real = name;
         if (family == "serif" || family == "ui-serif")
             real = "Times";

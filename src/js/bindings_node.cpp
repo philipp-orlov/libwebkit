@@ -2347,6 +2347,10 @@ void Bindings::Impl::installNodes()
             method(input, "showPicker", [](CallInfo&) { return Value::undefined(); });
         }
         {
+            Value& fieldset = elementProtos[atoms.intern("__iface_HTMLFieldSetElement").data()];
+            accessor(fieldset, "type", [this](CallInfo&) { return str("fieldset"); });
+        }
+        {
             Value& ta = iface("HTMLTextAreaElement", {"textarea"});
             controlCommon(ta);
             selection(ta);

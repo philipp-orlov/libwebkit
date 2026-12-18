@@ -503,6 +503,12 @@ int main()
             CHECK(painted.find("cccc dddd\xE2\x80\xA6") != std::string::npos && painted.find("eeee") == std::string::npos &&
                   painted.find("ffff") == std::string::npos);
         }
+        // A text field is as wide as its size and a text area as its cols and rows ask, in characters of the font; the
+        // padding grows with the font.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<input id=tfa style=\"font:20px Menlo\"><input id=tfb size=10 style=\"font:20px Menlo\">"
+                            "<textarea id=tfc cols=30 rows=3 style=\"font:20px/20px Menlo\"></textarea>';"
+                            "[tfa.offsetWidth, tfa.clientHeight - parseFloat(getComputedStyle(tfa).height), tfb.offsetWidth, tfc.offsetWidth, tfc.offsetHeight].join()"),
+                 std::string("\"226,10,126,322,72\""));
         // min-width: fit-content, min-content and max-content come from the content, not from the box's own width.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"width:400px;font:10px/10px Menlo\">"
                             "<div id=mwa style=\"max-width:300px;min-width:fit-content\">aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa</div>"

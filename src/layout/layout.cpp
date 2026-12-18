@@ -196,6 +196,41 @@ namespace {
 void contentWidths(LayoutContext& ctx, LayoutBox* b, float& mn, float& mx);
 }
 
+/// A whole number above 0 in an attribute (size, cols, rows); else `fallback`.
+static long countAttribute(const Element& e, const Atom& name, long fallback)
+{
+    long v = 0;
+    for (const char ch : trimSpace(e.attribute(name))) {
+        if (!isAsciiDigit(ch))
+            return fallback;
+        v = std::min(v * 10 + (ch - '0'), 100000L);
+    }
+    return v > 0 ? v : fallback;
+}
+
+float textControlWidth(LayoutContext& ctx, const LayoutBox* b)
+{
+    if ((b->control != Control::TextField && b->control != Control::TextArea) || !b->element)
+        return -1;
+    const Element& e = *b->element;
+    if (b->control == Control::TextField && equalsIgnoringCase(e.attribute(names::type), "file"))
+        return -1;
+    platform::Font* font = fontFor(*b->style, ctx.platform);
+    const float avg = font ? font->metrics.avgCharWidth : b->style->fontSize * 0.5f;
+    if (b->control == Control::TextArea)
+        return std::ceil(avg * float(countAttribute(e, names::cols, 20)));
+    // (2px: the room of the caret.)
+    return avg * float(countAttribute(e, names::size, 20)) + 2 +
+           (font && font->metrics.maxCharWidth > 0 ? font->metrics.maxCharWidth - avg : 0);
+}
+
+float textAreaHeight(LayoutContext& ctx, const LayoutBox* b)
+{
+    platform::Font* font = fontFor(*b->style, ctx.platform);
+    const float line = std::floor(b->style->usedLineHeight(font ? font->metrics.lineSpacing() : b->style->fontSize * 1.2f));
+    return float(countAttribute(*b->element, names::rows, 2)) * line;
+}
+
 /// min-width and max-width that are a content size: the box's content gives it, not its own width.
 static float intrinsicLimit(LayoutContext& ctx, LayoutBox* b, Length::Kind kind, float cw)
 {
@@ -264,6 +299,8 @@ void computeWidth(LayoutContext& ctx, LayoutBox* b, const Space& space)
     } else if (wl.kind == Length::MaxContent && !b->anonymous) {
         intrinsicWidths(ctx, b);
         w = b->maxContent;
+    } else if (const float control = textControlWidth(ctx, b); control >= 0) {
+        w = control + extras;
     } else if (space.shrinkToFit || (wl.kind == Length::FitContent && !b->anonymous)) {
         intrinsicWidths(ctx, b);
         const float avail = space.width - b->margin[1] - b->margin[3];
@@ -408,6 +445,10 @@ namespace {
 void contentWidths(LayoutContext& ctx, LayoutBox* b, float& mn, float& mx)
 {
     const ComputedStyle& s = *b->style;
+    if (const float control = textControlWidth(ctx, b); control >= 0) {
+        mn = mx = control + horizontalExtras(b);
+        return;
+    }
     switch (b->kind) {
     case BoxKind::Flex: flexIntrinsicWidths(ctx, b, mn, mx); break;
     case BoxKind::Grid: gridIntrinsicWidths(ctx, b, mn, mx); break;
