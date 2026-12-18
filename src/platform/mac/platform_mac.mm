@@ -264,7 +264,7 @@ public:
     }
 
     bool registerFont(const std::string& family, int weight, bool italic, const std::string& data,
-                      const std::vector<std::pair<char32_t, char32_t>>& ranges) override
+                      const std::vector<std::pair<char32_t, char32_t>>& ranges, int weightMax) override
     {
         CF<CFDataRef> bytes(CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(data.data()), CFIndex(data.size())));
         CTFontDescriptorRef descriptor = CTFontManagerCreateFontDescriptorFromData(bytes);
@@ -274,7 +274,7 @@ public:
         for (const auto& [first, last] : ranges)
             latin = latin || (first <= U'a' && U'a' <= last);
         std::lock_guard<std::mutex> lock(mutex_);
-        web_[lower(family)].push_back(WebFace{weight, italic, latin, descriptor});
+        web_[lower(family)].push_back(WebFace{weight, std::max(weight, weightMax), italic, latin, descriptor});
         // Lookups made before the font came go again (the fonts stay: display lists may still use them).
         cache_.clear();
         return true;
@@ -284,6 +284,7 @@ private:
     struct WebFace
     {
         int weight;
+        int weightMax;  ///< more than `weight` for a variable font that has each weight of the range
         bool italic;
         bool latin;  ///< its unicode-range has the Latin letters (or there is no range)
         CTFontDescriptorRef descriptor;
@@ -299,7 +300,8 @@ private:
             const WebFace* best = nullptr;
             int bestScore = 1 << 30;
             for (const WebFace& f : web->second) {
-                const int score = std::abs(f.weight - d.weight) + (f.italic != d.italic ? 1000 : 0) + (f.latin ? 0 : 2000);
+                const int score = std::abs(std::clamp(d.weight, f.weight, f.weightMax) - d.weight) +
+                                  (f.italic != d.italic ? 1000 : 0) + (f.latin ? 0 : 2000);
                 if (score < bestScore) {
                     bestScore = score;
                     best = &f;
@@ -320,7 +322,9 @@ private:
             } else {
                 font = CTFontCreateWithFontDescriptor(best->descriptor, d.size, nullptr);
             }
-            return font ? adjustedWebFont(font, d.size, best->weight, d.italic && !best->italic) : font;
+            return font ? adjustedWebFont(font, d.size, std::clamp(d.weight, best->weight, best->weightMax),
+                                          d.italic && !best->italic)
+                        : font;
         }
         if (family == "system-ui" || family == "-apple-system" || family == "blinkmacsystemfont" || family == "ui-sans-serif") {
             CTFontRef base = CTFontCreateUIFontForLanguage(d.weight >= 600 ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem, d.size, nullptr);

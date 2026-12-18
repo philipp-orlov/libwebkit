@@ -380,5 +380,11 @@ int main()
             CHECK(faces[0].ranges[2] == std::make_pair(char32_t(0x400), char32_t(0x4FF)));
         }
     }
+    {
+        // A font face with a range of weights (a variable font).
+        Page p("<p>x</p>", "@font-face { font-family: V; src: url(v.woff2); font-weight: 200 900 }");
+        const std::vector<css::FontFaceRule>& faces = p.sheets[0]->fontFaces;
+        CHECK(faces.size() == 1 && faces[0].weight == 200 && faces[0].weightMax == 900);
+    }
     return check::finish("style");
 }

@@ -55,7 +55,7 @@ public:
         fonts_.push_back(std::make_unique<HeadlessFont>(d));
         return fonts_.back().get();
     }
-    bool registerFont(const std::string&, int, bool, const std::string&, const std::vector<std::pair<char32_t, char32_t>>&) override
+    bool registerFont(const std::string&, int, bool, const std::string&, const std::vector<std::pair<char32_t, char32_t>>&, int) override
     {
         return false;
     }

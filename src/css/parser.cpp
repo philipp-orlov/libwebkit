@@ -646,9 +646,13 @@ private:
                         }
                     }
                 } else if (prop == "font-weight" && v < j) {
-                    if (t()[v].type == TokenType::Number)
+                    if (t()[v].type == TokenType::Number) {
                         face.weight = int(t()[v].number);
-                    else if (t()[v].type == TokenType::Ident && equalsIgnoringCase(t()[v].text, "bold"))
+                        // A second number: the font has each weight of the range.
+                        const std::size_t second = skipSpace(t(), v + 1, j);
+                        if (second < j && t()[second].type == TokenType::Number && t()[second].number > t()[v].number)
+                            face.weightMax = int(t()[second].number);
+                    } else if (t()[v].type == TokenType::Ident && equalsIgnoringCase(t()[v].text, "bold"))
                         face.weight = 700;
                 } else if (prop == "font-style" && v < j) {
                     face.italic = t()[v].type == TokenType::Ident &&

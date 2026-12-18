@@ -81,9 +81,10 @@ public:
     /// A font for the description; the backend keeps it (the engine does not delete it).
     virtual Font* font(const FontDescription& description) = 0;
     /// A web font (@font-face) from its file, for the characters in `ranges` (first and last; empty for all). False when
-    /// the data is not a font the system can read.
+    /// the data is not a font the system can read. A variable font has each weight from `weight` to `weightMax` (0: it
+    /// has the one weight).
     virtual bool registerFont(const std::string& family, int weight, bool italic, const std::string& data,
-                              const std::vector<std::pair<char32_t, char32_t>>& ranges) = 0;
+                              const std::vector<std::pair<char32_t, char32_t>>& ranges, int weightMax = 0) = 0;
 };
 
 // -------------------------------------------------------------------------------------------------- images ---

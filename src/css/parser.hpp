@@ -196,6 +196,7 @@ struct FontFaceRule
     std::string family;
     std::vector<Url> sources;
     int weight = 400;
+    int weightMax = 0;  ///< the end of a range of weights (a variable font: `font-weight: 200 900`); 0 for one weight
     bool italic = false;
     std::vector<std::pair<char32_t, char32_t>> ranges;  ///< unicode-range, first and last; empty for all characters
 };
