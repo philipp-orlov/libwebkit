@@ -1370,12 +1370,13 @@ Node* parentOrHost(Node& node)
 
 }  // namespace
 
-void Page::restyleBelow(Element* root, Atom attribute)
+void Page::restyleBelow(Element* root, Atom attribute, bool styleOnly, bool noHas)
 {
     if (!root)
         return;  // (not counted: the document is computed again)
+    styleOnly_ = styleOnly_ && styleOnly;
     if (styleChanged_.size() < 256)
-        styleChanged_.emplace_back(root, attribute);
+        styleChanged_.push_back(StyleChange{Ref<Element>(root), attribute, noHas});
     ++styleChanges_;
 }
 
@@ -1466,12 +1467,16 @@ void Page::attributeChanged(Element& element, Atom name, const std::string* oldV
         ++outsideChanges_;
     } else if (name == names::style_attr || (element.ns() == Namespace::Svg && name != names::class_ && name != names::id &&
                                              name.view().find("href") == std::string_view::npos)) {
-        restyleBelow(&element, name);
+        restyleBelow(&element, name, name == names::style_attr && element.isHtml());
     } else if (!element.hasTag(names::style) && !element.hasTag(names::link)) {
         // The element and its siblings can match other selectors now; a slot can show other children of its host.
         Node* top = element.root();
         restyleBelow(toElement(element.hasTag(names::slot) && top->isShadowRoot() ? static_cast<DocumentFragment*>(top)->host()
-                                                                                 : parentOrHost(element)));
+                                                                                 : parentOrHost(element)),
+                     Atom(), name == names::class_,
+                     name == names::class_ && resolver_ && epoch_ == laidOutEpoch_ &&
+                             !resolver_->hasReadsClass(oldValue ? std::string_view(*oldValue) : std::string_view(),
+                                                       element.attribute(names::class_)));
     }
     const std::uint64_t gen = generation_;
     if (bindings_)
@@ -1538,6 +1543,17 @@ void Page::stateChanged(Element& element)
     // The element and its siblings can match other selectors now.
     ++doc_->version;
     restyleBelow(toElement(parentOrHost(element)));
+    invalidate();
+}
+
+void Page::pointerStateChanged(Element& element, bool read, bool readInHas)
+{
+    if (!read || !element.isConnected() || &element.document() != doc_.get()) {
+        invalidate();  // (no style changes: the page draws again, for the looks that follow the state)
+        return;
+    }
+    ++doc_->version;
+    restyleBelow(toElement(parentOrHost(element)), Atom(), true, !readInHas);
     invalidate();
 }
 
@@ -1873,10 +1889,24 @@ LayoutBox* Page::updateLayout()
     if (stylesValid && layoutEpoch_ == laidOutLayoutEpoch_)
         return layoutResult.root;
     animations_.setNow(monotonicMilliseconds());
+    oldStyles_.clear();
     const bool restyled = !stylesValid && restyleChanged();
+    // Only what the painter reads changed (a color on :hover, an opacity that animates): the boxes stay.
+    const bool kept = restyled && styleOnly_ && layoutEpoch_ == laidOutLayoutEpoch_ && layoutResult.root && keepBoxes();
+    oldStyles_.clear();
+    styleOnly_ = true;
     styleChanged_.clear();
     styleChanges_ = 0;
     outsideChanges_ = 0;
+    if (kept) {
+        laidOutVersion_ = doc_->version;
+        ++paintOnlyUpdates;
+        needsPaint_ = true;
+        verifyPending_ = verifyPaintOnly;
+        if (animations_.active())
+            scheduleFrame();
+        return layoutResult.root;
+    }
     // A layout that changes the size of a query container computes the styles again (at most twice more).
     for (int pass = 0;; ++pass) {
         layoutResult = LayoutResult();
@@ -1905,6 +1935,7 @@ LayoutBox* Page::updateLayout()
             fullStyleBytes_ = styleArena_.usedBytes();
         }
         layoutResult = layoutDocument(*doc_, layoutArena_, platform_, viewportWidth(), viewportHeight());
+        ++layoutPasses;
         if (!usesContainerQueries_ || !measureContainers() || pass == 2)
             break;
     }
@@ -1931,7 +1962,7 @@ void Page::runAnimations()
         if (!e->isConnected() || &e->document() != doc_.get())
             continue;
         ++doc_->version;
-        restyleBelow(e.get(), names::style_attr);
+        restyleBelow(e.get(), names::style_attr, true);
     }
     if (!changed.empty())
         invalidate();
@@ -1963,12 +1994,21 @@ bool Page::restyleChanged()
     // A change to the style attribute changes the element's own style, unless a selector tests the attribute; other
     // changes can change the elements above them through :has().
     std::vector<Element*> list;
-    for (const auto& [e, name] : styleChanged_) {
-        if (name && resolver_->testsAttribute(name.view()))
-            return false;
+    for (const StyleChange& change : styleChanged_) {
+        const Ref<Element>& e = change.element;
+        const Atom name = change.attribute;
         if (!e->isConnected() || &e->document() != doc_.get())
             continue;
-        Element* root = name ? e.get() : resolver_->hasRoot(*e);
+        Element* root = e.get();
+        if (name && resolver_->testsAttribute(name.view())) {
+            // A selector tests the attribute: as for other attributes, the parent and all below it; and what a :has()
+            // above can change, when one reads the attribute.
+            root = toElement(parentOrHost(*e));
+            if (root && resolver_->hasReadsAttribute(name.view()))
+                root = resolver_->hasRoot(*root);
+        } else if (!name && !change.noHas) {
+            root = resolver_->hasRoot(*e);
+        }
         if (!root)
             return false;
         list.push_back(root);
@@ -1981,8 +2021,52 @@ bool Page::restyleChanged()
         bool inner = false;
         for (Node* p = parentOrHost(*e); p && !inner; p = parentOrHost(*p))
             inner = roots.count(p) != 0;
-        if (!inner && !resolver_->resolveSubtree(*e))
+        if (inner)
+            continue;
+        if (styleOnly_) {
+            oldStyles_.push_back(OldStyle{Ref<Element>(e), e->style, e->beforeStyle, e->afterStyle});
+            for (Node* n = e->firstChild(); n; n = n->traverseNextShadowIncluding(e))
+                if (Element* below = toElement(n))
+                    oldStyles_.push_back(OldStyle{Ref<Element>(below), below->style, below->beforeStyle, below->afterStyle});
+        }
+        if (!resolver_->resolveSubtree(*e))
             return false;  // (the full pass computes all of them again)
+    }
+    return true;
+}
+
+bool Page::verifyPaintOnly = false;
+std::uint64_t Page::paintOnlyMismatches = 0;
+
+bool Page::keepBoxes()
+{
+    // Each style that was replaced must give the same layout as the new one. A form control keeps copies of its style
+    // for its parts: it needs new boxes when its style changed at all.
+    auto same = [](const ComputedStyle* before, const ComputedStyle* now) {
+        return before == now || (before && now && sameLayout(*before, *now));
+    };
+    for (const OldStyle& o : oldStyles_) {
+        const Element& e = *o.element;
+        if (!same(o.style, e.style) || !same(o.before, e.beforeStyle) || !same(o.after, e.afterStyle))
+            return false;
+        if (e.box && e.box->control != Control::None && o.style && std::memcmp(o.style, e.style, sizeof(ComputedStyle)) != 0)
+            return false;
+    }
+    // The boxes point to the old styles: these get the new values (and keep the font that layout found).
+    auto renew = [](const ComputedStyle* before, const ComputedStyle*& now) {
+        if (!before || before == now)
+            return;
+        ComputedStyle& target = const_cast<ComputedStyle&>(*before);
+        platform::Font* font = target.font;
+        target = *now;
+        target.font = font;
+        now = before;
+    };
+    for (const OldStyle& o : oldStyles_) {
+        Element& e = *o.element;
+        renew(o.style, e.style);
+        renew(o.before, e.beforeStyle);
+        renew(o.after, e.afterStyle);
     }
     return true;
 }
@@ -2349,6 +2433,32 @@ const DisplayList& Page::paint()
     if (options.scrollbarsAlways || barViewport_)
         options.viewportThumbs = &thumbs;
     paintDocument(layoutResult.root, platform_, options, displayList_);
+    if (verifyPending_) {
+        // The same paint from new boxes must give the same list.
+        verifyPending_ = false;
+        DisplayList kept;
+        kept.items = displayList_.items;
+        kept.text = displayList_.text;
+        ++layoutEpoch_;
+        updateLayout();
+        --layoutPasses;  // (not a layout of the page)
+        paintDocument(layoutResult.root, platform_, options, displayList_);
+        bool same = kept.items.size() == displayList_.items.size() && kept.text == displayList_.text;
+        for (std::size_t i = 0; same && i < kept.items.size(); ++i) {
+            const DisplayItem& a = kept.items[i];
+            const DisplayItem& b = displayList_.items[i];
+            same = a.kind == b.kind && a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.font == b.font &&
+                   std::memcmp(&a.color, &b.color, sizeof a.color) == 0 && a.alpha == b.alpha && a.index == b.index &&
+                   a.textOffset == b.textOffset && a.textLength == b.textLength && std::memcmp(a.colors, b.colors, sizeof a.colors) == 0 &&
+                   std::memcmp(a.widths, b.widths, sizeof a.widths) == 0 && std::memcmp(a.m, b.m, sizeof a.m) == 0 &&
+                   a.blur == b.blur && a.spread == b.spread && a.dx == b.dx && a.dy == b.dy;
+            if (!same)
+                std::fprintf(stderr, "paint-only mismatch at item %zu of %zu: kind %d at %g,%g %gx%g; with layout: kind %d at %g,%g %gx%g\n", i,
+                             kept.items.size(), int(a.kind), a.x, a.y, a.w, a.h, int(b.kind), b.x, b.y, b.w, b.h);
+        }
+        if (!same)
+            ++paintOnlyMismatches;
+    }
     cullDisplayList(displayList_);
     return displayList_;
 }

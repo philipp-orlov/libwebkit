@@ -316,6 +316,14 @@ public:
 
     std::uint16_t state() const noexcept { return state_; }
     void setState(ElementState s, bool on);
+    /// A selector read these states of the element (`inHas`: in the argument of a :has(), which is about an element
+    /// above). From then on, a change of one of them computes styles again.
+    void noteStateRead(std::uint16_t states, bool inHas) const noexcept
+    {
+        statesRead_ |= states;
+        if (inHas)
+            statesReadInHas_ |= states;
+    }
 
     ElementRare& rare();
     ElementRare* rareIfExists() const noexcept { return rare_; }
@@ -340,6 +348,7 @@ private:
     Atom localName_;
     Namespace ns_;
     std::uint16_t state_ = 0;
+    mutable std::uint16_t statesRead_ = 0, statesReadInHas_ = 0;
     HVec<Attribute> attrs_;
     Atom id_;
     HVec<Atom> classes_;

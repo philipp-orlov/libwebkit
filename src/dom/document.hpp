@@ -23,6 +23,15 @@ public:
     virtual void attributeChanged(Element& element, Atom name, const std::string* oldValue) = 0;
     virtual void characterDataChanged(CharacterData& node, const std::string& oldValue) = 0;
     virtual void stateChanged(Element& element) = 0;
+    /// A state of the pointer or the focus changed (:hover, :active, :focus, ...): no box changes but through the
+    /// styles. `read`: a selector read that state of the element; else no style changes. `readInHas`: the argument of
+    /// a :has() read it; else only the element, its siblings and the elements below them can change.
+    virtual void pointerStateChanged(Element& element, bool read, bool readInHas)
+    {
+        (void)readInHas;
+        if (read)
+            stateChanged(element);
+    }
     /// The adopted style sheets of `scope` (the document or a shadow root) changed; the document: one of them changed.
     virtual void styleSheetsChanged(Node& scope) { (void)scope; }
 };
@@ -76,6 +85,7 @@ public:
     void attributeChanged(Element& element, Atom name, const std::string* oldValue);
     void characterDataChanged(CharacterData& node, const std::string& oldValue);
     void stateChanged(Element& element);
+    void pointerStateChanged(Element& element, bool read, bool readInHas);
 
     void guardRef() noexcept { ++guards_; }
     void guardDeref();

@@ -183,6 +183,12 @@ void Document::stateChanged(Element& element)
         client->stateChanged(element);
 }
 
+void Document::pointerStateChanged(Element& element, bool read, bool readInHas)
+{
+    if (client)
+        client->pointerStateChanged(element, read, readInHas);
+}
+
 Node* Document::cloneSelf(Document&) const
 {
     auto* d = new Document();

@@ -186,6 +186,7 @@ struct MatchContext
     const Element* host = nullptr;
     Atom target;
     bool visitedLinks = false;
+    bool insideHas = false;  ///< the selector is in the argument of a :has()
 };
 
 /// Does the selector match the element? The pseudo-element of the selector is not checked.

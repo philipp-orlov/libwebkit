@@ -113,6 +113,7 @@ void loadAndWait(WebView& view, Delegate& d, const std::function<void()>& start)
 
 int main()
 {
+    Page::verifyPaintOnly = true;
     http::ServerConfig config;
     config.host = "127.0.0.1";
     config.port = 0;
@@ -1348,5 +1349,60 @@ int main()
 
     server.stop();
     serverThread.join();
+    {
+        // A change that only the painter reads keeps the boxes; a state that no selector reads changes no style.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<style>div { width: 50px; height: 20px } #a:hover { color: red } #b:hover { width: 80px }"
+                                " .on { background: blue } .wide { width: 90px } #g:has(.mark) { color: green }</style>"
+                                "<body style='margin:0'><div id=a>a</div><div id=b>b</div><div id=c>c</div><div id=g><i id=gi></i></div>"
+                                "<div id=w style='width:min(100px, 50% + 1px)'>w</div>",
+                                base + "/paintonly");
+        });
+        Page& page = view.page();
+        view.displayList();
+        std::uint64_t styles = page.fullStylePasses, layouts = page.layoutPasses, kept = page.paintOnlyUpdates;
+        auto counts = [&] {
+            view.displayList();
+            const std::string out = std::to_string(page.fullStylePasses - styles) + " " + std::to_string(page.layoutPasses - layouts) + " " +
+                                    std::to_string(page.paintOnlyUpdates - kept);
+            styles = page.fullStylePasses, layouts = page.layoutPasses, kept = page.paintOnlyUpdates;
+            return out;
+        };
+        // (full style passes, layouts, updates that kept the boxes)
+        view.mouseMove(10, 50, 0);  // over #c: no rule reads its :hover
+        CHECK_EQ(counts(), "0 0 0");
+        view.mouseMove(10, 10, 0);  // over #a: a color
+        CHECK_EQ(counts(), "0 0 1");
+        CHECK_EQ(eval(view, "getComputedStyle(a).color"), std::string("\"rgb(255, 0, 0)\""));
+        view.mouseMove(10, 30, 0);  // over #b: a width
+        CHECK_EQ(counts(), "0 1 0");
+        CHECK_EQ(eval(view, "[b.getBoundingClientRect().width, getComputedStyle(a).color].join()"), std::string("\"80,rgb(0, 0, 0)\""));
+        view.mouseMove(10, 50, 0);
+        counts();
+        eval(view, "c.className = 'on'; 0");
+        CHECK_EQ(counts(), "0 0 1");
+        eval(view, "c.className = 'wide'; 0");
+        CHECK_EQ(counts(), "0 1 0");
+        CHECK_EQ(eval(view, "c.getBoundingClientRect().width"), std::string("90"));
+        // (A length with min() is the same length after the style is computed again.)
+        eval(view, "w.style.color = 'red'; 0");
+        CHECK_EQ(counts(), "0 0 1");
+        eval(view, "w.style.height = '30px'; 0");
+        CHECK_EQ(counts(), "0 1 0");
+        // A class that no :has() reads changes nothing above the element; one that a :has() reads does.
+        eval(view, "gi.className = 'other'; 0");
+        CHECK_EQ(counts(), "0 0 1");
+        eval(view, "gi.className = 'mark'; 0");
+        CHECK_EQ(eval(view, "getComputedStyle(g).color"), std::string("\"rgb(0, 128, 0)\""));
+        CHECK_EQ(counts(), "0 0 1");
+    }
+    // (Each update that kept the boxes was compared with a new layout: verifyPaintOnly.)
+    CHECK(Page::paintOnlyMismatches == 0);
     return check::finish("webview");
 }

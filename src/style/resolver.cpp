@@ -140,6 +140,24 @@ void noteHasKeys(const css::Selector& sel, std::vector<std::uint32_t>& keys, boo
     }
 }
 
+/// What the arguments of the :has() in the selector read of an element: the classes (featureHash) and the attributes
+/// (lower case). A change of another class or attribute changes no :has().
+void noteHasArguments(const css::Selector& sel, bool inside, std::vector<std::uint32_t>& classes, std::vector<std::string>& attributes)
+{
+    for (const css::Compound& c : sel.compounds)
+        for (const css::SimpleSelector& s : c.simples) {
+            if (inside) {
+                if (s.match == css::Match::Class)
+                    classes.push_back(css::featureHash('.', s.name.view()));
+                else if (s.match >= css::Match::AttrExists && s.match <= css::Match::AttrSubstring)
+                    attributes.push_back(asciiLower(s.name.view()));
+            }
+            if (s.list)
+                for (const css::Selector& inner : *s.list)
+                    noteHasArguments(inner, inside || s.pseudo == css::Pseudo::Has, classes, attributes);
+        }
+}
+
 void noteAttributes(const css::Selector& sel, std::vector<std::string>& names)
 {
     for (const css::Compound& c : sel.compounds)
@@ -3068,6 +3086,8 @@ struct StyleResolver::Impl
     bool usesHas = false;
     std::vector<std::uint32_t> hasKeys;  ///< noteHasKeys
     bool hasUnkeyed = false, hasSiblings = false;
+    std::vector<std::uint32_t> hasArgClasses;  ///< noteHasArguments
+    std::vector<std::string> hasArgAttributes;
     /// The sheets of the shadow trees: they live as long as the rules that point into them.
     std::vector<std::shared_ptr<css::StyleSheet>> shadowSheets;
     // The last results of computeVars: an element with the same custom declarations (in cascade order) and the same
@@ -3217,6 +3237,7 @@ struct StyleResolver::Impl
                 if (hasHas(sel)) {
                     usesHas = true;
                     noteHasKeys(sel, hasKeys, hasUnkeyed, hasSiblings);
+                    noteHasArguments(sel, false, hasArgClasses, hasArgAttributes);
                 }
                 RuleRef ref{&sel, &rule, order++, index, userAgent};
                 ref.layer = layerIds[rule.layer];
@@ -4315,6 +4336,35 @@ bool StyleResolver::usesHas() const
     return impl_->usesHas;
 }
 
+bool StyleResolver::hasReadsAttribute(std::string_view name) const
+{
+    const Impl& m = *impl_;
+    return m.usesHas && std::any_of(m.hasArgAttributes.begin(), m.hasArgAttributes.end(),
+                                    [&](const std::string& a) { return equalsIgnoringCase(a, name); });
+}
+
+bool StyleResolver::hasReadsClass(std::string_view before, std::string_view now) const
+{
+    const Impl& m = *impl_;
+    if (!m.usesHas)
+        return false;
+    if (hasReadsAttribute("class"))
+        return true;
+    for (std::string_view list : {before, now})
+        for (std::size_t i = 0; i < list.size();) {
+            while (i < list.size() && (list[i] == ' ' || list[i] == '\t' || list[i] == '\n' || list[i] == '\r' || list[i] == '\f'))
+                ++i;
+            std::size_t end = i;
+            while (end < list.size() && !(list[end] == ' ' || list[end] == '\t' || list[end] == '\n' || list[end] == '\r' || list[end] == '\f'))
+                ++end;
+            if (end > i && std::find(m.hasArgClasses.begin(), m.hasArgClasses.end(), css::featureHash('.', list.substr(i, end - i))) !=
+                               m.hasArgClasses.end())
+                return true;
+            i = end;
+        }
+    return false;
+}
+
 Element* StyleResolver::hasRoot(Element& element) const
 {
     const Impl& m = *impl_;
@@ -4447,6 +4497,129 @@ bool validateStyleValue(PropertyId id, const Token* tokens, std::size_t count)
 }
 
 void registerStyleValidator() { css::setValueValidator(&validateStyleValue); }
+
+namespace {
+
+bool sameText(const char* a, const char* b) { return a == b || (a && b && std::strcmp(a, b) == 0); }
+
+/// The same length; `now` then gets the expression of `before` (the same terms at another place of the arena).
+bool sameLength(Length& now, const Length& before)
+{
+    if (now.kind != before.kind || now.px != before.px || now.percent != before.percent)
+        return false;
+    if (now.expr != before.expr) {
+        const css::LengthExpression* x = now.expr;
+        const css::LengthExpression* y = before.expr;
+        if (!x || !y || x->op != y->op || x->count != y->count || std::memcmp(x->px, y->px, sizeof x->px) != 0 ||
+            std::memcmp(x->percent, y->percent, sizeof x->percent) != 0)
+            return false;
+        now.expr = before.expr;
+    }
+    return true;
+}
+
+bool sameTracks(const GridTrackList* a, const GridTrackList* b)
+{
+    if (a == b)
+        return true;
+    if (!a || !b || a->count != b->count || a->autoRepeatAt != b->autoRepeatAt || a->autoRepeatCount != b->autoRepeatCount ||
+        a->nameCount != b->nameCount)
+        return false;
+    for (std::uint16_t i = 0; i < a->count; ++i) {
+        const GridTrack& x = a->tracks[i];
+        const GridTrack& y = b->tracks[i];
+        if (x.kind != y.kind || x.value != y.value || x.minKind != y.minKind || x.minValue != y.minValue || x.hasMin != y.hasMin)
+            return false;
+        if (x.length != y.length) {
+            if (!x.length || !y.length)
+                return false;
+            Length copy = *x.length;
+            if (!sameLength(copy, *y.length))
+                return false;
+        }
+    }
+    for (std::uint16_t i = 0; i < a->nameCount; ++i)
+        if (a->names[i].line != b->names[i].line || !sameText(a->names[i].name, b->names[i].name))
+            return false;
+    return true;
+}
+
+}  // namespace
+
+bool sameLayout(const ComputedStyle& before, const ComputedStyle& now)
+{
+    static_assert(std::is_trivially_copyable<ComputedStyle>::value, "sameLayout compares the bytes of the styles");
+    // `now` with the values of `before` for all that layout does not read; then the two must be the same bytes.
+    // (A field that this list does not name counts for layout: a new field is safe by default.)
+    ComputedStyle t = now;
+    const ComputedStyle& a = before;
+    t.color = a.color;
+    t.cursor = a.cursor;
+    t.pointerEventsNone = a.pointerEventsNone;
+    t.userSelectNone = a.userSelectNone;
+    t.textShadow = a.textShadow;
+    t.svg = a.svg;
+    t.vars = a.vars;
+    t.opacity = a.opacity;
+    for (int i = 0; i < 4; ++i)
+        t.borderColor[i] = a.borderColor[i];
+    t.outlineWidth = a.outlineWidth;
+    t.outlineStyle = a.outlineStyle;
+    t.outlineColor = a.outlineColor;
+    t.outlineOffset = a.outlineOffset;
+    t.backgroundColor = a.backgroundColor;
+    t.backgroundImage = a.backgroundImage;
+    t.backgroundRepeat = a.backgroundRepeat;
+    t.backgroundPositionX = a.backgroundPositionX;
+    t.backgroundPositionY = a.backgroundPositionY;
+    t.backgroundSizeKind = a.backgroundSizeKind;
+    t.backgroundSizeW = a.backgroundSizeW;
+    t.backgroundSizeH = a.backgroundSizeH;
+    t.backgroundClip = a.backgroundClip;
+    t.textDecorationLine = a.textDecorationLine;
+    t.textDecorationColor = a.textDecorationColor;
+    t.textDecorationColorCurrent = a.textDecorationColorCurrent;
+    t.decorationsInEffect = a.decorationsInEffect;
+    t.decorationColorInEffect = a.decorationColorInEffect;
+    t.boxShadow = a.boxShadow;
+    t.animationName = a.animationName;
+    t.animationFillMode = a.animationFillMode;
+    t.animationIterationCount = a.animationIterationCount;
+    t.animationDuration = a.animationDuration;
+    t.animationDelay = a.animationDelay;
+    t.animationTiming = a.animationTiming;
+    t.animationDirection = a.animationDirection;
+    t.animationPlayState = a.animationPlayState;
+    t.transitionProperty = a.transitionProperty;
+    t.transitionDuration = a.transitionDuration;
+    t.transitionDelay = a.transitionDelay;
+    t.transitionTiming = a.transitionTiming;
+    t.font = a.font;
+    // Text and lists that layout reads: the same content in another place of the arena is the same value.
+    for (const char* ComputedStyle::* text :
+         {&ComputedStyle::fontFamily, &ComputedStyle::listStyleString, &ComputedStyle::listStyleImage, &ComputedStyle::fontFeatures,
+          &ComputedStyle::fontVariantNumeric, &ComputedStyle::fontVariations, &ComputedStyle::gridAreas,
+          &ComputedStyle::gridColumnStartName, &ComputedStyle::gridColumnEndName, &ComputedStyle::gridRowStartName,
+          &ComputedStyle::gridRowEndName, &ComputedStyle::content, &ComputedStyle::contentImage, &ComputedStyle::containerName})
+        if (sameText(t.*text, a.*text))
+            t.*text = a.*text;
+    for (Length ComputedStyle::* length :
+         {&ComputedStyle::textIndent, &ComputedStyle::top, &ComputedStyle::right, &ComputedStyle::bottom, &ComputedStyle::left,
+          &ComputedStyle::width, &ComputedStyle::height, &ComputedStyle::minWidth, &ComputedStyle::minHeight, &ComputedStyle::maxWidth,
+          &ComputedStyle::maxHeight, &ComputedStyle::verticalAlignLength, &ComputedStyle::flexBasis, &ComputedStyle::rowGap,
+          &ComputedStyle::columnGap, &ComputedStyle::transformOriginX, &ComputedStyle::transformOriginY})
+        sameLength(t.*length, a.*length);
+    for (int i = 0; i < 4; ++i) {
+        sameLength(t.margin[i], a.margin[i]);
+        sameLength(t.padding[i], a.padding[i]);
+        sameLength(t.radius[i], a.radius[i]);
+    }
+    for (const GridTrackList* ComputedStyle::* list :
+         {&ComputedStyle::gridColumns, &ComputedStyle::gridRows, &ComputedStyle::gridAutoColumns, &ComputedStyle::gridAutoRows})
+        if (sameTracks(t.*list, a.*list))
+            t.*list = a.*list;
+    return std::memcmp(&t, &a, sizeof t) == 0;
+}
 
 void inheritStyle(ComputedStyle& style, const ComputedStyle& parent)
 {

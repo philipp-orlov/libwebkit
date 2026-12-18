@@ -479,7 +479,13 @@ void Element::setState(ElementState s, bool on)
     if (next == state_)
         return;
     state_ = next;
-    document().stateChanged(*this);
+    // The states of the pointer and the focus change often, and most elements have no rule for them: when no
+    // selector read the state of this element, no style can change, and the page only draws again.
+    const std::uint16_t frequent = StateHover | StateActive | StateFocus | StateFocusVisible | StateFocusWithin;
+    if (s & frequent)
+        document().pointerStateChanged(*this, (statesRead_ & s) != 0, (statesReadInHas_ & s) != 0);
+    else
+        document().stateChanged(*this);
 }
 
 void Element::addParsedAttribute(Atom name, std::string_view value)

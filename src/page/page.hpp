@@ -75,6 +75,11 @@ public:
     float pageScrollX = 0, pageScrollY = 0;
     LayoutResult layoutResult;
     std::uint64_t fullStylePasses = 0;  ///< the passes that computed every style of the document
+    std::uint64_t layoutPasses = 0;     ///< the layouts: each makes all boxes again
+    std::uint64_t paintOnlyUpdates = 0; ///< the style changes that kept the boxes (only what the painter reads changed)
+    /// For tests: after each update that kept the boxes, make the layout too and compare the two display lists.
+    static bool verifyPaintOnly;
+    static std::uint64_t paintOnlyMismatches;
     const DisplayList& paint();
     Document* currentDocument() { return doc_.get(); }
 
@@ -156,6 +161,7 @@ public:
     void attributeChanged(Element& element, Atom name, const std::string* oldValue) override;
     void characterDataChanged(CharacterData& node, const std::string& oldValue) override;
     void stateChanged(Element& element) override;
+    void pointerStateChanged(Element& element, bool read, bool readInHas) override;
     void styleSheetsChanged(Node& scope) override;
 
     /// A change that needs a new frame (style, layout and paint).
@@ -342,10 +348,32 @@ private:
     std::size_t fullStyleBytes_ = 0;  ///< the style arena after the last full pass
     /// The elements to compute again with the elements below them, after changes since the last style pass: with the
     /// attribute when only the element's style attribute (or an SVG attribute) changed; and the count of those changes.
-    std::vector<std::pair<Ref<Element>, Atom>> styleChanged_;
+    struct StyleChange
+    {
+        Ref<Element> element;
+        Atom attribute;
+        bool noHas;  ///< no :has() of an element above reads what changed
+    };
+    std::vector<StyleChange> styleChanged_;
     std::uint64_t styleChanges_ = 0;
     /// Note a change below `root` (null: compute the document again).
-    void restyleBelow(Element* root, Atom attribute = Atom());
+    /// `styleOnly`: the change can change boxes only through the styles (a class, a style attribute, :hover).
+    void restyleBelow(Element* root, Atom attribute = Atom(), bool styleOnly = false, bool noHas = false);
+    /// All changes since the last style pass were `styleOnly`.
+    bool styleOnly_ = true;
+    /// The styles that restyleChanged replaced, for keepBoxes.
+    struct OldStyle
+    {
+        Ref<Element> element;
+        const ComputedStyle* style;
+        const ComputedStyle* before;
+        const ComputedStyle* after;
+    };
+    std::vector<OldStyle> oldStyles_;
+    /// After restyleChanged: when no new style needs a new layout, the boxes stay and get the new styles. False: no
+    /// box changed, and the layout must run.
+    bool keepBoxes();
+    bool verifyPending_ = false;
     /// A node with its subtree went into `parent` or out of it.
     void treeChanged(Node& node, Node& parent);
     /// The changes since the last style pass to nodes out of the document: they change no style and no box.

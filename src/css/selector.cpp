@@ -658,15 +658,21 @@ bool matchFrom(const Selector& s, int k, const Element& e, const MatchContext& c
 bool matchPseudo(const SimpleSelector& s, const Element& e, const MatchContext& ctx)
 {
     switch (s.pseudo) {
+    // (The element notes each state that a selector reads: a change of another state changes no style.)
     case Pseudo::Hover:
+        e.noteStateRead(StateHover, ctx.insideHas);
         return e.state() & StateHover;
     case Pseudo::Active:
+        e.noteStateRead(StateActive, ctx.insideHas);
         return e.state() & StateActive;
     case Pseudo::Focus:
+        e.noteStateRead(StateFocus, ctx.insideHas);
         return e.state() & StateFocus;
     case Pseudo::FocusVisible:
+        e.noteStateRead(StateFocusVisible, ctx.insideHas);
         return e.state() & StateFocusVisible;
     case Pseudo::FocusWithin:
+        e.noteStateRead(StateFocus | StateFocusWithin, ctx.insideHas);
         return e.state() & (StateFocus | StateFocusWithin);
     case Pseudo::Visited:
         return false;
@@ -762,6 +768,7 @@ bool matchPseudo(const SimpleSelector& s, const Element& e, const MatchContext& 
     case Pseudo::Has: {
         MatchContext inner = ctx;
         inner.scope = &e;
+        inner.insideHas = true;
         for (Node* n = e.firstChild(); n; n = n->traverseNext(&e))
             if (Element* d = toElement(n); d && matchesAny(*s.list, *d, inner))
                 return true;

@@ -91,6 +91,10 @@ public:
     /// of the highest element at or above it (or of an earlier sibling of one) that a compound with :has() can match.
     /// Null: compute the document again (a compound with :has() has no id, class or tag, or the root matches).
     Element* hasRoot(Element& element) const;
+    /// Can the argument of a :has() read the classes of the lists (the class attribute before and after a change)? The
+    /// attribute?
+    bool hasReadsClass(std::string_view before, std::string_view now) const;
+    bool hasReadsAttribute(std::string_view name) const;
     /// Compute `element` and the elements below it in the flat tree again, after a change in them. The other styles
     /// stay; the old ones stay in the arena too. False when the element is the root: then compute the document again.
     bool resolveSubtree(Element& element);
@@ -109,6 +113,10 @@ private:
 
 /// Copy the inherited properties of `parent` into `style` (anonymous boxes of layout).
 void inheritStyle(ComputedStyle& style, const ComputedStyle& parent);
+/// True when the boxes of a layout that was made with `before` are right for `now` too: the two styles differ at most
+/// in what the painter and the pointer read (colors, backgrounds, shadows, outlines, opacity, decorations, the cursor).
+/// False when in doubt.
+bool sameLayout(const ComputedStyle& before, const ComputedStyle& now);
 
 /// Is the value valid for the longhand? (Registered with the CSS parser.)
 bool validateStyleValue(css::PropertyId id, const css::Token* tokens, std::size_t count);
