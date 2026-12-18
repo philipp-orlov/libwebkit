@@ -470,6 +470,13 @@ int main()
                     x = item.x;
             CHECK(x == 198);
         }
+        // The static position of a positioned box after inline content: a block starts below the line at the left edge,
+        // an inline box stays in the line.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"position:relative;font:20px/30px Menlo\">ab<div id=sp1 style=\"position:absolute;width:5px;height:5px\"></div>"
+                            "<span id=sp2 style=\"position:absolute;width:5px;height:5px\"></span></div>"
+                            "<div style=\"position:relative;font:20px/30px Menlo\"><div id=sp3 style=\"position:absolute;width:5px;height:5px\"></div>ab</div>';"
+                            "[sp1, sp2, sp3].map((e) => e.offsetLeft + ' ' + e.offsetTop).join()"),
+                 std::string("\"0 30,20 0,0 0\""));
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),

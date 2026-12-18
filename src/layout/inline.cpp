@@ -566,12 +566,14 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
             addFragment(ctx, runBox, f);
             runBox = nullptr;
         };
+        bool seenContent = false;  // text or an atomic box is before this place on the line
         for (std::size_t pi = 0; pi < placed.size(); ++pi) {
             const Placed& p = placed[pi];
             const Item& it = items[p.item];
             const float ix = left + p.x;
             switch (it.type) {
             case Item::Text: {
+                seenContent = seenContent || !it.space;
                 if (p.item >= last && it.space) {
                     // A hanging space: part of the run but no width.
                     if (runBox == it.box && runEnd == it.start)
@@ -624,6 +626,7 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
             }
             case Item::Atomic: {
                 flushRun();
+                seenContent = true;
                 LayoutBox* a = it.box;
                 // Into the frame of the atomic box's parent: inline boxes share b's frame.
                 a->x = ix + a->margin[3];
@@ -634,12 +637,18 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                     a->y = originY + y + lineHeight - a->h - a->margin[2];
                 break;
             }
-            case Item::OutOfFlow:
+            case Item::OutOfFlow: {
                 flushRun();
-                it.box->staticX = ix;
-                it.box->staticY = originY + y;
+                // A box that was block-level before it was positioned would start a new block: at the left edge,
+                // below the line when the line has content before the box.
+                const Display d = it.box->style->originalDisplay;
+                const bool inlineLevel = d == Display::Inline || d == Display::InlineBlock || d == Display::InlineFlex ||
+                                         d == Display::InlineGrid || d == Display::InlineTable;
+                it.box->staticX = inlineLevel ? ix : originX;
+                it.box->staticY = originY + y + (inlineLevel || !seenContent ? 0 : lineHeight);
                 addPositioned(ctx, it.box);
                 break;
+            }
             default:
                 break;
             }
