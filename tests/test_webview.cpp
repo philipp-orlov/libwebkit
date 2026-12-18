@@ -490,6 +490,19 @@ int main()
                             "<tr><td id=tc5><div style=\"height:10px;width:5px\"></div></td></tr></table>';"
                             "[tc1.offsetHeight, tc2.offsetHeight, tc3.getBoundingClientRect().top - tc2.getBoundingClientRect().top, tc4.offsetHeight, tc5.offsetHeight].join()"),
                  std::string("\"30,60,25,60,30\""));
+        // text-overflow: ellipsis cuts the text of a line that does not fit (the scroll width stays); -webkit-line-clamp
+        // ends the text at its last line.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=te style=\"font:10px/10px Menlo;width:50px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis\">abcdefghijklmnopqrst</div>"
+                            "<div id=tl style=\"font:10px/10px Menlo;width:50px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden\">"
+                            "<p style=\"margin:0\">aaaa bbbb cccc dddd eeee</p><p style=\"margin:0\">ffff</p></div>';"
+                            "[te.scrollWidth, te.offsetHeight, tl.offsetHeight].join()"),
+                 std::string("\"100,10,20\""));
+        {
+            const std::string painted = view.displayList().text;
+            CHECK(painted.find("abcdefghi\xE2\x80\xA6") != std::string::npos && painted.find("abcdefghij") == std::string::npos);
+            CHECK(painted.find("cccc dddd\xE2\x80\xA6") != std::string::npos && painted.find("eeee") == std::string::npos &&
+                  painted.find("ffff") == std::string::npos);
+        }
         // caption-side on the caption itself: the caption is below the rows.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=cf style=\"display:table\"><div id=cr style=\"height:20px;width:30px\"></div>"
                             "<div id=cc style=\"display:table-caption;caption-side:bottom;height:10px\"></div></div>';"

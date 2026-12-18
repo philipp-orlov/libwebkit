@@ -1348,6 +1348,7 @@ bool display(Ctx& c, const Token* t, std::size_t n)
     if (k < 0)
         return false;
     c.s.display = map[k];
+    c.s.webkitBox = k == 23 || k == 24;
     return true;
 }
 
@@ -2314,7 +2315,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
         return;
     }
     switch (id) {
-    case P::Display: d.display = s.display; break;
+    case P::Display: d.display = s.display, d.webkitBox = s.webkitBox; break;
     case P::Position: d.position = s.position; break;
     case P::Float: d.floating = s.floating; break;
     case P::Clear: d.clear = s.clear; break;
@@ -3931,6 +3932,9 @@ struct StyleResolver::Impl
 
     void finish(const Element& element, ComputedStyle& s, const ComputedStyle& parent, bool isRoot, bool pseudo)
     {
+        // -webkit-box with -webkit-line-clamp: a block, the vertical box whose lines the clamp counts.
+        if (s.webkitBox && s.lineClamp > 0)
+            s.display = s.display == Display::InlineFlex ? Display::InlineBlock : Display::FlowRoot;
         s.originalDisplay = s.display;
         if (s.isOutOfFlow())
             s.floating = FloatType::None;

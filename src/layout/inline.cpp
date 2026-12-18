@@ -264,6 +264,11 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
     builder.walk(b);
     b->lineCount = 0;
     b->lines = nullptr;
+    if (ctx.clampLines == 0) {
+        // After the last line of -webkit-line-clamp: no lines.
+        contentHeight = 0;
+        return;
+    }
 
     const ComputedStyle& cs = *b->style;
     const Metrics strut = metricsOf(ctx, cs);
@@ -552,6 +557,12 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
         std::vector<std::pair<LayoutBox*, float>> starts;
         for (LayoutBox* o : open)
             starts.emplace_back(o, left);
+        // (The fragments of the line, in order, for an ellipsis at its end.)
+        std::vector<std::pair<LayoutBox*, std::uint32_t>> lineFragments;
+        auto emit = [&](LayoutBox* box, const Fragment& f) {
+            addFragment(ctx, box, f);
+            lineFragments.emplace_back(box, box->fragmentCount - 1);
+        };
         // Merge runs of text items of one box into one fragment (not when justified).
         LayoutBox* runBox = nullptr;
         float runX = 0, runW = 0, runShift = 0;
@@ -568,7 +579,7 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
             f.h = m.ascent + m.descent;
             f.start = runStart;
             f.length = runEnd - runStart;
-            addFragment(ctx, runBox, f);
+            emit(runBox, f);
             runBox = nullptr;
         };
         bool seenContent = false;  // text or an atomic box is before this place on the line
@@ -625,7 +636,7 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                 f.h = m.ascent + m.descent + ib->padding[0] + ib->border[0] + ib->padding[2] + ib->border[2];
                 f.first = first;
                 f.last = true;
-                addFragment(ctx, ib, f);
+                emit(ib, f);
                 open.erase(std::remove(open.begin(), open.end(), ib), open.end());
                 break;
             }
@@ -671,10 +682,85 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
             f.h = m.ascent + m.descent + ib->padding[0] + ib->border[0] + ib->padding[2] + ib->border[2];
             f.first = std::find(open.begin(), open.end(), ib) == open.end();
             f.last = false;
-            addFragment(ctx, ib, f);
+            emit(ib, f);
             if (std::find(open.begin(), open.end(), ib) == open.end())
                 open.push_back(ib);
         }
+        // An ellipsis at the end of the line: the text does not fit a box with text-overflow: ellipsis, or the line
+        // is the last that -webkit-line-clamp lets through and content follows it.
+        bool clamped = false;
+        if (ctx.clampLines > 0 && --ctx.clampLines == 0) {
+            std::size_t rest = lineEnd;
+            while (rest < items.size() && (items[rest].type == Item::Break || (items[rest].type == Item::Text && items[rest].space)))
+                ++rest;
+            clamped = rest < items.size();
+        }
+        const float limit = originX + lineRight;
+        if (!cs.rtl && (clamped || (cs.textOverflow == TextOverflow::Ellipsis && cs.overflowX != Overflow::Visible && left + used > limit + 0.5f))) {
+            static const char kEllipsis[] = "\xE2\x80\xA6";
+            // The text fragment that gets the ellipsis: the first that crosses the limit, else (a clamp) the last.
+            std::size_t target = lineFragments.size();
+            for (std::size_t k = 0; k < lineFragments.size(); ++k) {
+                const auto& [box, index] = lineFragments[k];
+                if (box->kind != BoxKind::Text)
+                    continue;
+                if (target == lineFragments.size() || clamped)
+                    target = k;
+                if (box->fragments[index].x + box->fragments[index].w > limit + 0.5f) {
+                    target = k;
+                    break;
+                }
+            }
+            if (target < lineFragments.size() &&
+                (clamped || lineFragments[target].first->fragments[lineFragments[target].second].x +
+                                    lineFragments[target].first->fragments[lineFragments[target].second].w > limit + 0.5f)) {
+                LayoutBox* box = lineFragments[target].first;
+                Fragment& f = box->fragments[lineFragments[target].second];
+                platform::Font* font = fontFor(*box->style, ctx.platform);
+                const float ellipsisWidth = font ? measureText(*font, kEllipsis, *box->style) : 0;
+                // The longest start of the text that fits with the ellipsis (cut between characters, no space at its end).
+                const float fullEnd = f.x + f.w;
+                std::uint32_t length = f.length;
+                float width = f.w;
+                while (length > 0 && f.x + width + ellipsisWidth > limit + 0.5f) {
+                    --length;
+                    while (length > 0 && (static_cast<unsigned char>(box->text[f.start + length]) & 0xC0) == 0x80)
+                        --length;
+                    width = font ? measureText(*font, std::string_view(box->text + f.start, length), *box->style) : 0;
+                }
+                while (length > 0 && box->text[f.start + length - 1] == ' ') {
+                    --length;
+                    width = font ? measureText(*font, std::string_view(box->text + f.start, length), *box->style) : 0;
+                }
+                f.length = length;
+                f.w = width + ellipsisWidth;
+                f.ellipsis = true;
+                const float end = f.x + f.w;
+                // What follows the ellipsis does not show; an inline box ends with it.
+                for (std::size_t k = 0; k < lineFragments.size(); ++k) {
+                    Fragment& other = lineFragments[k].first->fragments[lineFragments[k].second];
+                    if (lineFragments[k].first->kind != BoxKind::Text) {
+                        if (other.x + other.w > end)
+                            other.w = std::max(0.f, end - other.x);
+                    } else if (k > target) {
+                        other.length = 0;
+                        if (clamped)
+                            other.w = 0;
+                    }
+                }
+                // Text that text-overflow cuts still counts for the scroll width: an empty fragment at its end.
+                if (!clamped) {
+                    Fragment tail = f;
+                    tail.x = fullEnd;
+                    tail.w = 0;
+                    tail.length = 0;
+                    tail.ellipsis = false;
+                    addFragment(ctx, box, tail);
+                }
+            }
+        }
+        if (ctx.clampLines == 0)
+            lineEnd = items.size();
         lines.push_back(LineBox{originY + y, lineHeight, originY + baseline, lineLeft, lineRight - lineLeft});
         y += lineHeight;
         if (breakClear != Clear::None)

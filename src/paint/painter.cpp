@@ -854,6 +854,12 @@ private:
             // Trailing spaces draw nothing.
             while (!t.empty() && t.back() == ' ' && !s.preservesSpaces())
                 t.remove_suffix(1);
+            std::string withEllipsis;
+            if (f.ellipsis) {
+                withEllipsis.assign(t);
+                withEllipsis += "\xE2\x80\xA6";
+                t = withEllipsis;
+            }
             if (t.empty())
                 continue;
             if (s.textShadow) {

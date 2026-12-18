@@ -437,6 +437,7 @@ struct ComputedStyle
     const Transform* scale = nullptr;
     Length transformOriginX = Length::pct(50), transformOriginY = Length::pct(50);  ///< in the border box
     TextOverflow textOverflow = TextOverflow::Clip;
+    bool webkitBox = false;  ///< display: -webkit-box (laid out as flex; as a block when -webkit-line-clamp counts its lines)
     ObjectFit objectFit = ObjectFit::Fill;
     float aspectRatio = 0;
     bool tableLayoutFixed = false;

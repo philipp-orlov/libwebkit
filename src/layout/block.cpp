@@ -63,6 +63,20 @@ void placeFloat(LayoutContext&, LayoutBox* c, FloatContext& floats, float contai
 
 void layoutBlock(LayoutContext& ctx, LayoutBox* b, const Space& space)
 {
+    // -webkit-line-clamp: the lines in the box are counted, and layout makes no more than that many.
+    struct Restore
+    {
+        int& value;
+        int old;
+        bool set;
+        ~Restore()
+        {
+            if (set)
+                value = old;
+        }
+    } restoreClamp{ctx.clampLines, ctx.clampLines, !b->anonymous && b->style->webkitBox && b->style->lineClamp > 0};
+    if (restoreClamp.set)
+        ctx.clampLines = b->style->lineClamp;
     computeWidth(ctx, b, space);
     const bool bfc = establishesBfc(ctx, b);
     b->bfcRoot = bfc;

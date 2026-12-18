@@ -58,6 +58,7 @@ struct Fragment
     std::uint32_t start;   ///< text: byte range in the box's text
     std::uint32_t length;
     bool first, last;    ///< inline boxes: the start and the end of the box are on this fragment
+    bool ellipsis;       ///< text: an ellipsis follows it (text-overflow, -webkit-line-clamp); it is in the width
 };
 
 struct LineBox

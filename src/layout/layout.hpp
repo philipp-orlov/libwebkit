@@ -92,6 +92,7 @@ struct LayoutContext
     float viewportHeight;
     LayoutBox* root = nullptr;
     std::uint32_t boxLayouts = 0;
+    int clampLines = -1;  ///< the lines that -webkit-line-clamp still lets through; -1: no clamp
 };
 
 /// What a box is laid out in.
