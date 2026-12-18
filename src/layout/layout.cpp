@@ -671,7 +671,8 @@ bool anySticky(const LayoutBox* b)
 void relativeOffsets(LayoutBox* b, float cbWidth, float cbHeight)
 {
     for (; b; b = b->next) {
-        if (b->style && !b->anonymous && b->style->position == Position::Relative) {
+        // (A text box has the style of its element, which moves with its own box.)
+        if (b->style && !b->anonymous && b->kind != BoxKind::Text && b->style->position == Position::Relative) {
             const ComputedStyle& s = *b->style;
             if (s.left.isSpecified())
                 b->x += s.left.resolve(cbWidth, 0);

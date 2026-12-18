@@ -461,6 +461,15 @@ int main()
                             "<div id=bb2 style=\"display:inline-flex\"><i style=\"box-sizing:border-box;width:5px;height:0;padding:0 4px\"></i></div>';"
                             "[bb1.getBoundingClientRect().width, bb2.getBoundingClientRect().width].join()"),
                  std::string("\"8,8\""));
+        // The text of a relatively positioned inline-block moves with its box, one time.
+        {
+            eval(view, "document.body.innerHTML = '<div style=\"display:inline-block;position:relative;left:190px;top:30px\">moved</div>'; 0");
+            float x = -1;
+            for (const DisplayItem& item : view.displayList().items)
+                if (item.kind == DisplayItem::Kind::Text)
+                    x = item.x;
+            CHECK(x == 198);
+        }
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),
