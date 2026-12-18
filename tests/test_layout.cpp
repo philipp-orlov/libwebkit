@@ -591,6 +591,20 @@ int main()
         CHECK_EQ(clips, "5,5 10x10;0,0 100x100;");
     }
     {
+        // A meter: a 12px bar; green in the best part of its range, yellow next to it, red after that. A color field
+        // shows the color of its value.
+        Page p("<style>body{margin:0}</style><meter value=.9 low=.3 high=.8 optimum=.9></meter><meter value=.5 low=.3 high=.8 optimum=.9></meter>"
+               "<meter value=.2 low=.3 high=.8 optimum=.9></meter><input type=color value='#3366cc'>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string colors;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Rect && item.color.a == 255 && item.color.r != 229 && item.h <= 19)
+                colors += std::to_string(item.color.r) + "," + std::to_string(item.color.g) + "," + std::to_string(item.color.b) + "/" +
+                          std::to_string(int(item.h)) + " ";
+        CHECK_EQ(colors, "52,199,89/12 255,204,0/12 255,59,48/12 51,102,204/19 ");
+    }
+    {
         // clip-path="url(#id)" in SVG: a clip to the shapes of the <clipPath>, around the element; the shapes draw nothing.
         Page p("<style>body{margin:0}</style><svg width=100 height=100><clipPath id=c><rect x=10 y=10 width=20 height=20 />"
                "<circle cx=60 cy=60 r=10 /></clipPath><rect width=100 height=100 clip-path='url(#c)' /><rect width=5 height=5 /></svg>");
