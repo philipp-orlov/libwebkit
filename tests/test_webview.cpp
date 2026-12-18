@@ -1354,6 +1354,15 @@ int main()
                                 "[bottom(l1) - bottom(l2), bottom(l1) - bottom(l3)].join()"),
                      std::string("\"0,7\""));
             eval(view, "lb.remove(); 0");
+            // A text field that is taller than its text has the text in its middle (the baseline is below the middle).
+            eval(view, "document.body.insertAdjacentHTML('beforeend', '<input id=tall value=mid "
+                       "style=\"position:fixed;left:300px;top:300px;height:60px;margin:0;font:16px sans-serif\">'); 0");
+            float baseline = 0;
+            for (const DisplayItem& item : view.displayList().items)
+                if (item.kind == DisplayItem::Kind::Text && item.x > 300 && item.x < 320)
+                    baseline = item.y;
+            CHECK(baseline > 332 && baseline < 342);
+            eval(view, "tall.remove(); 0");
         }
         CHECK_EQ(eval(view, "c.scrollTop = 50; s.getBoundingClientRect().top - c.getBoundingClientRect().top"), std::string("1"));
         CHECK(thumbs() == 1);

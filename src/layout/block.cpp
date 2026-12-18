@@ -138,8 +138,8 @@ void layoutBlock(LayoutContext& ctx, LayoutBox* b, const Space& space)
     if (ratioHeight >= 0)  // (content that does not fit makes the box taller, unless it scrolls or clips)
         h = b->style->overflowY == Overflow::Visible ? std::max(ratioHeight, h) : ratioHeight;
     b->h = clampHeight(b, h, space.height);
-    if (b->control == Control::Button && b->element && b->element->hasTag(names::button)) {
-        // A <button> that is taller than its content has the content in its middle.
+    if (b->control == Control::Button || b->control == Control::TextField) {
+        // A button or a text field that is taller than its content has the content in its middle.
         const float dy = (b->h - verticalExtras(b) - contentHeight) / 2;
         if (dy > 0) {
             shiftContent(b, dy);
