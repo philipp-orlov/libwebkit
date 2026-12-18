@@ -525,6 +525,15 @@ int main()
             CHECK(painted.find("cccc dddd\xE2\x80\xA6") != std::string::npos && painted.find("eeee") == std::string::npos &&
                   painted.find("ffff") == std::string::npos);
         }
+        // The rules of a sheet: their kinds, their style and the rules in them; a change of a rule restyles the page.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<style id=crs>.x { color: red } @media (min-width: 1px) { #crp { left: 5px } .y { top: 0 } }"
+                            " @keyframes k { from { opacity: 0 } to { opacity: 1 } }</style><p id=crp style=\"position:relative\"></p>';"
+                            "(() => { const r = crs.sheet.cssRules, out = [r.length, r[0] instanceof CSSStyleRule, r[0].style.color, r[1] instanceof CSSMediaRule,"
+                            "r[1].conditionText, r[1].cssRules.length, r[1].cssRules[0].selectorText, r[2].name, r[2].cssRules[1].keyText, getComputedStyle(crp).left];"
+                            "r[1].cssRules[0].style.left = '8px'; out.push(getComputedStyle(crp).left);"
+                            "r[1].insertRule('#crp { top: 3px }', 2); out.push(getComputedStyle(crp).top, r[1].cssRules.length);"
+                            "r[0].selectorText = '#crp'; out.push(getComputedStyle(crp).color); return out.join() })()"),
+                 std::string("\"3,true,red,true,(min-width: 1px),2,#crp,k,100%,5px,8px,3px,3,rgb(255, 0, 0)\""));
         // getBoundingClientRect gives the box as its transforms and those of the boxes around it show it.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=gta style=\"width:100px;height:50px;transform:rotate(90deg)\"></div>"
                             "<div style=\"width:100px;height:50px;transform:scale(2);transform-origin:0 0\"><div id=gtb style=\"width:10px;height:10px;transform:translateX(5px)\"></div></div>';"

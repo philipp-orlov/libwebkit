@@ -361,14 +361,17 @@ delete global.__newConstructedSheet;
 delete global.__setConstructedSheet;
 delete global.__adoptSheets;
 const sheetOwnerKey = {};
-// A rule of a sheet, from its text.
-const cssRuleOf = (cssText) => cssText[0] === '@' ? { cssText, type: 1 }
-    : { cssText, type: 1, selectorText: cssText.slice(0, cssText.indexOf('{')).trim().replace(/\s+/g, ' ') };
-// The rules of a sheet's text, split at the top level: no comments, and no braces of strings. A statement (@import)
-// ends at its semicolon.
-const cssRulesOf = (text) => {
+// The parts of a sheet's or a block's text, split at the top level: no comments, and no braces of strings. A part is
+// a block ("a { ... }"), or a statement or declaration that ends at its semicolon (or at the end of the text).
+const cssPartsOf = (text) => {
     const list = [];
     let depth = 0, from = 0, kept = '';
+    const add = (end, block) => {
+        const part = (kept + text.slice(from, end)).trim().replace(/;$/, '').trim();
+        if (part) list.push({ text: part, block });
+        kept = '';
+        from = end;
+    };
     for (let i = 0; i < text.length; ++i) {
         const c = text.charCodeAt(i);
         if (c === 47 && text.charCodeAt(i + 1) === 42) {
@@ -382,15 +385,295 @@ const cssRulesOf = (text) => {
             i = j;
         } else if (c === 123) {
             depth++;
-        } else if ((c === 125 && --depth === 0) || (c === 59 && depth === 0)) {
-            const cssText = (kept + text.slice(from, i + 1)).trim();
-            if (c === 125 || cssText[0] === '@') list.push(cssRuleOf(cssText));
-            kept = '';
-            from = i + 1;
+        } else if (c === 125 && --depth === 0) {
+            add(i + 1, true);
+        } else if (c === 59 && depth === 0) {
+            add(i + 1, false);
         }
     }
+    if (depth === 0) add(text.length, false);
     return list;
 };
+// The rules of the CSSOM. A rule keeps the text it came from; its cssText is that text in the usual form, and after a
+// change the sheet takes the new text.
+class CSSRule {
+    get type() { return 0; }
+    get parentStyleSheet() { return this.__sheet; }
+    get parentRule() { return this.__parent; }
+    get cssText() { return this.__serialize(); }
+    set cssText(value) {}
+    // The text for the style pass: as written while nothing changed it.
+    __raw() { return this.__dirty ? this.__serialize() : this.__text; }
+    __touch() {
+        this.__dirty = true;
+        if (this.__parent) this.__parent.__touch();
+        else if (this.__sheet && this.__sheet.__list && this.__sheet.__list.includes(this)) this.__sheet.__sync();
+    }
+    get [Symbol.toStringTag]() { return this.constructor.name; }
+}
+Object.assign(CSSRule, { STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 4, FONT_FACE_RULE: 5, PAGE_RULE: 6,
+    KEYFRAMES_RULE: 7, KEYFRAME_RULE: 8, NAMESPACE_RULE: 10, COUNTER_STYLE_RULE: 11, SUPPORTS_RULE: 12 });
+Object.assign(CSSRule.prototype, { STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 4, FONT_FACE_RULE: 5,
+    PAGE_RULE: 6, KEYFRAMES_RULE: 7, KEYFRAME_RULE: 8, NAMESPACE_RULE: 10, COUNTER_STYLE_RULE: 11, SUPPORTS_RULE: 12 });
+// The declarations of a rule as a CSSStyleDeclaration (that of an element out of the document), which tells the rule
+// of each change.
+const cssRuleStyle = (rule, declarations) => {
+    const style = document.createElement('span').style;
+    style.cssText = declarations;
+    return new Proxy(style, {
+        get(target, key) {
+            const value = target[key];
+            if (typeof value !== 'function') return key === 'parentRule' ? rule : value;
+            return function (...args) {
+                const result = value.apply(target, args);
+                if (key === 'setProperty' || key === 'removeProperty') rule.__touch();
+                return result;
+            };
+        },
+        set(target, key, value) {
+            target[key] = value;
+            rule.__touch();
+            return true;
+        },
+    });
+};
+// The descriptors of @font-face and the like, which are no properties of elements: a plain list.
+const cssDescriptors = (rule, parts) => {
+    const names = [], values = new Map();
+    for (const part of parts) {
+        const colon = part.text.indexOf(':');
+        if (part.block || colon < 0) continue;
+        const name = part.text.slice(0, colon).trim().toLowerCase();
+        if (!values.has(name)) names.push(name);
+        values.set(name, part.text.slice(colon + 1).trim());
+    }
+    const style = {
+        get length() { return names.length; },
+        item(i) { return names[i] ?? ''; },
+        getPropertyValue(name) { return values.get(String(name).toLowerCase()) ?? ''; },
+        getPropertyPriority() { return ''; },
+        setProperty(name, value) {
+            name = String(name).toLowerCase();
+            if (!values.has(name)) names.push(name);
+            values.set(name, String(value));
+            rule.__touch();
+        },
+        removeProperty(name) {
+            name = String(name).toLowerCase();
+            const old = values.get(name) ?? '';
+            if (values.delete(name)) names.splice(names.indexOf(name), 1), rule.__touch();
+            return old;
+        },
+        get cssText() { return names.map(n => n + ': ' + values.get(n) + ';').join(' '); },
+        get parentRule() { return rule; },
+    };
+    for (const [name, key] of [['font-family', 'fontFamily'], ['src', 'src'], ['font-weight', 'fontWeight'], ['font-style', 'fontStyle'],
+        ['font-display', 'fontDisplay'], ['unicode-range', 'unicodeRange'], ['font-stretch', 'fontStretch']])
+        Object.defineProperty(style, key, { get() { return this.getPropertyValue(name); }, set(v) { this.setProperty(name, v); }, enumerable: true });
+    return style;
+};
+const cssIndent = (text) => text.split('\n').map(line => '  ' + line).join('\n');
+// A rule with rules in it.
+class CSSGroupingRule extends CSSRule {
+    get cssRules() {
+        if (!this.__rules) {
+            this.__rules = new CSSRuleList();
+            for (const part of this.__parts)
+                if (part.block || part.text[0] === '@') this.__rules.push(cssRuleOf(part.text, this.__sheet, this));
+        }
+        return this.__rules;
+    }
+    insertRule(rule, index = 0) {
+        const list = this.cssRules;
+        index = Number(index) >>> 0;
+        if (index > list.length) throw new DOMException('The index is not in the allowed range.', 'IndexSizeError');
+        list.splice(index, 0, cssRuleOf(String(rule).trim(), this.__sheet, this));
+        this.__touch();
+        return index;
+    }
+    deleteRule(index) {
+        const list = this.cssRules;
+        index = Number(index) >>> 0;
+        if (index >= list.length) throw new DOMException('The index is not in the allowed range.', 'IndexSizeError');
+        list.splice(index, 1);
+        this.__touch();
+    }
+    __serialize() {
+        const inner = [...this.cssRules].map(rule => cssIndent(rule.cssText)).join('\n');
+        return this.__prelude + ' {' + (inner ? '\n' + inner + '\n' : ' ') + '}';
+    }
+}
+class CSSConditionRule extends CSSGroupingRule {
+    get conditionText() { return this.__prelude.replace(/^@[\w-]+\s*/, ''); }
+}
+class CSSMediaRule extends CSSConditionRule {
+    get type() { return 4; }
+    get media() {
+        const text = this.conditionText, items = text ? text.split(',').map(s => s.trim()) : [];
+        return { mediaText: text, length: items.length, item: (i) => items[i] ?? null, toString: () => text };
+    }
+}
+class CSSSupportsRule extends CSSConditionRule {
+    get type() { return 12; }
+}
+class CSSContainerRule extends CSSConditionRule {
+    get containerName() { const m = /^([\w-]+)\s*\(/.exec(this.conditionText); return m && !/^(not|and|or)$/i.test(m[1]) ? m[1] : ''; }
+    get containerQuery() { return this.conditionText.slice(this.containerName.length).trim(); }
+}
+class CSSLayerBlockRule extends CSSGroupingRule {
+    get name() { return this.__prelude.replace(/^@layer\s*/i, ''); }
+}
+class CSSLayerStatementRule extends CSSRule {
+    get nameList() { return this.__prelude.replace(/^@layer\s*/i, '').split(',').map(s => s.trim()); }
+    __serialize() { return this.__prelude + ';'; }
+}
+class CSSStyleRule extends CSSGroupingRule {
+    get type() { return 1; }
+    get selectorText() { return this.__prelude; }
+    set selectorText(value) {
+        this.__prelude = String(value).trim();
+        this.__touch();
+    }
+    get style() {
+        if (!this.__style)
+            this.__style = cssRuleStyle(this, this.__parts.filter(p => !p.block && p.text[0] !== '@').map(p => p.text).join(';'));
+        return this.__style;
+    }
+    set style(value) { this.style.cssText = value; }
+    __serialize() {
+        const own = this.style.cssText;
+        const inner = [...this.cssRules].map(rule => cssIndent(rule.cssText)).join('\n');
+        return this.__prelude + ' {' + (own ? ' ' + own : '') + (inner ? '\n' + inner + '\n' : ' ') + '}';
+    }
+}
+class CSSKeyframeRule extends CSSRule {
+    get type() { return 8; }
+    get keyText() { return this.__prelude.split(',').map(k => /^from$/i.test(k.trim()) ? '0%' : /^to$/i.test(k.trim()) ? '100%' : k.trim()).join(','); }
+    set keyText(value) {
+        this.__prelude = String(value).trim();
+        this.__touch();
+    }
+    get style() {
+        if (!this.__style) this.__style = cssRuleStyle(this, this.__parts.filter(p => !p.block).map(p => p.text).join(';'));
+        return this.__style;
+    }
+    __serialize() {
+        const own = this.style.cssText;
+        return this.keyText + ' {' + (own ? ' ' + own : '') + ' }';
+    }
+}
+class CSSKeyframesRule extends CSSRule {
+    get type() { return 7; }
+    get name() { return this.__prelude.replace(/^@(-webkit-)?keyframes\s*/i, '').replace(/^["'](.*)["']$/, '$1'); }
+    set name(value) {
+        this.__prelude = '@keyframes ' + value;
+        this.__touch();
+    }
+    get cssRules() {
+        if (!this.__rules) {
+            this.__rules = new CSSRuleList();
+            for (const part of this.__parts)
+                if (part.block) this.__rules.push(cssRuleOf(part.text, this.__sheet, this, CSSKeyframeRule));
+        }
+        return this.__rules;
+    }
+    get length() { return this.cssRules.length; }
+    appendRule(rule) {
+        this.cssRules.push(cssRuleOf(String(rule).trim(), this.__sheet, this, CSSKeyframeRule));
+        this.__touch();
+    }
+    findRule(key) {
+        const want = String(key).split(',').map(k => /^from$/i.test(k.trim()) ? '0%' : /^to$/i.test(k.trim()) ? '100%' : k.trim()).join(',');
+        return [...this.cssRules].reverse().find(rule => rule.keyText === want) ?? null;
+    }
+    deleteRule(key) {
+        const rule = this.findRule(key);
+        if (!rule) return;
+        this.cssRules.splice(this.cssRules.indexOf(rule), 1);
+        this.__touch();
+    }
+    __serialize() {
+        const inner = [...this.cssRules].map(rule => cssIndent(rule.cssText)).join('\n');
+        return '@keyframes ' + this.name + ' {' + (inner ? '\n' + inner + '\n' : ' ') + '}';
+    }
+}
+// @font-face, @page, @property, @counter-style: descriptors.
+class CSSFontFaceRule extends CSSRule {
+    get type() { return 5; }
+    get style() { return this.__style ??= cssDescriptors(this, this.__parts); }
+    __serialize() {
+        const own = this.style.cssText;
+        return this.__prelude + ' {' + (own ? ' ' + own : '') + ' }';
+    }
+}
+class CSSPageRule extends CSSFontFaceRule {
+    get type() { return 6; }
+    get selectorText() { return this.__prelude.replace(/^@page\s*/i, ''); }
+}
+class CSSPropertyRule extends CSSFontFaceRule {
+    get type() { return 0; }
+    get name() { return this.__prelude.replace(/^@property\s*/i, ''); }
+    get syntax() { return this.style.getPropertyValue('syntax').replace(/^["'](.*)["']$/, '$1'); }
+    get inherits() { return this.style.getPropertyValue('inherits') === 'true'; }
+    get initialValue() { return this.style.getPropertyValue('initial-value') || null; }
+}
+class CSSCounterStyleRule extends CSSFontFaceRule {
+    get type() { return 11; }
+    get name() { return this.__prelude.replace(/^@counter-style\s*/i, ''); }
+}
+class CSSImportRule extends CSSRule {
+    get type() { return 3; }
+    get href() {
+        const m = /^@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^\s)]*))/i.exec(this.__prelude);
+        return m ? m[1] ?? m[2] ?? m[3] ?? '' : '';
+    }
+    get media() {
+        const text = this.__prelude.replace(/^@import\s+(?:url\([^)]*\)|"[^"]*"|'[^']*')\s*/i, '').replace(/^(layer(\([^)]*\))?|supports\([^)]*\))\s*/gi, '');
+        return { mediaText: text, length: text ? text.split(',').length : 0, toString: () => text };
+    }
+    get layerName() { const m = /\blayer(?:\(([^)]*)\))?/i.exec(this.__prelude.replace(/^@import\s+(?:url\([^)]*\)|"[^"]*"|'[^']*')/i, '')); return m ? m[1] ?? '' : null; }
+    get styleSheet() { return null; }
+    __serialize() { return '@import url("' + this.href + '")' + (this.media.mediaText ? ' ' + this.media.mediaText : '') + ';'; }
+}
+class CSSNamespaceRule extends CSSRule {
+    get type() { return 10; }
+    get prefix() { const m = /^@namespace\s+([\w-]+)\s+(url\(|["'])/i.exec(this.__prelude); return m ? m[1] : ''; }
+    get namespaceURI() { const m = /(?:url\(\s*)?["']?([^"')]*)["']?\)?$/.exec(this.__prelude.replace(/^@namespace\s+([\w-]+\s+)?/i, '')); return m ? m[1] : ''; }
+    __serialize() { return this.__prelude + ';'; }
+}
+// A rule of a sheet, from its text. kind: the class of a rule that the text alone does not show.
+const cssRuleOf = (text, sheet = null, parent = null, kind = null) => {
+    const open = text.indexOf('{');
+    const block = open >= 0 && text[text.length - 1] === '}';
+    const prelude = (block ? text.slice(0, open) : text.replace(/;$/, '')).trim().replace(/\s+/g, ' ');
+    const at = /^@([\w-]+)/.exec(prelude);
+    const name = at ? at[1].toLowerCase().replace(/^-webkit-/, '') : '';
+    const C = kind ?? (!at ? CSSStyleRule
+        : name === 'media' ? CSSMediaRule : name === 'supports' ? CSSSupportsRule : name === 'container' ? CSSContainerRule
+        : name === 'layer' ? (block ? CSSLayerBlockRule : CSSLayerStatementRule)
+        : name === 'keyframes' ? CSSKeyframesRule : name === 'font-face' ? CSSFontFaceRule : name === 'page' ? CSSPageRule
+        : name === 'property' ? CSSPropertyRule : name === 'counter-style' ? CSSCounterStyleRule
+        : name === 'import' ? CSSImportRule : name === 'namespace' ? CSSNamespaceRule
+        : block ? CSSGroupingRule : CSSRule);
+    const rule = new C();
+    hidden(rule, '__text', text);
+    hidden(rule, '__prelude', prelude);
+    hidden(rule, '__parts', block ? cssPartsOf(text.slice(open + 1, -1)) : []);
+    hidden(rule, '__sheet', sheet);
+    hidden(rule, '__parent', parent);
+    hidden(rule, '__dirty', false);
+    hidden(rule, '__style', null);
+    hidden(rule, '__rules', null);
+    if (C === CSSRule || C === CSSGroupingRule) hidden(rule, '__serialize', C === CSSRule ? () => text : rule.__serialize);
+    return rule;
+};
+// The rules of a sheet's text.
+const cssRulesOf = (text, sheet = null) =>
+    cssPartsOf(text).filter(part => part.block || part.text[0] === '@').map(part => cssRuleOf(part.block ? part.text : part.text + ';', sheet));
+for (const C of [CSSRule, CSSStyleRule, CSSGroupingRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule,
+    CSSLayerBlockRule, CSSLayerStatementRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSPageRule, CSSPropertyRule,
+    CSSCounterStyleRule, CSSImportRule, CSSNamespaceRule])
+    define(C.name, C);
 class CSSStyleSheet {
     constructor(owner) {
         // new CSSStyleSheet(): a constructed sheet, which documents and shadow roots adopt.
@@ -414,11 +697,17 @@ class CSSStyleSheet {
     get cssRules() {
         // A <link>'s sheet as loaded, a <style>'s text. A new text (the element's text changed) gives new rules.
         const owner = this.__owner;
+        if (owner && owner.localName === 'link' && !owner.hasAttribute('crossorigin')) {
+            // The rules of a sheet of another origin are not for the page (without CORS).
+            const url = /^https?:/.test(owner.href) ? new URL(owner.href) : null;
+            if (url && /^https?:/.test(location.href) && url.origin !== location.origin)
+                throw new DOMException('Not allowed to access cross-origin stylesheet', 'SecurityError');
+        }
         const text = !owner ? this.__text : owner.localName === 'link' ? owner.__sheetText() || '' : owner.textContent;
         if (this.__list && this.__base === text) return this.__list;
         const list = this.__list ?? new CSSRuleList();
         list.length = 0;
-        list.push(...cssRulesOf(text));
+        list.push(...cssRulesOf(text, this));
         this.__list = list;
         this.__base = text;
         return list;
@@ -428,7 +717,7 @@ class CSSStyleSheet {
         const list = this.cssRules;
         index = Number(index) >>> 0;
         if (index > list.length) throw new DOMException(`Failed to execute 'insertRule' on 'CSSStyleSheet': The index provided (${index}) is larger than the maximum index (${list.length}).`, 'IndexSizeError');
-        list.splice(index, 0, cssRuleOf(String(rule).trim()));
+        list.splice(index, 0, cssRuleOf(String(rule).trim(), this));
         this.__sync();
         return index;
     }
@@ -451,7 +740,7 @@ class CSSStyleSheet {
     }
     replace(text) { this.replaceSync(text); return Promise.resolve(this); }
     __sync() {
-        const text = this.__list.map((rule) => rule.cssText).join('\n');
+        const text = this.__list.map((rule) => rule.__raw()).join('\n');
         if (!this.__owner) {
             setConstructedSheet(this.__box, text);
             return;

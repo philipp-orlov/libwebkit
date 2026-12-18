@@ -570,11 +570,11 @@ int main()
                         " try { sd.deleteRule(2); } catch (e) { out.push(e.name); }"
                         " try { sd.insertRule('.d {}', 3); } catch (e) { out.push(e.name); }"
                         " console.log(out.join(' '), document.getElementById('s').textContent.length)"),
-                 "4 true 2 @import url(x.css);,.c IndexSizeError IndexSizeError 63");
+                 "4 true 2 @import url(\"x.css\");,.c IndexSizeError IndexSizeError 63");
         // The rules of a <style>'s text: no comments, and a brace in a string or a comment splits nothing.
         Host hc("<style id=s>/* a { } */ .x { content: \"}\" } /* b */ .y,\n /* c */ .z { color: red }</style>");
         CHECK_EQ(hc.run("console.log(JSON.stringify([...document.getElementById('s').sheet.cssRules].map((r) => [r.selectorText, r.cssText])))"),
-                 "[[\".x\",\".x { content: \\\"}\\\" }\"],[\".y, .z\",\".y,\\n  .z { color: red }\"]]");
+                 "[[\".x\",\".x { content: \\\"}\\\"; }\"],[\".y, .z\",\".y, .z { color: red; }\"]]");
     }
     {
         // window.name holds a string.
