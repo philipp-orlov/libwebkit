@@ -649,6 +649,7 @@ private:
                         }
                     }
                 } else if (prop == "font-weight" && v < j) {
+                    face.weightMax = 0;
                     if (t()[v].type == TokenType::Number) {
                         face.weight = int(t()[v].number);
                         // A second number: the font has each weight of the range.

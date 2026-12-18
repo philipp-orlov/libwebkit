@@ -118,7 +118,9 @@ std::size_t utf8Offset(std::string_view utf8, CFIndex utf16)
 class MacFont final : public Font
 {
 public:
-    MacFont(FontDescription d, CTFontRef font) : Font(std::move(d)), font_(font)
+    /// `bold`: the family has no bold face for the bold weight that the description asks for: the glyphs are made
+    /// bolder here, and each is wider by 1/36 of the font size (as Safari does).
+    MacFont(FontDescription d, CTFontRef font, bool bold) : Font(std::move(d)), font_(font), bold_(bold ? description.size / 36 : 0)
     {
         // (font-size: 0 gives text no size at all; Core Text would use its default size for it.)
         if (description.size <= 0)
@@ -173,10 +175,19 @@ public:
         CF<CFStringRef> text(makeString(utf8));
         if (!text || description.size <= 0)
             return nullptr;
-        const void* keys[3] = {kCTFontAttributeName, nullptr, nullptr};
-        const void* values[3] = {font_, nullptr, nullptr};
+        const void* keys[4] = {kCTFontAttributeName, nullptr, nullptr, nullptr};
+        const void* values[4] = {font_, nullptr, nullptr, nullptr};
         CFIndex n = 1;
-        CF<CFNumberRef> kern(nullptr);
+        CF<CFNumberRef> kern(nullptr), stroke(nullptr);
+        letterSpacing += bold_;
+        if (bold_ > 0) {
+            // (A negative width: fill and stroke; in percent of the font size. 4.5%, and 1 px at the least, gives the
+            // ink that Safari's bold has.)
+            const CGFloat width = -std::max(4.5, 100.0 / description.size);
+            stroke.ref = CFNumberCreate(nullptr, kCFNumberCGFloatType, &width);
+            keys[n] = kCTStrokeWidthAttributeName;
+            values[n++] = stroke.ref;
+        }
         if (color) {
             keys[n] = kCTForegroundColorAttributeName;
             values[n++] = color;
@@ -212,6 +223,7 @@ public:
 
 private:
     CTFontRef font_;
+    float bold_ = 0;
 };
 
 class MacFonts final : public FontBackend
@@ -225,18 +237,19 @@ public:
         if (it != cache_.end())
             return it->second;
         CTFontRef ct = nullptr;
+        bool bold = false;  // the face is not bold and the description is
         for (const std::string& family : families(d.family)) {
-            ct = create(family, d);
+            ct = create(family, d, bold);
             if (ct)
                 break;
         }
         if (!ct)
-            ct = create("Times", d);
+            ct = create("Times", d, bold);
         if (!ct)
             ct = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, d.size, nullptr);
         if (!d.features.empty())
             ct = withFeatures(ct, d.features);
-        auto font = std::make_unique<MacFont>(d, ct);
+        auto font = std::make_unique<MacFont>(d, ct, bold);
         Font* out = font.get();
         all_.push_back(std::move(font));
         cache_[key] = out;
@@ -300,6 +313,25 @@ public:
         bool latin = ranges.empty();
         for (const auto& [first, last] : ranges)
             latin = latin || (first <= U'a' && U'a' <= last);
+        if (weightMax < 0) {
+            // No font-weight in the rule: a variable font has the weights of its weight axis.
+            CF<CTFontRef> font(CTFontCreateWithFontDescriptor(descriptor, 16, nullptr));
+            CF<CFArrayRef> axes(font.ref ? CTFontCopyVariationAxes(font) : nullptr);
+            for (CFIndex i = 0, n = axes.ref ? CFArrayGetCount(axes) : 0; i < n; ++i) {
+                auto axis = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(axes, i));
+                auto id = static_cast<CFNumberRef>(CFDictionaryGetValue(axis, kCTFontVariationAxisIdentifierKey));
+                std::int64_t tag = 0;
+                if (!id || !CFNumberGetValue(id, kCFNumberSInt64Type, &tag) || tag != 0x77676874)  // 'wght'
+                    continue;
+                double low = weight, high = weight;
+                if (auto v = static_cast<CFNumberRef>(CFDictionaryGetValue(axis, kCTFontVariationAxisMinimumValueKey)))
+                    CFNumberGetValue(v, kCFNumberDoubleType, &low);
+                if (auto v = static_cast<CFNumberRef>(CFDictionaryGetValue(axis, kCTFontVariationAxisMaximumValueKey)))
+                    CFNumberGetValue(v, kCFNumberDoubleType, &high);
+                weight = int(low);
+                weightMax = int(high);
+            }
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         web_[lower(family)].push_back(WebFace{weight, std::max(weight, weightMax), italic, latin, sizeAdjust, descriptor});
         // Lookups made before the font came go again (the fonts stay: display lists may still use them).
@@ -318,8 +350,9 @@ private:
         CTFontDescriptorRef descriptor;
     };
 
-    CTFontRef create(const std::string& name, const FontDescription& d)
+    CTFontRef create(const std::string& name, const FontDescription& d, bool& bold)
     {
+        bold = false;
         const std::string family = lower(name);
         // Web fonts first: the face of the nearest weight and the same style, for Latin text when the family comes in
         // parts by unicode-range. The other parts of that weight and style give the characters it does not have.
@@ -340,6 +373,7 @@ private:
                 if (&f != best && f.weight == best->weight && f.italic == best->italic)
                     CFArrayAppendValue(parts, f.descriptor);
             const CGFloat size = d.size * best->sizeAdjust;
+            bold = d.weight >= 600 && best->weightMax < 600;
             CTFontRef font = nullptr;
             if (CFArrayGetCount(parts) > 0) {
                 const void* keys[] = {kCTFontCascadeListAttribute};
@@ -416,7 +450,7 @@ private:
             return face > w ? face - w : 1000 + w - face;
         };
         CTFontDescriptorRef match = nullptr;
-        int best = 0;
+        int best = 0, bestWeight = 400;
         for (CFIndex i = 0, n = faces ? CFArrayGetCount(faces) : 0; i < n; ++i) {
             CTFontDescriptorRef face = CTFontDescriptorRef(CFArrayGetValueAtIndex(faces, i));
             CF<CFDictionaryRef> traits(CFDictionaryRef(CTFontDescriptorCopyAttribute(face, kCTFontTraitsAttribute)));
@@ -438,10 +472,12 @@ private:
             if (!match || score < best) {
                 match = face;
                 best = score;
+                bestWeight = css;
             }
         }
         if (!match)
             return nullptr;
+        bold = d.weight >= 600 && bestWeight < 600;
         CTFontRef font = CTFontCreateWithFontDescriptor(match, d.size, nullptr);
         if (font && d.italic && !(CTFontGetSymbolicTraits(font) & kCTFontItalicTrait)) {
             font = slantedFont(font, d.size);
