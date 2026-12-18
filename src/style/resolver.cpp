@@ -179,8 +179,7 @@ struct FontUnits
             d.size = u.s->fontSize;
             d.weight = u.s->fontWeight;
             d.italic = u.s->italic;
-            if (u.s->fontFeatures)
-                d.features = u.s->fontFeatures;
+            d.features = u.s->fontFeatureText();
             u.font = u.fonts->font(d);
         }
         if (!u.font)
@@ -2107,6 +2106,56 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
             return false;
         s.lineClamp = std::uint8_t(std::min(k, 255));
         return true;
+    case P::FontVariantNumeric: {
+        // normal, or keywords: kept as the OpenType features they turn on.
+        static const std::pair<const char*, const char*> kFeatures[] = {
+            {"lining-nums", "lnum"}, {"oldstyle-nums", "onum"}, {"proportional-nums", "pnum"}, {"tabular-nums", "tnum"},
+            {"diagonal-fractions", "frac"}, {"stacked-fractions", "afrc"}, {"ordinal", "ordn"}, {"slashed-zero", "zero"}};
+        std::string out;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (isWs(t[i]))
+                continue;
+            const char* tag = nullptr;
+            for (const auto& f : kFeatures)
+                if (isIdent(t[i], f.first))
+                    tag = f.second;
+            if (!tag && !(n == 1 && isIdent(t[i], "normal")))
+                return false;
+            if (tag)
+                out += (out.empty() ? "" : ",") + std::string(tag) + "=1";
+        }
+        s.fontVariantNumeric = out.empty() ? nullptr : arenaString(c.arena, out);
+        s.font = nullptr;
+        return true;
+    }
+    case P::FontVariationSettings: {
+        // normal, or a list of "tag" number: kept as @tag=value,@tag=value.
+        std::string out;
+        bool expectTag = true;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (isWs(t[i]))
+                continue;
+            if (expectTag) {
+                if (out.empty() && isIdent(t[i], "normal"))
+                    continue;
+                if (t[i].type != TokenType::String || t[i].text.size() != 4)
+                    return false;
+                out += (out.empty() ? "@" : ",@") + std::string(t[i].text) + "=";
+                expectTag = false;
+            } else if (t[i].type == TokenType::Number && out.back() == '=') {
+                out += formatNumber(t[i].number);
+            } else if (t[i].type == TokenType::Comma && out.back() != '=') {
+                expectTag = true;
+            } else {
+                return false;
+            }
+        }
+        if (!out.empty() && out.back() == '=')
+            return false;
+        s.fontVariations = out.empty() ? nullptr : arenaString(c.arena, out);
+        s.font = nullptr;
+        return true;
+    }
     case P::FontFeatureSettings: {
         // normal, or a list of "tag" [on | off | integer]: kept as tag=value,tag=value.
         std::string out;
@@ -2539,6 +2588,8 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::TextBoxEdge: d.textBoxEdgeOver = s.textBoxEdgeOver, d.textBoxEdgeUnder = s.textBoxEdgeUnder; break;
     case P::TabSize: d.tabSize = s.tabSize; break;
     case P::FontFeatureSettings: d.fontFeatures = s.fontFeatures; break;
+    case P::FontVariantNumeric: d.fontVariantNumeric = s.fontVariantNumeric; break;
+    case P::FontVariationSettings: d.fontVariations = s.fontVariations; break;
     case P::ColorScheme: d.colorScheme = s.colorScheme; break;
     case P::Filter:
     case P::ClipPath: d.hasFilterOrClip = s.hasFilterOrClip; break;
@@ -2586,6 +2637,8 @@ void inheritFrom(ComputedStyle& d, const ComputedStyle& p)
     d.textBoxEdgeOver = p.textBoxEdgeOver;
     d.textBoxEdgeUnder = p.textBoxEdgeUnder;
     d.fontFeatures = p.fontFeatures;
+    d.fontVariantNumeric = p.fontVariantNumeric;
+    d.fontVariations = p.fontVariations;
     d.colorScheme = p.colorScheme;
     d.dark = p.dark;
     d.vars = p.vars;
@@ -5037,6 +5090,29 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
             out += (out.empty() ? "\"" : ", \"") + std::string(one.substr(0, 4)) + "\"";
             if (one.substr(5) != "1")
                 out += " " + std::string(one.substr(5));
+            rest.remove_prefix(comma == std::string_view::npos ? rest.size() : comma + 1);
+        }
+        return out;
+    }
+    case P::FontVariantNumeric: {
+        static const std::pair<const char*, const char*> kNames[] = {
+            {"lnum", "lining-nums"}, {"onum", "oldstyle-nums"}, {"pnum", "proportional-nums"}, {"tnum", "tabular-nums"},
+            {"frac", "diagonal-fractions"}, {"afrc", "stacked-fractions"}, {"ordn", "ordinal"}, {"zero", "slashed-zero"}};
+        std::string out;
+        const std::string_view have = s.fontVariantNumeric ? s.fontVariantNumeric : "";
+        for (const auto& f : kNames)
+            if (have.find(f.first) != std::string_view::npos)
+                out += (out.empty() ? "" : " ") + std::string(f.second);
+        return out.empty() ? "normal" : out;
+    }
+    case P::FontVariationSettings: {
+        if (!s.fontVariations)
+            return "normal";
+        std::string out;
+        for (std::string_view rest = s.fontVariations; !rest.empty();) {
+            const std::size_t comma = rest.find(',');
+            const std::string_view one = rest.substr(0, comma);
+            out += (out.empty() ? "\"" : ", \"") + std::string(one.substr(1, 4)) + "\" " + std::string(one.substr(6));
             rest.remove_prefix(comma == std::string_view::npos ? rest.size() : comma + 1);
         }
         return out;

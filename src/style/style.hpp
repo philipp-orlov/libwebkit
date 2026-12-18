@@ -360,6 +360,18 @@ struct ComputedStyle
     const Shadow* textShadow = nullptr;
     float tabSize = 8;
     const char* fontFeatures = nullptr;  ///< font-feature-settings as "tag=value,tag=value"; null: normal
+    const char* fontVariantNumeric = nullptr;  ///< font-variant-numeric as features ("tnum=1,zero=1"); null: normal
+    const char* fontVariations = nullptr;      ///< font-variation-settings as "@wght=450,@opsz=14"; null: normal
+    /// The features and variations of the font, for platform::FontDescription::features (the later entries win).
+    std::string fontFeatureText() const
+    {
+        std::string out;
+        for (const char* part : {fontVariantNumeric, fontFeatures, fontVariations}) {
+            if (part)
+                out += (out.empty() ? "" : ",") + std::string(part);
+        }
+        return out;
+    }
     std::uint8_t colorScheme = 0;  ///< color-scheme: 1 light, 2 dark; 0: normal (the schemes of the page)
     bool dark = false;             ///< the used color scheme is dark (system colors, light-dark())
     const CustomProperties* vars = nullptr;

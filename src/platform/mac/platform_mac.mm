@@ -457,7 +457,7 @@ private:
             const std::size_t comma = rest.find(',');
             const std::string_view one = rest.substr(0, comma);
             rest.remove_prefix(comma == std::string_view::npos ? rest.size() : comma + 1);
-            if (one.size() < 6)
+            if (one.size() < 6 || one[0] == '@')
                 continue;
             CF<CFStringRef> tag(makeString(one.substr(0, 4)));
             const int v = std::atoi(std::string(one.substr(5)).c_str());
@@ -473,6 +473,44 @@ private:
         CF<CFDictionaryRef> attrs(CFDictionaryCreate(nullptr, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks,
                                                      &kCFTypeDictionaryValueCallBacks));
         CF<CTFontDescriptorRef> descriptor(CTFontDescriptorCreateWithAttributes(attrs));
+        // The variations ("@tag=value"): the axes of the font at these values. A value at the default of its axis is
+        // left out, as Safari does (the optical size then follows the font size).
+        CF<CFArrayRef> axes(CTFontCopyVariationAxes(base));
+        auto atDefault = [&](std::int64_t axis, double value) {
+            for (CFIndex i = 0, n = axes ? CFArrayGetCount(axes) : 0; i < n; ++i) {
+                auto info = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(axes, i));
+                auto id = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCTFontVariationAxisIdentifierKey));
+                std::int64_t tag = 0;
+                if (!id || !CFNumberGetValue(id, kCFNumberSInt64Type, &tag) || tag != axis)
+                    continue;
+                double low = value, high = value, normal = value;
+                if (auto v = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCTFontVariationAxisMinimumValueKey)))
+                    CFNumberGetValue(v, kCFNumberDoubleType, &low);
+                if (auto v = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCTFontVariationAxisMaximumValueKey)))
+                    CFNumberGetValue(v, kCFNumberDoubleType, &high);
+                if (auto v = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCTFontVariationAxisDefaultValueKey)))
+                    CFNumberGetValue(v, kCFNumberDoubleType, &normal);
+                return std::clamp(value, low, high) == normal;
+            }
+            return true;  // (the font has no such axis)
+        };
+        for (std::string_view rest = features; !rest.empty();) {
+            const std::size_t comma = rest.find(',');
+            const std::string_view one = rest.substr(0, comma);
+            rest.remove_prefix(comma == std::string_view::npos ? rest.size() : comma + 1);
+            if (one.size() < 7 || one[0] != '@')
+                continue;
+            const std::int64_t axis = (std::int64_t(std::uint8_t(one[1])) << 24) | (std::int64_t(std::uint8_t(one[2])) << 16) |
+                                      (std::int64_t(std::uint8_t(one[3])) << 8) | std::int64_t(std::uint8_t(one[4]));
+            const double value = std::atof(std::string(one.substr(6)).c_str());
+            if (atDefault(axis, value))
+                continue;
+            CF<CFNumberRef> id(CFNumberCreate(nullptr, kCFNumberSInt64Type, &axis));
+            if (CTFontDescriptorRef varied = CTFontDescriptorCreateCopyWithVariation(descriptor, id, value)) {
+                CFRelease(descriptor.ref);
+                descriptor.ref = varied;
+            }
+        }
         CTFontRef copy = CTFontCreateCopyWithAttributes(base, 0, nullptr, descriptor);
         if (!copy)
             return base;

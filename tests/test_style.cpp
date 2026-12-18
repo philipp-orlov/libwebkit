@@ -193,6 +193,17 @@ int main()
         CHECK_EQ(p.value("p", "text-box-edge"), "text");
     }
     {
+        // font-variant-numeric and font-variation-settings are inherited; with font-feature-settings they give the
+        // features of the font (the later entries win).
+        Page p("<div><span>s</span></div>",
+               "div { font-variant-numeric: tabular-nums slashed-zero; font-variation-settings: 'wght' 450, 'opsz' 20; font-feature-settings: 'ss01' }");
+        CHECK_EQ(p.value("span", "font-variant-numeric"), "tabular-nums slashed-zero");
+        CHECK_EQ(p.value("span", "font-variation-settings"), "\"wght\" 450, \"opsz\" 20");
+        Element* span = nullptr;
+        querySelector(*p.doc, "span", span);
+        CHECK_EQ(span->style->fontFeatureText(), "tnum=1,zero=1,ss01=1,@wght=450,@opsz=20");
+    }
+    {
         // The number 0 is a line height of zero, not "normal"; a child inherits it.
         Page p("<div><span>s</span></div>", "div { line-height: 0 }");
         CHECK_EQ(p.value("div", "line-height"), "0px");
