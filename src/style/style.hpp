@@ -99,6 +99,7 @@ enum class Align : std::uint8_t
     SpaceEvenly,
     Left,
     Right,
+    LastBaseline,
 };
 enum class Cursor : std::uint8_t { Auto, Default, Pointer, Text, Move, NotAllowed, Wait, Crosshair, Help, Grab, Grabbing, ResizeEW, ResizeNS, None };
 enum class WordBreak : std::uint8_t { Normal, BreakAll, KeepAll };

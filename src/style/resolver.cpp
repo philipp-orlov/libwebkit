@@ -311,6 +311,8 @@ bool align(const Token* t, std::size_t n, Align& out)
                                 Align::Baseline, Align::SpaceBetween, Align::SpaceAround, Align::SpaceEvenly, Align::Left,
                                 Align::Right, Align::Start, Align::End, Align::Start, Align::End, Align::Normal};
     out = map[k];
+    if (out == Align::Baseline && count == 2 && keyword(parts[0].t, parts[0].n, {"last"}) == 0)
+        out = Align::LastBaseline;
     return true;
 }
 
@@ -4798,7 +4800,7 @@ const char* borderStyleText(BorderStyle b)
 const char* alignText(Align a)
 {
     static const char* names[] = {"auto", "normal", "stretch", "start", "end", "center", "baseline", "space-between",
-                                  "space-around", "space-evenly", "left", "right"};
+                                  "space-around", "space-evenly", "left", "right", "last baseline"};
     return names[int(a)];
 }
 

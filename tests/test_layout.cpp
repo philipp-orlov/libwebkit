@@ -106,6 +106,12 @@ int main()
         CHECK_EQ(p.rect("#f"), "0,0 800x53.2");
         CHECK_EQ(p.rect("#l"), "0,53.2 800x32");
         CHECK_EQ(p.rect("#m"), "0,85.2 800x32");
+        // align-items: last baseline: the last lines of the items sit on one baseline.
+        Page q("<!doctype html><body style='margin:0'><div id=f style='display:flex;align-items:last baseline'>"
+               "<div id=a>x<br>y</div><div id=b>z</div><div id=c style='padding-bottom:10px'>w</div></div>");
+        CHECK_EQ(q.rect("#a").substr(q.rect("#a").find(',')), ",0 8x32");
+        CHECK_EQ(q.rect("#b").substr(q.rect("#b").find(',')), ",16 8x16");
+        CHECK_EQ(q.rect("#c").substr(q.rect("#c").find(',')), ",16 8x26");
     }
     {
         // Quirks mode (no doctype): a line of images is as tall as the images; text, a border or an empty line gives
