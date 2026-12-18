@@ -731,13 +731,13 @@ int main()
         std::vector<const DisplayItem*> stack;
         for (const DisplayItem& item : list.items)
             if (item.kind == DisplayItem::Kind::Clip || item.kind == DisplayItem::Kind::Opacity ||
-                item.kind == DisplayItem::Kind::Transform)
+                item.kind == DisplayItem::Kind::Transform || item.kind == DisplayItem::Kind::Mask)
                 stack.push_back(&item);
             else if (item.kind == DisplayItem::Kind::Restore)
                 stack.pop_back();
             else if (item.kind == DisplayItem::Kind::Rect && item.color.b == 7) {
                 const DisplayItem* c = stack.empty() ? nullptr : stack.back();
-                clips += c && c->kind == DisplayItem::Kind::Clip ? std::to_string(int(c->x)) + "," + std::to_string(int(c->y)) + " " +
+                clips += c && c->kind == DisplayItem::Kind::Mask ? std::to_string(int(c->x)) + "," + std::to_string(int(c->y)) + " " +
                                                                      std::to_string(int(c->w)) + "x" + std::to_string(int(c->h)) + ";"
                                                                  : std::string("none;");
             }

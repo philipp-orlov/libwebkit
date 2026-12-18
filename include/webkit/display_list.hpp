@@ -87,7 +87,8 @@ struct DisplayItem
         Path,             ///< the path `index` in paths; x, y, w, h: its bounds (where a gradient fill goes)
         ClipPath,         ///< save, then clip to the path `index` in paths (its evenOdd rule); ends at Restore
         Mask,             ///< save, then mask what follows; ends at Restore. The next `index` items draw the mask, not the
-                          ///< page: its luminance (with `inset`: its alpha) is the share of the content that shows
+                          ///< page: its luminance (with `inset`: its alpha) is the share of the content that shows. With
+                          ///< a w above 0: nothing shows outside x, y, w, h
     };
     Kind kind = Kind::Rect;
     LineStyle lineStyle = LineStyle::Solid;

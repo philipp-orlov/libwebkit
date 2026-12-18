@@ -1603,6 +1603,8 @@ static void drawItems(CGContextRef context, const DisplayList& list, std::size_t
             // The items of the mask draw into a picture of the area that shows, in device pixels: gray on black (the
             // luminance times the alpha), or the alpha alone. That picture clips what follows.
             const std::size_t count = std::min<std::size_t>(it.index, end - at - 1);
+            if (it.w > 0)
+                CGContextClipToRect(context, CGRectMake(it.x, it.y, it.w, it.h));
             const CGAffineTransform ctm = CGContextGetCTM(context);
             const CGRect device = CGRectIntegral(CGRectApplyAffineTransform(CGContextGetClipBoundingBox(context), ctm));
             const std::size_t pw = std::size_t(std::max<CGFloat>(device.size.width, 0)), ph = std::size_t(std::max<CGFloat>(device.size.height, 0));

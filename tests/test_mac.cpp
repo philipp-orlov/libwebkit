@@ -258,7 +258,8 @@ int main()
         CHECK_EQ(pixel(svgShot, 140, 51), "0,128,0");      // its stroke at the top
         CHECK_EQ(pixel(svgShot, 170, 8), "255,0,0");       // a color under an SVG mask: the left half has the shape
         CHECK_EQ(pixel(svgShot, 190, 8), "255,255,255");   // the right half does not
-        CHECK_EQ(pixel(svgShot, 180, 28), "0,0,255");      // a gradient mask is left out: the background shows
+        // A gradient mask that fades to nothing: about half of the background shows in its middle.
+        CHECK(channel(180, 28, 2) == 255 && channel(180, 28, 0) > 100 && channel(180, 28, 0) < 160);
     }
     // SVG text (its anchor and baseline), a dashed stroke, and the shape at a point.
     WebView textView(cfg);

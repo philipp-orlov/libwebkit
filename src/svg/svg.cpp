@@ -968,6 +968,7 @@ private:
             p.line(x + w, y + h);
             p.line(x, y + h);
             p.close();
+            p.bounds(out_.items[at].x, out_.items[at].y, out_.items[at].w, out_.items[at].h);
             p.item(DisplayPath(), DisplayItem::Kind::ClipPath);
             State base;
             base.svg = k->style ? *k->style->svg : SvgStyle::initial();

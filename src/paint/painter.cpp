@@ -262,14 +262,20 @@ private:
             ++restores;
         }
         if (s.masked && b->kind != BoxKind::Inline) {
-            // Nothing of a masked box shows outside its border box (the mask's area); the mask's own shape is not drawn.
+            // Only the part of the box that its mask covers shows: the alpha of the mask image, in the border box.
             DisplayItem item;
-            item.kind = DisplayItem::Kind::Clip;
+            item.kind = DisplayItem::Kind::Mask;
+            item.inset = true;
             item.x = bx;
             item.y = by;
             item.w = b->w;
             item.h = b->h;
+            const std::size_t at = out_.items.size();
             out_.items.push_back(item);
+            if (const MaskStyle* m = s.mask)
+                backgroundImage(Layer{m->image, m->repeat, m->positionX, m->positionY, m->sizeKind, m->sizeW, m->sizeH}, bx, by, b->w,
+                                b->h, nullptr);
+            out_.items[at].index = std::uint32_t(out_.items.size() - at - 1);
             ++restores;
         }
         const std::size_t start = out_.items.size();
@@ -546,18 +552,8 @@ private:
                         bool leftEdge, bool rightEdge, bool canvasPainted)
     {
         outerShadows(s.boxShadow, x, y, w, h, r);
-        // A mask shows only parts of the background. A gradient mask (a fade) is left out; for an image mask only
-        // an SVG over a color can be drawn (icons are so), else the background is left out.
-        const bool gradientMask = s.masked && s.mask && s.mask->image.gradient;
-        if (!canvasPainted && s.masked && !gradientMask && s.mask && s.mask->image.url && s.backgroundImage.none() &&
-            !s.backgroundColor.transparent()) {
-            const MaskStyle& m = *s.mask;
-            const RGBA color = rgba(s.backgroundColor);
-            backgroundImage(Layer{m.image, m.repeat, m.positionX, m.positionY, m.sizeKind, m.sizeW, m.sizeH}, x, y, w, h, r,
-                            nullptr, &color);
-        }
         // A background clipped to the text shows in the text's color (clippedBackgroundColor), not as a box.
-        if (!canvasPainted && (!s.masked || gradientMask) && s.backgroundClip != BackgroundClip::Text) {
+        if (!canvasPainted && s.backgroundClip != BackgroundClip::Text) {
             if (!s.backgroundColor.transparent()) {
                 DisplayItem item;
                 item.kind = DisplayItem::Kind::Rect;
@@ -676,9 +672,7 @@ private:
                      s.backgroundSizeKind, s.backgroundSizeW, s.backgroundSizeH};
     }
 
-    /// `maskColor`: the layer is a mask over this color; only an SVG image can be drawn so (its shapes in the color).
-    void backgroundImage(const Layer& s, float x, float y, float w, float h, const float* r, const float* border = nullptr,
-                         const RGBA* maskColor = nullptr)
+    void backgroundImage(const Layer& s, float x, float y, float w, float h, const float* r, const float* border = nullptr)
     {
         // The positioning area is the padding box.
         float px = x, py = y, pw = w, ph = h;
@@ -696,7 +690,7 @@ private:
         clip.h = h;
         if (r)
             std::copy(r, r + 4, clip.radii);
-        if (const Gradient* g = maskColor ? nullptr : s.image.gradient) {
+        if (const Gradient* g = s.image.gradient) {
             // A gradient has no size of its own: the positioning area's, or that of background-size.
             float tw = pw, th = ph;
             if (s.sizeKind == BackgroundSizeKind::Lengths) {
@@ -866,15 +860,10 @@ private:
             if (cols > 0 && rows > 0 && cols * rows <= 64)
                 for (int j = 0; j < rows; ++j)
                     for (int i = 0; i < cols; ++i)
-                        svg::paint(*root, x0 + float(i) * tw, y0 + float(j) * th, tw, th, out_, maskColor, &platform_);
+                        svg::paint(*root, x0 + float(i) * tw, y0 + float(j) * th, tw, th, out_, nullptr, &platform_);
             DisplayItem restore;
             restore.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(restore);
-            return;
-        }
-        if (maskColor) {
-            out_.images.pop_back();
-            out_.items.pop_back();  // the clip
             return;
         }
         item.tiled = rx || ry;
