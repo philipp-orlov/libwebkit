@@ -183,6 +183,12 @@ int main()
         CHECK_EQ(p.value("em", "color"), "rgb(0, 128, 0)");
     }
     {
+        // The number 0 is a line height of zero, not "normal"; a child inherits it.
+        Page p("<div><span>s</span></div>", "div { line-height: 0 }");
+        CHECK_EQ(p.value("div", "line-height"), "0px");
+        CHECK_EQ(p.value("span", "line-height"), "0px");
+    }
+    {
         Page p("<div class=v><p>x</p></div>",
                ":root { --gap: 12px; --c: rgb(1, 2, 3) } "
                ".v { --pad: calc(var(--gap) * 2); padding: var(--pad) var(--gap); color: var(--c) } "

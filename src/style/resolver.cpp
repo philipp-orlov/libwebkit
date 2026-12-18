@@ -1322,12 +1322,12 @@ bool lineHeight(Ctx& c, const Token* t, std::size_t n)
         if (t->number < 0)
             return false;
         c.s.lineHeightFactor = float(t->number);
-        c.s.lineHeight = -1;
+        c.s.lineHeight = t->number == 0 ? 0.0f : -1.0f;  // (a factor of 0 is "no factor": 0 is the length 0 then)
         return true;
     }
     if (n >= 1 && t->type == TokenType::Function && css::parseNumber(t, n, v)) {
         c.s.lineHeightFactor = float(v);
-        c.s.lineHeight = -1;
+        c.s.lineHeight = v == 0 ? 0.0f : -1.0f;
         return true;
     }
     Length l;
