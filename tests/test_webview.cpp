@@ -725,6 +725,11 @@ int main()
                             " t.contentWindow.frameElement === t, t.contentWindow.parent === window, t.contentWindow.Array !== Array,"
                             " t.contentWindow === t.contentWindow.window, s.contentDocument.querySelector('b').textContent].join()"),
                  std::string("\"2,0,false,true,true,false,true,true,true,true,from srcdoc\""));
+        // A shadow realm (libscript's) has the built-in objects of the language and nothing of the page.
+        CHECK_EQ(eval(view, "const sr = new ShadowRealm(); const twice = sr.evaluate('(f) => f(21) * 2');"
+                            " [sr.evaluate('typeof document + typeof window + typeof Array'), twice((n) => n),"
+                            " (() => { try { sr.evaluate('({})'); } catch (e) { return e instanceof TypeError; } })()].join()"),
+                 std::string("\"undefinedundefinedfunction,42,true\""));
         // The page writes the document of an empty frame; a script of that markup runs in the frame.
         CHECK_EQ(eval(view, "window.w = document.createElement('iframe'); document.body.append(w);"
                             " w.contentDocument.write('<p id=wp>written</p><script>window.inner = parent.log.length + 40<\\/script>');"
