@@ -469,6 +469,9 @@ public:
     void setPageZoom(float zoom);
     float pageZoom() const;
     void setDeviceScale(float scale);  ///< device pixels per CSS px (Retina: 2)
+    /// The user prefers a dark color scheme: prefers-color-scheme is dark, and a page that takes a dark scheme
+    /// (color-scheme) gets the dark system colors.
+    void setPrefersDarkColorScheme(bool dark);
     float scrollX() const;
     float scrollY() const;
     void scrollTo(float x, float y);

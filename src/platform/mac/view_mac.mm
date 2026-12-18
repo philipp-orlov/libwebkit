@@ -208,10 +208,20 @@ KeyEventInfo keyInfo(NSEvent* event)
         _webView->setDeviceScale(float(self.window ? self.window.backingScaleFactor : 1));
 }
 
+- (void)viewDidChangeEffectiveAppearance
+{
+    [super viewDidChangeEffectiveAppearance];
+    if (_webView) {
+        NSAppearanceName match = [self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+        _webView->setPrefersDarkColorScheme([match isEqualToString:NSAppearanceNameDarkAqua]);
+    }
+}
+
 - (void)viewDidMoveToWindow
 {
     [super viewDidMoveToWindow];
     [self viewDidChangeBackingProperties];
+    [self viewDidChangeEffectiveAppearance];
 }
 
 - (void)drawRect:(NSRect)dirty

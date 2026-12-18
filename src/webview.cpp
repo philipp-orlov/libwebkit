@@ -337,6 +337,7 @@ float WebView::height() const { return page_->viewHeight; }
 void WebView::setPageZoom(float zoom) { page_->setZoom(zoom); }
 float WebView::pageZoom() const { return page_->zoom; }
 void WebView::setDeviceScale(float scale) { page_->setDeviceScale(scale); }
+void WebView::setPrefersDarkColorScheme(bool dark) { page_->setDark(dark); }
 float WebView::scrollX() const { return page_->pageScrollX; }
 float WebView::scrollY() const { return page_->pageScrollY; }
 void WebView::scrollTo(float x, float y) { page_->scrollTo(x, y); }

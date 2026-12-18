@@ -1895,6 +1895,18 @@ void Page::setZoom(float z)
     invalidate();
 }
 
+void Page::setDark(bool dark)
+{
+    if (dark == media_.dark)
+        return;
+    media_.dark = dark;
+    for (Frame& f : frames_)
+        if (f.page)
+            f.page->setDark(dark);
+    ++epoch_;
+    invalidate();
+}
+
 void Page::setDeviceScale(float scale)
 {
     if (scale <= 0 || scale == deviceScale)
@@ -2061,6 +2073,7 @@ void Page::startFrame(Element& iframe)
         frames_.push_back(Frame{Ref<Element>(&iframe), std::make_unique<Page>(view_, config_, this, &iframe)});
         page = frames_.back().page.get();
         page->setDeviceScale(deviceScale);
+        page->setDark(media_.dark);
         page->setViewport(300, 150);
     }
     if (iframe.hasAttribute(names::srcdoc)) {

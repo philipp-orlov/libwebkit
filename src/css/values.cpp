@@ -64,7 +64,7 @@ const NamedColor kNamedColors[] = {
 
 const NamedColor kSystemColors[] = {
     {"accentcolor", 0x0a64d6}, {"accentcolortext", 0xffffff}, {"activetext", 0xff0000}, {"buttonborder", 0x767676},
-    {"buttonface", 0xefefef}, {"buttontext", 0x000000}, {"canvas", 0xffffff}, {"canvastext", 0x000000},
+    {"buttonface", 0xc0c0c0}, {"buttontext", 0x000000}, {"canvas", 0xffffff}, {"canvastext", 0x000000},
     {"field", 0xffffff}, {"fieldtext", 0x000000}, {"graytext", 0x808080}, {"highlight", 0xb3d7ff},
     {"highlighttext", 0x000000}, {"linktext", 0x0000ee}, {"mark", 0xffff00}, {"marktext", 0x000000},
     {"selecteditem", 0x0a64d6}, {"selecteditemtext", 0xffffff}, {"visitedtext", 0x551a8b},
@@ -74,9 +74,25 @@ const NamedColor kSystemColors[] = {
     {"threedface", 0xc0c0c0}, {"-webkit-focus-ring-color", 0x0a64d6},
 };
 
-bool lookupName(std::string_view name, Color& out)
+// The system colors that differ in the dark color scheme.
+const NamedColor kDarkSystemColors[] = {
+    {"accentcolor", 0x0a84ff}, {"activetext", 0xff9e9e}, {"buttonborder", 0x8e8e93}, {"buttonface", 0x6b6b6b},
+    {"buttontext", 0xffffff}, {"canvas", 0x1e1e1e}, {"canvastext", 0xffffff}, {"field", 0x1e1e1e}, {"fieldtext", 0xffffff},
+    {"graytext", 0x7f7f7f}, {"highlight", 0x3f638b}, {"highlighttext", 0xffffff}, {"linktext", 0x9e9eff},
+    {"visitedtext", 0xd0adf0}, {"-webkit-link", 0x9e9eff}, {"-webkit-text", 0xffffff}, {"windowtext", 0xffffff},
+    {"window", 0x1e1e1e}, {"menu", 0x2a2a2a}, {"menutext", 0xffffff}, {"threedface", 0x6b6b6b},
+    {"buttonhighlight", 0x8e8e93}, {"buttonshadow", 0x3b3b3b}, {"infotext", 0x000000},
+};
+
+bool lookupName(std::string_view name, Color& out, bool dark = false)
 {
     std::string n = asciiLower(name);
+    if (dark)
+        for (const NamedColor& c : kDarkSystemColors)
+            if (n == c.name) {
+                out = Color::rgb(std::uint8_t(c.rgb >> 16), std::uint8_t(c.rgb >> 8), std::uint8_t(c.rgb));
+                return true;
+            }
     const NamedColor* b = std::begin(kNamedColors);
     const NamedColor* e = std::end(kNamedColors);
     const NamedColor* it = std::lower_bound(b, e, n, [](const NamedColor& c, const std::string& k) { return k > c.name; });
@@ -232,7 +248,7 @@ bool parseColor(const Token* t, std::size_t n, Color& out, bool* currentColor, b
             out = Color::rgb(0, 0, 0);
             return true;
         }
-        return lookupName(first.text, out);
+        return lookupName(first.text, out, dark);
     }
     if (first.type != TokenType::Function)
         return false;

@@ -77,13 +77,15 @@ public:
                 }
             }
         }
+        // (Without a background: the Canvas color of the root's color scheme.)
+        const std::uint8_t base = root->style->dark ? 30 : 255;
         out_.background = !canvas->backgroundColor.transparent() ? rgba(canvas->backgroundColor)
                           : options_.transparentCanvas                  ? RGBA{0, 0, 0, 0}
-                                                                        : RGBA{255, 255, 255, 255};
+                                                                        : RGBA{base, base, base, 255};
         if (canvas->backgroundColor.a > 0 && canvas->backgroundColor.a < 255) {
-            // A translucent canvas color over white.
+            // A translucent canvas color over the Canvas color.
             const float a = canvas->backgroundColor.a / 255.f;
-            auto mix = [&](std::uint8_t v) { return std::uint8_t(std::lround(v * a + 255 * (1 - a))); };
+            auto mix = [&](std::uint8_t v) { return std::uint8_t(std::lround(v * a + base * (1 - a))); };
             out_.background = RGBA{mix(canvas->backgroundColor.r), mix(canvas->backgroundColor.g), mix(canvas->backgroundColor.b), 255};
         }
         canvasStyle_ = canvas;
@@ -383,7 +385,30 @@ private:
                 rowBorder[i] = s.usedBorder(i);
             border = rowBorder;
         }
-        boxDecorations(s, x, y, b->w, b->h, r, border, true, true, b == canvasOwner_ || b->parent == nullptr);
+        const bool field = b->control == Control::TextField || b->control == Control::TextArea;
+        if ((field || b->control == Control::Button || b->control == Control::Select) && !s.appearanceNone && !s.controlStyled) {
+            // The native look of a form control that the page did not style: a rounded field with a thin line, or a
+            // gray rounded button. The border and the background of its style are not drawn.
+            DisplayItem shape;
+            shape.kind = DisplayItem::Kind::Rect;
+            shape.x = x, shape.y = y, shape.w = b->w, shape.h = b->h;
+            const bool search = field && b->element && equalsIgnoringCase(b->element->attribute(names::type), "search");
+            for (float& v : shape.radii)
+                v = search ? b->h / 2 : field ? 5 : std::min(6.f, b->h / 2);
+            if (field) {
+                shape.color = s.dark ? RGBA{255, 255, 255, 64} : RGBA{0, 0, 0, 56};
+                out_.items.push_back(shape);
+                shape.x += 1, shape.y += 1, shape.w -= 2, shape.h -= 2;
+                for (float& v : shape.radii)
+                    v = std::max(0.f, v - 1);
+                shape.color = s.dark ? RGBA{30, 30, 30, 255} : RGBA{255, 255, 255, 255};
+            } else {
+                shape.color = s.dark ? RGBA{255, 255, 255, 63} : RGBA{0, 0, 0, 28};
+            }
+            out_.items.push_back(shape);
+        } else {
+            boxDecorations(s, x, y, b->w, b->h, r, border, true, true, b == canvasOwner_ || b->parent == nullptr);
+        }
         if (b->listMarkerOutside && b->marker)
             marker(b, x, y);
     }

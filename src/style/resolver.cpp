@@ -212,7 +212,7 @@ bool sizeLength(Ctx& c, const Token* t, std::size_t n, Length& out, bool noneAll
 bool color(Ctx& c, const Token* t, std::size_t n, Color& out, bool* current = nullptr)
 {
     bool cur = false;
-    if (!css::parseColor(t, n, out, &cur))
+    if (!css::parseColor(t, n, out, &cur, c.s.dark))
         return false;
     if (cur)
         out = c.s.color;
@@ -391,7 +391,7 @@ bool svgPaint(Ctx& c, const Token* t, std::size_t n, SvgPaint& out)
     }
     bool current = false;
     Color col;
-    if (!css::parseColor(t, n, col, &current))
+    if (!css::parseColor(t, n, col, &current, c.s.dark))
         return false;
     out = current ? SvgPaint{SvgPaint::CurrentColor, Color(), nullptr} : SvgPaint{SvgPaint::Solid, col, nullptr};
     return true;
@@ -476,7 +476,7 @@ const Gradient* gradient(Ctx& c, const Token* t, std::size_t n)
             if (g.angle < 0)
                 g.angle += 360;
             first = 1;
-        } else if (Part p[1]; splitValues(a, an, p, 1) == 0 || !css::parseColor(p[0].t, p[0].n, probe)) {
+        } else if (Part p[1]; splitValues(a, an, p, 1) == 0 || !css::parseColor(p[0].t, p[0].n, probe, nullptr, c.s.dark)) {
             first = 1;  // the shape and position of a radial gradient (a stop starts with its color)
         }
     }
@@ -489,7 +489,7 @@ const Gradient* gradient(Ctx& c, const Token* t, std::size_t n)
             continue;
         Color col;
         bool current = false;
-        if (!css::parseColor(parts[0].t, parts[0].n, col, &current)) {
+        if (!css::parseColor(parts[0].t, parts[0].n, col, &current, c.s.dark)) {
             // A hint between stops: skipped.
             continue;
         }
@@ -1456,7 +1456,7 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     case P::Color: {
         bool current = false;
         Color col;
-        if (!css::parseColor(t, n, col, &current))
+        if (!css::parseColor(t, n, col, &current, s.dark))
             return false;
         s.color = current ? c.parent.color : col;
         return true;
@@ -2058,10 +2058,25 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     case P::CounterIncrement:
     case P::Resize:
     case P::ColumnCount:
+    case P::ColorScheme: {
+        // normal, or light and dark in the order of preference (only: the page's choice stays).
+        std::uint8_t bits = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (isWs(t[i]))
+                continue;
+            if (t[i].type != TokenType::Ident)
+                return false;
+            if (isIdent(t[i], "light"))
+                bits |= 1;
+            else if (isIdent(t[i], "dark"))
+                bits |= 2;
+        }
+        s.colorScheme = bits;
+        return true;
+    }
     case P::Isolation:
     case P::Contain:
     case P::ContentVisibility:
-    case P::ColorScheme:
     case P::AccentColor:
     case P::CaretColor:
     case P::Hyphens:
@@ -2370,6 +2385,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::UserSelect: d.userSelectNone = s.userSelectNone; break;
     case P::WebkitLineClamp: d.lineClamp = s.lineClamp; break;
     case P::TabSize: d.tabSize = s.tabSize; break;
+    case P::ColorScheme: d.colorScheme = s.colorScheme; break;
     case P::Filter:
     case P::ClipPath: d.hasFilterOrClip = s.hasFilterOrClip; break;
     case P::Clip: d.clipEmpty = s.clipEmpty; break;
@@ -2413,6 +2429,8 @@ void inheritFrom(ComputedStyle& d, const ComputedStyle& p)
     d.userSelectNone = p.userSelectNone;
     d.textShadow = p.textShadow;
     d.tabSize = p.tabSize;
+    d.colorScheme = p.colorScheme;
+    d.dark = p.dark;
     d.vars = p.vars;
     d.decorationsInEffect = p.decorationsInEffect;
     d.decorationColorInEffect = p.decorationColorInEffect;
@@ -2805,6 +2823,7 @@ struct StyleResolver::Impl
     std::vector<LayerNode> layers{1};
     std::vector<std::uint32_t> layerRank{0};  ///< by node: a higher rank wins for normal declarations
     bool usesContainers = false;
+    std::uint8_t metaColorScheme = 0;  ///< <meta name=color-scheme>: 1 light, 2 dark
     /// The keyframes of each @keyframes name, in the order of their offsets (the last rule of a name wins).
     struct KeyframeDecls
     {
@@ -3705,6 +3724,12 @@ struct StyleResolver::Impl
                 run(p);
         run(PropertyId::LineHeight);
         c.lc.lineHeight = s->usedLineHeight(s->fontSize * 1.2f);
+        // The color scheme before the colors: dark when the element takes it and the user prefers it, or it is the only one.
+        run(PropertyId::ColorScheme);
+        {
+            const std::uint8_t schemes = s->colorScheme ? s->colorScheme : metaColorScheme;
+            s->dark = (schemes & 2) && (env.media.dark || !(schemes & 1));
+        }
         run(PropertyId::Color);
         for (std::size_t k = 0; k < css::kLonghandCount; ++k) {
             const PropertyId id = PropertyId(k);
@@ -3727,6 +3752,23 @@ struct StyleResolver::Impl
         if (s->textDecorationColorCurrent)
             s->textDecorationColor = s->color;
 
+        // A form control with a background or a border of the page has the look that CSS gives, not the native one.
+        if (!pseudo && element.isHtml() &&
+            (element.hasTag(names::input) || element.hasTag(names::select) || element.hasTag(names::textarea) || element.hasTag(names::button))) {
+            static const PropertyId look[] = {
+                PropertyId::BackgroundColor, PropertyId::BackgroundImage, PropertyId::BorderTopStyle, PropertyId::BorderRightStyle,
+                PropertyId::BorderBottomStyle, PropertyId::BorderLeftStyle, PropertyId::BorderTopWidth, PropertyId::BorderRightWidth,
+                PropertyId::BorderBottomWidth, PropertyId::BorderLeftWidth, PropertyId::BorderTopColor, PropertyId::BorderRightColor,
+                PropertyId::BorderBottomColor, PropertyId::BorderLeftColor,
+            };
+            const Url* browser = &css::userAgentStyleSheet().baseUrl;
+            const Url* quirks = &css::quirksStyleSheet().baseUrl;
+            for (PropertyId id : look) {
+                const Applied* a = winner[std::size_t(id)];
+                if (a && a->base != browser && a->base != quirks)
+                    s->controlStyled = true;
+            }
+        }
         finish(element, *s, parent, parentStyle == nullptr, pseudo);
         return s;
     }
@@ -3793,6 +3835,15 @@ StyleResolver::StyleResolver(Document& doc, const StyleEnvironment& env, mem::Ar
     for (const auto& sheet : sheets)
         if (sheet)
             impl_->addSheet(*sheet, false, 0);
+    // <meta name="color-scheme">: the schemes of the page (the last one in the document).
+    for (Node* n = doc.firstChild(); n; n = n->traverseNext()) {
+        const Element* e = toElement(n);
+        if (!e || !e->hasTag(names::meta) || !equalsIgnoringCase(e->attribute(names::name), "color-scheme"))
+            continue;
+        const std::string content = asciiLower(e->attribute(names::content));
+        impl_->metaColorScheme = std::uint8_t((content.find("light") != std::string::npos ? 1 : 0) |
+                                              (content.find("dark") != std::string::npos ? 2 : 0));
+    }
 }
 
 StyleResolver::~StyleResolver() = default;
@@ -4608,7 +4659,7 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
     case P::Isolation:
     case P::Quotes:
     case P::ColumnCount: return "auto";
-    case P::ColorScheme: return "normal";
+    case P::ColorScheme: return s.colorScheme == 3 ? "light dark" : s.colorScheme == 2 ? "dark" : s.colorScheme == 1 ? "light" : "normal";
     case P::BorderSpacing: return pair(px(s.borderSpacingH), px(s.borderSpacingV));
     case P::TableLayout: return s.tableLayoutFixed ? "fixed" : "auto";
     case P::CaptionSide: return s.captionBottom ? "bottom" : "top";

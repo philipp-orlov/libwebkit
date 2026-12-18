@@ -358,6 +358,16 @@ int main()
         // CSS animations run: the page does not ask for reduced motion.
         CHECK_EQ(eval(view, "matchMedia('(prefers-reduced-motion: reduce)').matches + ' ' + matchMedia('(prefers-reduced-motion)').matches"),
                  std::string("\"false false\""));
+        // The dark color scheme: the media feature, light-dark() and the system colors of an element that takes it.
+        eval(view, "document.body.innerHTML = '<style>.dk{color-scheme:light dark;color:CanvasText;background:light-dark(#fff,#222)}"
+                   " .lt{color-scheme:light;color:CanvasText}</style><p class=dk id=dk>a<span class=lt id=lt>b</span></p><p id=pl>c</p>';"
+                   " window.dks = () => [matchMedia('(prefers-color-scheme: dark)').matches, getComputedStyle(dk).color,"
+                   " getComputedStyle(dk).backgroundColor, getComputedStyle(lt).color, getComputedStyle(pl).color,"
+                   " getComputedStyle(dk).colorScheme].join('|'); 0");
+        CHECK_EQ(eval(view, "dks()"), std::string("\"false|rgb(0, 0, 0)|rgb(255, 255, 255)|rgb(0, 0, 0)|rgb(0, 0, 0)|light dark\""));
+        view.setPrefersDarkColorScheme(true);
+        CHECK_EQ(eval(view, "dks()"), std::string("\"true|rgb(255, 255, 255)|rgb(34, 34, 34)|rgb(0, 0, 0)|rgb(0, 0, 0)|light dark\""));
+        view.setPrefersDarkColorScheme(false);
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),

@@ -351,6 +351,8 @@ struct ComputedStyle
     bool userSelectNone = false;
     const Shadow* textShadow = nullptr;
     float tabSize = 8;
+    std::uint8_t colorScheme = 0;  ///< color-scheme: 1 light, 2 dark; 0: normal (the schemes of the page)
+    bool dark = false;             ///< the used color scheme is dark (system colors, light-dark())
     const CustomProperties* vars = nullptr;
 
     // ---- not inherited ----
@@ -434,6 +436,7 @@ struct ComputedStyle
     bool isLink = false;  ///< an <a href> or inside one (for the pointer and the status text)
     bool hasFilterOrClip = false;
     bool appearanceNone = false;  ///< appearance: none: a control draws no parts of its own (the arrow of a select)
+    bool controlStyled = false;   ///< the page gave the form control a background or a border: it has no native look
     bool clipEmpty = false;  ///< clip: rect() without an area: an absolutely positioned box does not show
     ContainerType containerType = ContainerType::Normal;
     const char* containerName = nullptr;  ///< the names, each between spaces (" a b "); null: none
