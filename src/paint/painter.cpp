@@ -55,6 +55,15 @@ struct Deferred
     std::uint32_t clipBegin = 0, clipCount = 0;  ///< the overflow clips around it, in Painter::clipPool_
 };
 
+/// The scroll bars of a box, to paint when the context around it has painted its positioned descendants.
+struct Bar
+{
+    ScrollThumbs thumbs;
+    float x, y;  ///< the box
+    bool dark;
+    std::uint32_t clipBegin = 0, clipCount = 0;  ///< the overflow clips around the bars, in Painter::clipPool_
+};
+
 class Painter
 {
 public:
@@ -227,6 +236,9 @@ private:
         std::vector<Deferred> deferred;
         std::vector<Deferred>* saved = deferred_;
         deferred_ = &deferred;
+        std::vector<Bar> bars;
+        std::vector<Bar>* savedBars = bars_;
+        bars_ = &bars;
         const bool flat = flatContext(b), savedFlat = inFlat_;
         inFlat_ = flat;
         const std::size_t savedClipBase = clipBase_;
@@ -265,6 +277,7 @@ private:
         const std::size_t afterBackground = out_.items.size();
         paintContents(b, bx, by);
         deferred_ = saved;
+        bars_ = savedBars;
         inFlat_ = savedFlat;
         clipBase_ = savedClipBase;
         // (Those with a z-index other than 0 in a flat context were put in the order of the context that holds it.)
@@ -287,6 +300,8 @@ private:
         for (const Deferred& d : deferred)
             if (d.z >= 0)
                 paintDeferred(d);
+        for (const Bar& bar : bars)
+            paintBar(bar);
         (void)start;
         for (int i = 0; i < restores; ++i) {
             DisplayItem item;
@@ -342,13 +357,33 @@ private:
             paintChild(c, bx - sx, by - sy);
         if (b->element && b->element == options_.focused && options_.caretVisible)
             caret(b, bx, by);
-        if (clip && b->scrolls() && b->element && (options_.scrollbarsAlways || b->element == options_.scrollbarOwner))
-            scrollbars(scrollThumbs(*b), bx, by, s.dark);
+        if (clip && b->scrolls() && b->element && (options_.scrollbarsAlways || b->element == options_.scrollbarOwner)) {
+            // After the positioned descendants, which the context paints later: the bars are over them.
+            Bar bar{scrollThumbs(*b), bx, by, s.dark, std::uint32_t(clipPool_.size()), 0};
+            for (std::size_t i = clipBase_; i < clips_.size(); ++i, ++bar.clipCount)
+                clipPool_.push_back(clips_[i].item);
+            if (bars_)
+                bars_->push_back(bar);
+            else
+                paintBar(bar);
+        }
         if (clip) {
             DisplayItem item;
             item.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(item);
             clips_.pop_back();
+        }
+    }
+
+    void paintBar(const Bar& bar)
+    {
+        for (std::uint32_t i = 0; i < bar.clipCount; ++i)
+            out_.items.push_back(clipPool_[bar.clipBegin + i]);
+        scrollbars(bar.thumbs, bar.x, bar.y, bar.dark);
+        for (std::uint32_t i = 0; i < bar.clipCount; ++i) {
+            DisplayItem restore;
+            restore.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(restore);
         }
     }
 
@@ -1127,6 +1162,7 @@ private:
     const PaintOptions& options_;
     DisplayList& out_;
     std::vector<Deferred>* deferred_ = nullptr;
+    std::vector<Bar>* bars_ = nullptr;  // the scroll bars of the boxes in the flow of the context being painted
     std::size_t order_ = 0;
     bool inFlat_ = false;  // painting the flow of a flat context
     struct Clip

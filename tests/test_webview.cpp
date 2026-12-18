@@ -394,6 +394,25 @@ int main()
                             "[bb(sr, 'getBoundingClientRect'), bb(sr, 'getBBox'), bb(sg, 'getBBox'), bb(sg, 'getBoundingClientRect'),"
                             " bb(sc, 'getBBox'), bb(se, 'getBBox'), bb(sv, 'getBBox'), bb(sv, 'getBoundingClientRect')].join('|')"),
                  std::string("\"52 52 40 20|5 5 20 10|6 6 54 24|52 52 108 48|40 10 20 20|0 0 0 0|16 11 54 24|20 30 200 100\""));
+        // The scroll bar of a box that scrolls is over its positioned descendants, those with a z-index too.
+        {
+            eval(view, "document.body.innerHTML = '<div id=sb style=\"width:100px;height:100px;overflow:auto\"><div style=\"height:400px\">"
+                       "<p style=\"position:relative;z-index:3;width:100px;height:300px;margin:0;background:rgb(1,2,3)\"></p></div></div>'; 0");
+            view.scrollWheel(50, 50, 0, 10);
+            const DisplayList& list = view.displayList();
+            std::size_t child = 0, bar = 0;
+            for (std::size_t i = 0; i < list.items.size(); ++i) {
+                const DisplayItem& item = list.items[i];
+                if (item.kind != DisplayItem::Kind::Rect)
+                    continue;
+                if (item.color.r == 1 && item.color.g == 2 && item.color.b == 3)
+                    child = i;
+                else if (item.color.a == 128 && item.w == 7)
+                    bar = i;
+            }
+            CHECK(child > 0);
+            CHECK(bar > child);
+        }
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),
