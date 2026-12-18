@@ -55,6 +55,11 @@ int main()
     CHECK(r->measure("Hello, world") > 60 && r->measure("Hello, world") < 120);
     CHECK(b->measure("Hello, world") > r->measure("Hello, world"));
     CHECK(mac.fonts().font(regular) == r);
+    // The line of a font is as high as in Safari: whole px, and Helvetica, Times and Courier have 15% more ascent.
+    CHECK(r->metrics.lineSpacing() == 18);
+    platform::FontDescription menlo = regular;
+    menlo.family = "Menlo";
+    CHECK(mac.fonts().font(menlo)->metrics.lineSpacing() == 19);
     CHECK(r->offsetForX("abc", 0.1f) == 0);
     CHECK(r->offsetForX("abc", 1000) == 3);
     // font-size: 0: the text has no size.

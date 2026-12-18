@@ -123,9 +123,17 @@ public:
         // (font-size: 0 gives text no size at all; Core Text would use its default size for it.)
         if (description.size <= 0)
             return;
-        metrics.ascent = float(CTFontGetAscent(font));
-        metrics.descent = float(CTFontGetDescent(font));
-        metrics.lineGap = float(CTFontGetLeading(font));
+        // As Safari's engine has them: Times, Helvetica and Courier get 15% more ascent (they have no line gap, and
+        // pages were made for the line height that they have with it), and each metric is a whole number of px.
+        float ascent = float(CTFontGetAscent(font));
+        const float descent = float(CTFontGetDescent(font));
+        CF<CFStringRef> family(CTFontCopyFamilyName(font));
+        if (family.ref && (CFEqual(family.ref, CFSTR("Times")) || CFEqual(family.ref, CFSTR("Helvetica")) ||
+                           CFEqual(family.ref, CFSTR("Courier"))))
+            ascent += std::floor((ascent + descent) * 0.15f + 0.5f);
+        metrics.ascent = std::round(ascent);
+        metrics.descent = std::round(descent);
+        metrics.lineGap = std::round(float(CTFontGetLeading(font)));
         metrics.xHeight = float(CTFontGetXHeight(font));
         metrics.spaceWidth = measure(" ");
     }
