@@ -102,17 +102,22 @@ input::placeholder, textarea::placeholder { color: rgb(117, 117, 117); }
 textarea { border: 1px solid; white-space: pre-wrap; width: 140px; height: 26px; overflow: auto; vertical-align: text-bottom; }
 input[type=checkbox i], input[type=radio i] { width: 12px; height: 12px; margin: 3px 3px 3px 4px; padding: 0; border: 1px solid GrayText;
   border-radius: 3px; background-color: Field; cursor: default; box-sizing: border-box; }
+input[type=checkbox i], input[type=radio i] { margin: 3px 2px; }
 input[type=radio i] { border-radius: 50%; }
 input[type=submit i], input[type=button i], input[type=reset i], button { background-color: ButtonFace; color: ButtonText;
-  border: 2px outset ButtonFace; padding: 0 6px; text-align: center; cursor: default; width: auto; }
+  border: 2px outset ButtonFace; padding: 0 6px 1px; text-align: center; cursor: default; width: auto; box-sizing: border-box; }
+input[type=search i] { width: 156px; box-sizing: border-box; }
 input[type=image i] { width: auto; border: none; padding: 0; }
-input[type=range i], input[type=color i], input[type=file i] { width: auto; }
+input[type=range i], input[type=file i] { width: auto; }
+input[type=color i] { width: 44px; height: 23px; padding: 1px; box-sizing: border-box; }
 input[type=range i] { border: none; padding: 0; background-color: transparent; margin: 2px; }
-select { background-color: Field; border: 1px solid ButtonText; border-radius: 5px; padding: 2px 4px 2px 8px; color: ButtonText; }
+select { background-color: Field; border: 1px solid ButtonText; border-radius: 5px; padding: 2px 4px 3px 8px; color: ButtonText;
+  box-sizing: border-box; }
 option, optgroup { display: block; }
 select option, select optgroup { display: none; }
 ::placeholder { color: darkGray; }
-progress, meter { display: inline-block; width: 160px; height: 16px; vertical-align: -0.2em; }
+progress, meter { display: inline-block; width: 10em; height: 1em; vertical-align: -0.2em; box-sizing: border-box; }
+meter { width: 5em; }
 img { overflow: clip; }
 
 details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside; cursor: pointer; }

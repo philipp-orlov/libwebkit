@@ -485,6 +485,11 @@ int main()
                             "<tr><td id=tc5><div style=\"height:10px;width:5px\"></div></td></tr></table>';"
                             "[tc1.offsetHeight, tc2.offsetHeight, tc3.getBoundingClientRect().top - tc2.getBoundingClientRect().top, tc4.offsetHeight, tc5.offsetHeight].join()"),
                  std::string("\"30,60,25,60,30\""));
+        // Buttons, selects and search fields size their border box; a meter is 5em wide.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<button id=zbb style=\"width:80px;height:30px;padding:4px 12px\">x</button><select id=bs style=\"width:80px\"><option>a</select>"
+                            "<input type=search id=bi style=\"width:80px\"><input type=submit id=bu style=\"width:80px\"><meter id=bm></meter>';"
+                            "[zbb.offsetWidth, zbb.offsetHeight, bs.offsetWidth, bi.offsetWidth, bu.offsetWidth, bm.offsetWidth].join()"),
+                 std::string("\"80,30,80,80,80,80\""));
         // ::part(): a rule of the host's tree styles the parts of the shadow tree, above the rules of that tree.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<style>#ph::part(a) { width: 33px } #ph::part(a b) { height: 9px } #ph::part(nope) { width: 99px }</style><div id=ph></div>';"
                             "ph.attachShadow({ mode: 'open' }).innerHTML = '<style>i { display: block; width: 7px; height: 5px }</style><i part=a></i><i part=\"b a\"></i><i></i>';"

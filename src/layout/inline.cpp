@@ -520,6 +520,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                     above = mh / 2 + xh / 2;
                 } else if (a->lastBaseline >= 0 && a->kind != BoxKind::Replaced && !a->scrolls()) {
                     above = a->margin[0] + a->lastBaseline;
+                } else if (a->control == Control::Checkbox || a->control == Control::Radio) {
+                    above = a->margin[0] + a->h - 2;  // (as Safari: the baseline is 2 px above the bottom of the box)
                 } else {
                     above = mh;
                 }

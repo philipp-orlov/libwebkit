@@ -435,7 +435,7 @@ private:
         if (c == Control::Checkbox || c == Control::Radio || c == Control::Range) {
             b = newBox(ctx_, BoxKind::Replaced, s, &e);
             b->intrinsicWidth = c == Control::Range ? 129 : 13;
-            b->intrinsicHeight = c == Control::Range ? 21 : 13;
+            b->intrinsicHeight = c == Control::Range ? 16 : 13;
             b->hasIntrinsicSize = true;
             b->control = c;
             return b;
