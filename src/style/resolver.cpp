@@ -2682,6 +2682,13 @@ std::string hintsFor(const Element& e)
     }
     if ((tag == names::td || tag == names::th) && has(names::nowrap))
         add("white-space", "nowrap");
+    if (tag == names::br && has(names::clear_attr)) {
+        const std::string v = asciiLower(trimSpace(attr(names::clear_attr)));
+        if (v == "left" || v == "right" || v == "none")
+            add("clear", v);
+        else if (v == "all" || v == "both")
+            add("clear", "both");
+    }
     if (tag == names::table) {
         if (has(names::cellspacing))
             add("border-spacing", dimension(attr(names::cellspacing)));

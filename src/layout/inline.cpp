@@ -302,6 +302,7 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
         float x = 0;
         std::size_t breakAt = std::size_t(-1);  // the last item after which the line may end
         bool forced = false;
+        Clear breakClear = Clear::None;  // of the <br> that ends the line: the next line starts below those floats
         bool content = false;
         std::size_t k = i;
         for (; k < items.size(); ++k) {
@@ -335,6 +336,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                 continue;
             if (it.type == Item::Break) {
                 forced = true;
+                if (it.box->kind == BoxKind::LineBreak)
+                    breakClear = it.box->style->clear;
                 ++k;
                 break;
             }
@@ -672,6 +675,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
         }
         lines.push_back(LineBox{originY + y, lineHeight, originY + baseline, lineLeft, lineRight - lineLeft});
         y += lineHeight;
+        if (breakClear != Clear::None)
+            y = std::max(y, floats.clearance(breakClear) - inner.bfcY);
         i = lineEnd;
         firstLine = false;
     }

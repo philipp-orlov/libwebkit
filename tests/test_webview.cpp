@@ -485,6 +485,11 @@ int main()
                             "<tr><td id=tc5><div style=\"height:10px;width:5px\"></div></td></tr></table>';"
                             "[tc1.offsetHeight, tc2.offsetHeight, tc3.getBoundingClientRect().top - tc2.getBoundingClientRect().top, tc4.offsetHeight, tc5.offsetHeight].join()"),
                  std::string("\"30,60,25,60,30\""));
+        // A <br> that clears: the next line starts below the floats (the clear attribute and the property).
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=bc0 style=\"font:10px/10px Menlo\"><div style=\"float:left;width:30px;height:30px\"></div>x<br clear=all><span id=bc1>a</span>"
+                            "<div style=\"float:left;width:30px;height:30px\"></div>x<br style=\"clear:left\"><span id=bc2>a</span><br><span id=bc3>a</span></div>';"
+                            "[bc1, bc2, bc3].map((e) => e.getBoundingClientRect().left - bc0.getBoundingClientRect().left + ' ' + (e.getBoundingClientRect().top - bc0.getBoundingClientRect().top)).join()"),
+                 std::string("\"30 30,0 60,0 70\""));
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),
