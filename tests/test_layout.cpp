@@ -610,6 +610,28 @@ int main()
         CHECK_EQ(order, "clip11 path restore path restore ");
     }
     {
+        // <image> in SVG: the picture of its href, fitted into its box (here 40x20 into 100x100: 100x50, centered).
+        Page p("<style>body{margin:0}</style><svg width=200 height=200><image href='http://test/pic.png' x=10 y=20 width=100 height=100 /></svg>");
+        PaintOptions options;
+        std::string asked;
+        options.image = [&](const char* url) {
+            asked = url;
+            auto image = std::make_shared<platform::Image>();
+            image->width = 40;
+            image->height = 20;
+            return image;
+        };
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), options, list);
+        std::string placed;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Image)
+                placed += std::to_string(std::lround(item.x)) + "," + std::to_string(std::lround(item.y)) + " " +
+                          std::to_string(std::lround(item.w)) + "x" + std::to_string(std::lround(item.h));
+        CHECK_EQ(placed, "10,45 100x50");
+        CHECK_EQ(asked, "http://test/pic.png");
+    }
+    {
         // Markers: the <marker> is drawn at the vertices of a line, turned along it, in units of the stroke width.
         Page p("<style>body{margin:0}</style><svg width=100 height=100><marker id=m markerWidth=4 markerHeight=4 refX=2 refY=2 orient=auto overflow=visible>"
                "<rect width=4 height=4 /></marker><polyline points='10,10 50,10 50,50' fill=none stroke=black stroke-width=2"

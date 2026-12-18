@@ -648,6 +648,8 @@ public:
         return true;
     }
 
+    const std::function<std::shared_ptr<platform::Image>(const char* url)>* images = nullptr;  ///< for <image>
+
     void paintRoot(float x, float y, float w, float h)
     {
         if (w <= 0 || h <= 0 || !root_.style)
@@ -778,7 +780,7 @@ private:
         // Elements that are not drawn where they stand.
         if (tag == "defs" || tag == "symbol" || tag == "linearGradient" || tag == "radialGradient" || tag == "clipPath" ||
             tag == "mask" || tag == "pattern" || tag == "marker" || tag == "filter" || tag == "style" || tag == "script" ||
-            tag == "title" || tag == "desc" || tag == "metadata" || tag == "foreignObject" || tag == "image")
+            tag == "title" || tag == "desc" || tag == "metadata" || tag == "foreignObject")
             return;
         State state;
         float opacity;
@@ -818,6 +820,8 @@ private:
             use(e, m, state, depth);
         } else if (tag == "text") {
             text(e, m, state);
+        } else if (tag == "image") {
+            image(e, m);
         } else {
             shape(e, tag, m, state);
         }
@@ -826,6 +830,80 @@ private:
             DisplayItem item;
             item.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(item);
+        }
+    }
+
+    /// An <image>: the picture of its href in its x, y, width, height, fitted as preserveAspectRatio says.
+    void image(const Element& e, const Matrix& m)
+    {
+        if (clipping_ || (e.style && e.style->visibility != Visibility::Visible))
+            return;
+        const float x = length(attr(e, "x"), viewportW_, 0), y = length(attr(e, "y"), viewportH_, 0);
+        float w = length(attr(e, "width"), viewportW_, 0), h = length(attr(e, "height"), viewportH_, 0);
+        if (measure_) {
+            if (inside_ && w > 0 && h > 0)
+                addBounds(x, y, x + w, y + h, m);
+            return;
+        }
+        if (hitTesting_) {
+            // The point in the user space of the image.
+            const float det = m.a * m.d - m.b * m.c;
+            if (det == 0 || (e.style && e.style->pointerEventsNone))
+                return;
+            const float dx = point_[0] - m.e, dy = point_[1] - m.f;
+            const float ux = (m.d * dx - m.c * dy) / det, uy = (m.a * dy - m.b * dx) / det;
+            if (ux >= x && ux < x + w && uy >= y && uy < y + h)
+                hit_ = owner_ ? owner_ : &e;
+            return;
+        }
+        std::string_view href = trimSpace(attr(e, "href"));
+        if (href.empty())
+            href = trimSpace(attr(e, "xlink:href"));
+        if (color_ || !images || !*images || href.empty())
+            return;
+        const std::string url = e.document().completeUrl(href).href();
+        std::shared_ptr<platform::Image> picture = (*images)(url.c_str());
+        if (!picture || picture->width <= 0 || picture->height <= 0)
+            return;
+        // (A size that is not given comes from the picture.)
+        const float iw = float(picture->width), ih = float(picture->height);
+        if (w <= 0 && h <= 0)
+            w = iw, h = ih;
+        else if (w <= 0)
+            w = h * iw / ih;
+        else if (h <= 0)
+            h = w * ih / iw;
+        const float box[4] = {0, 0, iw, ih};
+        const Matrix fit = fitViewBox(box, attr(e, "preserveAspectRatio"), x, y, w, h);
+        DisplayItem transform;
+        transform.kind = DisplayItem::Kind::Transform;
+        const float matrix[6] = {m.a, m.b, m.c, m.d, m.e, m.f};
+        std::copy(matrix, matrix + 6, transform.m);
+        out_.items.push_back(transform);
+        DisplayItem clip;
+        clip.kind = DisplayItem::Kind::Clip;
+        clip.x = x;
+        clip.y = y;
+        clip.w = w;
+        clip.h = h;
+        out_.items.push_back(clip);
+        out_.images.push_back(picture);  // (the list keeps the picture while it is drawn)
+        if (const Element* root = imageRoot(*picture)) {
+            paint(*root, fit.e, fit.f, iw * fit.a, ih * fit.d, out_, nullptr, platform_, images);
+        } else {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Image;
+            item.index = std::uint32_t(out_.images.size() - 1);
+            item.x = fit.e;
+            item.y = fit.f;
+            item.w = iw * fit.a;
+            item.h = ih * fit.d;
+            out_.items.push_back(item);
+        }
+        for (int i = 0; i < 2; ++i) {
+            DisplayItem restore;
+            restore.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(restore);
         }
     }
 
@@ -1612,9 +1690,11 @@ public:
 }  // namespace
 
 void paint(const Element& root, float x, float y, float w, float h, DisplayList& out, const RGBA* color,
-           platform::Platform* platform)
+           platform::Platform* platform, const std::function<std::shared_ptr<platform::Image>(const char* url)>* images)
 {
-    Painter(root, out, color, platform).paintRoot(x, y, w, h);
+    Painter painter(root, out, color, platform);
+    painter.images = images;
+    painter.paintRoot(x, y, w, h);
 }
 
 const Element* hitTest(const Element& root, float x, float y, float w, float h, float px, float py,

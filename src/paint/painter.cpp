@@ -1024,7 +1024,7 @@ private:
             break;
         }
         if (b->element && b->element->ns() == Namespace::Svg && b->element->localName() == names::svg) {
-            svg::paint(*b->element, cx, cy, cw, ch, out_, nullptr, &platform_);
+            svg::paint(*b->element, cx, cy, cw, ch, out_, nullptr, &platform_, &options_.image);
             return;
         }
         if (b->element && (b->element->hasTag(names::progress) || b->element->hasTag(names::meter))) {
