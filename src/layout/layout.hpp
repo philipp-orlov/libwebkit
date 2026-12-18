@@ -27,6 +27,10 @@ struct LayoutResult
     bool hasSticky = false;        ///< a box has position: sticky
 };
 
+/// The scrollable size of the page and of each scroll container, from the boxes and their transforms. The layout
+/// calls it; call it again when a transform changed and the boxes stayed.
+void updateScrollExtents(LayoutResult& result, float width, float height);
+
 /// Moves the boxes with position: sticky to where the scroll offsets put them. Call after a layout and after a scroll.
 void placeSticky(LayoutBox* root, float scrollX, float scrollY, float viewportWidth, float viewportHeight);
 

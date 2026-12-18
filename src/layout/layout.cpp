@@ -867,11 +867,18 @@ LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform
     root->y = root->margin[0];
     layoutPositionedChildren(ctx, root);
     relativeOffsets(root, width, height);
-    float r, b;
-    extents(root, r, b);
     result.root = root;
     result.boxLayouts = ctx.boxLayouts;
     result.hasSticky = anySticky(root);
+    updateScrollExtents(result, width, height);
+    return result;
+}
+
+void updateScrollExtents(LayoutResult& result, float width, float height)
+{
+    LayoutBox* root = result.root;
+    float r, b;
+    extents(root, r, b);
     const bool clipX = root->style->overflowX == Overflow::Hidden || root->style->overflowX == Overflow::Clip;
     // A root that scrolls itself reports its box; the page scrolls by its content.
     if (root->scrolls()) {
@@ -880,7 +887,6 @@ LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform
     }
     result.documentWidth = clipX ? width : std::max(width, root->x + r + root->margin[1]);
     result.documentHeight = std::max(height, root->y + b + root->margin[2]);
-    return result;
 }
 
 // --------------------------------------------------------------------------------------------- geometry ---

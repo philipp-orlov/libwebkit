@@ -1395,6 +1395,12 @@ int main()
         CHECK_EQ(counts(), "0 0 1");
         eval(view, "w.style.height = '30px'; 0");
         CHECK_EQ(counts(), "0 1 0");
+        // A new value of a transform keeps the boxes; the page can scroll to where the transform puts the box.
+        eval(view, "w.style.transform = 'translateY(10px)'; 0");
+        CHECK_EQ(counts(), "0 1 0");
+        eval(view, "w.style.transform = 'translateY(900px)'; 0");
+        CHECK_EQ(counts(), "0 0 1");
+        CHECK_EQ(eval(view, "document.documentElement.scrollHeight > 900"), std::string("true"));
         // A class that no :has() reads changes nothing above the element; one that a :has() reads does.
         eval(view, "gi.className = 'other'; 0");
         CHECK_EQ(counts(), "0 0 1");

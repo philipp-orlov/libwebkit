@@ -82,11 +82,11 @@ The numbers below are from macOS (Core Graphics, 1200 x 900 CSS px at scale 2, a
 
 ### What the port must do
 
-1. Make each opacity layer as small as its bounds. A layer without bounds is as large as the clip, and the system then blends the full view for each small icon. This one change made the draw step 20 times faster on macOS.
+1. Make each opacity layer as small as its bounds. A layer without bounds is as large as the clip, and the system then blends the full view for each small icon. On macOS, the cull pass and this change together made the draw step 20 times faster (27 ms to 1.3 ms).
    - Linux (Cairo): call `cairo_rectangle` and `cairo_clip` with the bounds, then `cairo_push_group`. End with `cairo_pop_group_to_source` and `cairo_paint_with_alpha`.
    - Linux (Skia): call `SkCanvas::saveLayerAlphaf` with the bounds.
    - Windows (Direct2D): call `PushLayer` with `D2D1_LAYER_PARAMETERS1::contentBounds` set to the bounds and `opacity` set to the alpha.
-2. Keep the shaped text. Shaping (glyph choice, kerning) costs much more than drawing. Layout measures a text and each frame draws it again. On macOS, a map in each font from (letter spacing, text) to the shaped line took 30% off the draw step and 15% off the layout step.
+2. Keep the shaped text. Shaping (glyph choice, kerning) costs much more than drawing. Layout measures a text and each frame draws it again. On macOS, a map in each font from (letter spacing, text) to the shaped line took 30% off the draw step and 10% to 20% off a full style and layout pass.
    - Linux (Pango or HarfBuzz): keep the `PangoGlyphString` or the glyphs and positions of the `hb_buffer_t`. Use the same map for `Font::measure` and for the `Text` items.
    - Windows (DirectWrite): keep the `IDWriteTextLayout`, or the glyph run from `IDWriteTextAnalyzer`. Use it for `Font::measure` and for `DrawGlyphRun`.
    - Do not put the color in the key. Set the color when you draw (the Cairo source, the Direct2D brush).
@@ -108,7 +108,6 @@ The numbers below are from macOS (Core Graphics, 1200 x 900 CSS px at scale 2, a
 - A resize of the view computes all styles again (media queries and viewport units can change).
 - A layout makes all boxes again. No part of the box tree stays.
 - The engine has no tiles and no layers of its own. A scroll paints and draws the viewport again.
-- A change of `transform` makes a layout, because the scrollable area follows transforms.
 
 ## Steps for a new port
 

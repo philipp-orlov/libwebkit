@@ -114,8 +114,8 @@ private:
 /// Copy the inherited properties of `parent` into `style` (anonymous boxes of layout).
 void inheritStyle(ComputedStyle& style, const ComputedStyle& parent);
 /// True when the boxes of a layout that was made with `before` are right for `now` too: the two styles differ at most
-/// in what the painter and the pointer read (colors, backgrounds, shadows, outlines, opacity, decorations, the cursor).
-/// False when in doubt.
+/// in what the painter and the pointer read (colors, backgrounds, shadows, outlines, opacity, decorations, the cursor,
+/// the value of a transform). False when in doubt.
 bool sameLayout(const ComputedStyle& before, const ComputedStyle& now);
 
 /// Is the value valid for the longhand? (Registered with the CSS parser.)

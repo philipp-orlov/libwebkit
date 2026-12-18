@@ -4582,6 +4582,16 @@ bool sameLayout(const ComputedStyle& before, const ComputedStyle& now)
     t.decorationsInEffect = a.decorationsInEffect;
     t.decorationColorInEffect = a.decorationColorInEffect;
     t.boxShadow = a.boxShadow;
+    // A transform moves no box. (That a box has one counts: it then holds its fixed and absolute boxes. The scrollable
+    // area follows transforms: Page::keepBoxes measures it again.)
+    if (a.transformed() == t.transformed()) {
+        t.transform = a.transform;
+        t.translate = a.translate;
+        t.rotate = a.rotate;
+        t.scale = a.scale;
+        t.transformOriginX = a.transformOriginX;
+        t.transformOriginY = a.transformOriginY;
+    }
     t.animationName = a.animationName;
     t.animationFillMode = a.animationFillMode;
     t.animationIterationCount = a.animationIterationCount;

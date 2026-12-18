@@ -2068,6 +2068,9 @@ bool Page::keepBoxes()
         renew(o.before, e.beforeStyle);
         renew(o.after, e.afterStyle);
     }
+    // (A transform can change what the page and its scroll containers can scroll to.)
+    updateScrollExtents(layoutResult, viewportWidth(), viewportHeight());
+    clampScroll();
     return true;
 }
 
