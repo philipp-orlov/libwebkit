@@ -234,6 +234,14 @@ bool widthStyleColor(std::vector<Token>& t, std::uint32_t begin, std::uint32_t c
     return true;
 }
 
+/// The font shorthand also sets these properties to their initial values (they have no place in its value).
+void fontReset(std::uint32_t init, const Emit& emit)
+{
+    for (PropertyId p : {PropertyId::FontFeatureSettings, PropertyId::FontVariantNumeric, PropertyId::FontKerning,
+                         PropertyId::FontVariationSettings})
+        emit(p, init, 1);
+}
+
 bool font(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const Emit& emit)
 {
     auto v = values(t, begin, count);
@@ -241,7 +249,8 @@ bool font(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const
         return false;
     if (isCssWideKeyword(t, v)) {
         for (PropertyId p : {PropertyId::FontStyle, PropertyId::FontVariant, PropertyId::FontWeight, PropertyId::FontSize,
-                             PropertyId::LineHeight, PropertyId::FontFamily})
+                             PropertyId::LineHeight, PropertyId::FontFamily, PropertyId::FontFeatureSettings,
+                             PropertyId::FontVariantNumeric, PropertyId::FontKerning, PropertyId::FontVariationSettings})
             emit(p, v[0].first, 1);
         return true;
     }
@@ -262,6 +271,7 @@ bool font(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const
         emit(PropertyId::FontVariant, init, 1);
         emit(PropertyId::FontWeight, init, 1);
         emit(PropertyId::LineHeight, init, 1);
+        fontReset(init, emit);
         return true;
     }
     std::size_t k = 0;
@@ -311,6 +321,7 @@ bool font(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const
     (void)hasSize;
     emit(PropertyId::LineHeight, hasLine ? lineHeight.first : init, hasLine ? lineHeight.second - lineHeight.first : 1);
     emit(PropertyId::FontFamily, familyBegin, familyEnd - familyBegin);
+    fontReset(init, emit);
     return true;
 }
 

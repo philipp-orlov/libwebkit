@@ -224,6 +224,15 @@ int main()
         Page p("<div><span>s</span></div><p>p</p>", "div { font-kerning: none } p { font-kerning: normal }");
         CHECK_EQ(p.value("span", "font-kerning"), "none");
         CHECK_EQ(p.value("p", "font-kerning"), "auto");
+        // The font shorthand puts the font properties that it cannot name back to their initial values.
+        Page f("<div><span>s</span><b>b</b></div>",
+               "div { font-feature-settings: 'tnum'; font-kerning: none; font-variant-numeric: tabular-nums }"
+               " span { font: 20px serif } b { --f: 20px serif; font: var(--f) }");
+        CHECK_EQ(f.value("div", "font-feature-settings"), "\"tnum\"");
+        CHECK_EQ(f.value("span", "font-feature-settings"), "normal");
+        CHECK_EQ(f.value("span", "font-kerning"), "auto");
+        CHECK_EQ(f.value("span", "font-variant-numeric"), "normal");
+        CHECK_EQ(f.value("b", "font-feature-settings"), "normal");
         Element* span = nullptr;
         querySelector(*p.doc, "span", span);
         CHECK_EQ(span->style->fontFeatureText(), "kern=0");
