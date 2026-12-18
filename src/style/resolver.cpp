@@ -1249,6 +1249,10 @@ bool fontFamily(Ctx& c, const Token* t, std::size_t n)
             flush();
         } else if (tok.type == TokenType::String) {
             current = std::string(tok.text);
+            // A generic name in quotes is the name of a font: it keeps the quotes, so that it is not the generic family.
+            for (const char* generic : {"serif", "sans-serif", "monospace", "cursive", "fantasy"})
+                if (equalsIgnoringCase(tok.text, generic))
+                    current = "\"" + current + "\"";
         } else if (tok.type == TokenType::Ident) {
             if (!current.empty())
                 current += ' ';

@@ -1344,6 +1344,14 @@ void Bindings::Impl::installNodes()
                         }
                     }
                 }
+                if (s && r.pseudo.empty() && (name == "min-width" || name == "min-height")) {
+                    // "auto" stays for a flex or grid item only; for other boxes it is 0px.
+                    const Element* parent = e->parentElement();
+                    const Display d = parent && parent->style ? parent->style->display : Display::Block;
+                    const bool item = d == Display::Flex || d == Display::InlineFlex || d == Display::Grid || d == Display::InlineGrid;
+                    const std::string value = computedValue(*s, name);
+                    return value == "auto" && !item ? std::string("0px") : value;
+                }
                 return s ? computedValue(*s, name) : std::string();
             }
             const css::DeclarationBlock* block = e->inlineStyle();

@@ -114,6 +114,11 @@ int main()
         CHECK_EQ(p.value("#a", "height"), "9px");
     }
     {
+        // A generic family name in quotes is the name of a font: it keeps its quotes.
+        Page p("<div id=a style=\"font-family: 'sans-serif', 'My Font', serif\"></div>");
+        CHECK_EQ(p.value("#a", "font-family"), "\"sans-serif\", My Font, serif");
+    }
+    {
         // Each property of a cycle has no value, also when its own reference has a fallback; a property that refers to
         // one of them from outside the cycle uses its fallback.
         Page p("<div id=a><div id=b></div></div>",

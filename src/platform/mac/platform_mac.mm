@@ -67,6 +67,16 @@ std::vector<std::string> families(std::string_view list)
     std::vector<std::string> out;
     std::string current;
     char quote = 0;
+    bool quoted = false;
+    // (A generic name in quotes is the name of a font, and no font has such a name: it is left out.)
+    auto push = [&] {
+        const std::size_t start = current.find_first_not_of(" \t\n");
+        const std::string name = lower(start == std::string::npos ? std::string() : current.substr(start));
+        if (!(quoted && (name == "serif" || name == "sans-serif" || name == "monospace" || name == "cursive" || name == "fantasy")))
+            out.push_back(current);
+        current.clear();
+        quoted = false;
+    };
     for (char c : list) {
         if (quote) {
             if (c == quote)
@@ -75,14 +85,14 @@ std::vector<std::string> families(std::string_view list)
                 current += c;
         } else if (c == '"' || c == '\'') {
             quote = c;
+            quoted = true;
         } else if (c == ',') {
-            out.push_back(current);
-            current.clear();
+            push();
         } else {
             current += c;
         }
     }
-    out.push_back(current);
+    push();
     for (std::string& f : out) {
         const std::size_t a = f.find_first_not_of(" \t\n");
         const std::size_t b = f.find_last_not_of(" \t\n");
