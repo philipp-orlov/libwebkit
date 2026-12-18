@@ -233,6 +233,15 @@ int main()
         CHECK_EQ(f.value("span", "font-kerning"), "auto");
         CHECK_EQ(f.value("span", "font-variant-numeric"), "normal");
         CHECK_EQ(f.value("b", "font-feature-settings"), "normal");
+        // A text field that the page styles has 1px of padding (a text area: 2px); the page's own padding stays.
+        Page t("<input id=a><input id=b style='border-radius: 3px'><input id=c style='border: 1px solid; padding-left: 7px'>"
+               "<textarea id=d style='background: white'></textarea>", "");
+        CHECK_EQ(t.value("#a", "padding-left"), "5px");
+        CHECK_EQ(t.value("#b", "padding-left"), "1px");
+        CHECK_EQ(t.value("#b", "padding-top"), "1px");
+        CHECK_EQ(t.value("#c", "padding-left"), "7px");
+        CHECK_EQ(t.value("#c", "padding-right"), "1px");
+        CHECK_EQ(t.value("#d", "padding-left"), "2px");
         Element* span = nullptr;
         querySelector(*p.doc, "span", span);
         CHECK_EQ(span->style->fontFeatureText(), "kern=0");

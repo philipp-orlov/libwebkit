@@ -4116,7 +4116,8 @@ struct StyleResolver::Impl
                 PropertyId::BackgroundColor, PropertyId::BackgroundImage, PropertyId::BorderTopStyle, PropertyId::BorderRightStyle,
                 PropertyId::BorderBottomStyle, PropertyId::BorderLeftStyle, PropertyId::BorderTopWidth, PropertyId::BorderRightWidth,
                 PropertyId::BorderBottomWidth, PropertyId::BorderLeftWidth, PropertyId::BorderTopColor, PropertyId::BorderRightColor,
-                PropertyId::BorderBottomColor, PropertyId::BorderLeftColor,
+                PropertyId::BorderBottomColor, PropertyId::BorderLeftColor, PropertyId::BorderTopLeftRadius,
+                PropertyId::BorderTopRightRadius, PropertyId::BorderBottomRightRadius, PropertyId::BorderBottomLeftRadius,
             };
             const Url* browser = &css::userAgentStyleSheet().baseUrl;
             const Url* quirks = &css::quirksStyleSheet().baseUrl;
@@ -4137,6 +4138,15 @@ struct StyleResolver::Impl
                 if (bottom && bottom->base == browser)
                     s->padding[2] = Length::fixed(3);
             }
+            // A text field with the look of the page has 1px of padding (a text area: 2px), unless the page gives it:
+            // the larger padding of the browser's sheet belongs to the native look.
+            static const char* const notText[] = {"submit", "button", "reset", "checkbox", "radio", "range", "color", "file", "image", "hidden"};
+            const bool textField = element.hasTag(names::input) &&
+                                   std::none_of(std::begin(notText), std::end(notText), [&](const char* t) { return equalsIgnoringCase(type, t); });
+            if (s->controlStyled && (textField || element.hasTag(names::textarea)))
+                for (int side = 0; side < 4; ++side)
+                    if (const Applied* a = winner[std::size_t(PropertyId::PaddingTop) + std::size_t(side)]; a && a->base == browser)
+                        s->padding[side] = Length::fixed(textField ? 1 : 2);
         }
         finish(element, *s, parent, parentStyle == nullptr, pseudo);
         return s;
