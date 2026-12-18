@@ -929,5 +929,15 @@ int main()
         CHECK_EQ(p.rect("#a"), "0,0 100x200");
         CHECK_EQ(p.rect("#b"), "0,0 100x100");
     }
+    {
+        // A <button> that is taller than its content has the content in its middle; a flex button aligns as flex says.
+        Page p("<!doctype html><style>body{margin:0} button{display:block;border:0;padding:0;margin:0;width:100px} i{display:block;height:10px}</style>"
+               "<button style='height:60px'><i id=a></i></button><button style='min-height:40px'><i id=b></i><i id=c></i></button>"
+               "<button style='display:flex;height:60px'><i id=d></i></button>");
+        CHECK_EQ(p.rect("#a"), "0,25 100x10");
+        CHECK_EQ(p.rect("#b"), "0,70 100x10");
+        CHECK_EQ(p.rect("#c"), "0,80 100x10");
+        CHECK_EQ(p.rect("#d"), "0,100 0x10");
+    }
     return check::finish("layout");
 }

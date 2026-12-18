@@ -139,6 +139,8 @@ void columnWidths(LayoutContext& ctx, const TableGrid& g, std::vector<float>& mi
         maxs[k] = std::max(maxs[k], mins[k]);
 }
 
+}  // namespace
+
 void shiftContent(LayoutBox* b, float dy)
 {
     for (std::uint32_t i = 0; i < b->lineCount; ++i) {
@@ -158,8 +160,6 @@ void shiftContent(LayoutBox* b, float dy)
         }
     }
 }
-
-}  // namespace
 
 /// The widths that <col> elements give to the columns (px; -1 for none). A <col> counts for `span` columns, as a
 /// <colgroup> without a <col> does.

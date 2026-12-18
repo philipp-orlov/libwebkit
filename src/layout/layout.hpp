@@ -166,6 +166,8 @@ void gridIntrinsicWidths(LayoutContext& ctx, LayoutBox* box, float& minContent, 
 
 // table.cpp
 void layoutTable(LayoutContext& ctx, LayoutBox* box, const Space& space);
+/// Moves the content of the box (its lines and its children) down by `dy`.
+void shiftContent(LayoutBox* box, float dy);
 void tableIntrinsicWidths(LayoutContext& ctx, LayoutBox* box, float& minContent, float& maxContent);
 
 }  // namespace webkit
