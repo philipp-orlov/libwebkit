@@ -303,4 +303,16 @@ void Bindings::frameMessage(Message& message, const std::string& origin, std::ui
         d.microtaskCheckpoint();
 }
 
+void Bindings::framesChanged(std::size_t count)
+{
+    Impl& d = *impl_;
+    Impl::Here here(d);
+    Value changed = d.global.get("__framesChanged");
+    if (!changed.isFunction())
+        return;
+    d.enter();
+    d.guarded([&] { changed.call({Value(double(count))}); });
+    d.leave();
+}
+
 }  // namespace webkit

@@ -725,6 +725,10 @@ int main()
                             " t.contentWindow.frameElement === t, t.contentWindow.parent === window, t.contentWindow.Array !== Array,"
                             " t.contentWindow === t.contentWindow.window, s.contentDocument.querySelector('b').textContent].join()"),
                  std::string("\"2,0,false,true,true,false,true,true,true,true,from srcdoc\""));
+        // window[i] and frames[i]: the windows of the frames, of this window and of another one.
+        CHECK_EQ(eval(view, "[frames[0] === s.contentWindow, window[1] === t.contentWindow, 0 in window, 2 in window, window[2],"
+                            " frames[1][0], 0 in frames[1], Object.keys(window).includes('0')].join()"),
+                 std::string("\"true,true,true,false,,,false,false\""));
         // A shadow realm (libscript's) has the built-in objects of the language and nothing of the page.
         CHECK_EQ(eval(view, "const sr = new ShadowRealm(); const twice = sr.evaluate('(f) => f(21) * 2');"
                             " [sr.evaluate('typeof document + typeof window + typeof Array'), twice((n) => n),"

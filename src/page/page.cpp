@@ -2302,6 +2302,8 @@ void Page::startFrame(Element& iframe)
         page->setDeviceScale(deviceScale);
         page->setDark(media_.dark);
         page->setViewport(300, 150);
+        if (bindings_)
+            bindings_->framesChanged(frames_.size());
     }
     if (iframe.hasAttribute(names::srcdoc)) {
         page->loadHtml(std::string(iframe.attribute(names::srcdoc)), doc_->url);
@@ -2329,6 +2331,8 @@ void Page::dropFrames(bool all)
         }
     }
     if (dropped && !all) {
+        if (bindings_)
+            bindings_->framesChanged(frames_.size());
         auto alive = alive_;
         platform_.runLoop().post([this, alive] {
             if (*alive)

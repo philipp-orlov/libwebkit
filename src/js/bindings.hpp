@@ -194,6 +194,8 @@ public:
     void layoutDone();
     /// A message from the frame `source` of `origin` (frame.postMessage): the message event at the window.
     void frameMessage(Message& message, const std::string& origin, std::uint64_t source);
+    /// The page has `count` frames now: the window gets or loses the properties of their indexes.
+    void framesChanged(std::size_t count);
     /// An attribute changed: the "on*" attribute handlers are compiled again on use; custom elements hear of it.
     void attributeChanged(Element& element, Atom name, const std::string* oldValue);
 

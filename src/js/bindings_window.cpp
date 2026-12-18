@@ -414,6 +414,15 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         r.push(str(f->frameUrl()));
         return r;
     }, 1);
+    method(g, "__frameChildren", [this](CallInfo& c) -> Value {
+        // The frames of the frame, in the order they were made; an empty list when it went.
+        ScriptHost* f = frameHost(std::uint64_t(c.arg(0).toDouble()));
+        Value r = ctx.array();
+        if (f)
+            for (const std::uint64_t id : f->childFrameIds())
+                r.push(Value(double(id)));
+        return r;
+    }, 1);
     method(g, "__frameOfElement", [this](CallInfo& c) -> Value {
         Element* e = elementOf(c.arg(0));
         return Value(e ? double(host.frameIdOf(*e)) : 0.0);

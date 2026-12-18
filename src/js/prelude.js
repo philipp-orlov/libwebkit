@@ -2525,8 +2525,8 @@ define('Worker', Worker);
 // closed.
 {
     const N = { self: global.__frameSelf, info: global.__frameInfo, of: global.__frameOfElement, post: global.__framePost,
-                go: global.__frameNavigate, listen: global.__frameListen, win: global.__frameWindow };
-    for (const name of ['__frameSelf', '__frameInfo', '__frameOfElement', '__framePost', '__frameNavigate', '__frameListen', '__frameWindow'])
+                go: global.__frameNavigate, listen: global.__frameListen, win: global.__frameWindow, kids: global.__frameChildren };
+    for (const name of ['__frameSelf', '__frameInfo', '__frameOfElement', '__framePost', '__frameNavigate', '__frameListen', '__frameWindow', '__frameChildren'])
         delete global[name];
     // What the proxy answers itself for a frame of this origin too: the windows around the frame are proxies, and a
     // message must say which frame sent it.
@@ -2545,6 +2545,12 @@ define('Worker', Worker);
     });
     const selfId = N.self ? N.self() : 0;
     const proxies = new Map();
+    // `window[i]`: the window of frame i of a window.
+    const isIndex = (k) => typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k);
+    const frameAt = (id, i) => {
+        const ids = N.kids(id);
+        return i < ids.length ? windowOf(ids[i]) : undefined;
+    };
     const windowOf = (id) => {
         if (!id) return null;
         if (id === selfId) return global;
@@ -2616,6 +2622,7 @@ define('Worker', Worker);
         const bound = new Map();
         const p = new Proxy(w, {
             get(t, k) {
+                if (isIndex(k)) return frameAt(id, +k);
                 const g = N.win(id);
                 if (!g || ownKeys.has(k)) return Reflect.get(t, k);
                 const v = g[k];
@@ -2630,7 +2637,11 @@ define('Worker', Worker);
                 g[k] = v;
                 return true;
             },
-            has(t, k) { const g = N.win(id); return g ? k in g : k in t; },
+            has(t, k) {
+                if (isIndex(k)) return +k < N.kids(id).length;
+                const g = N.win(id);
+                return g ? k in g : k in t;
+            },
             deleteProperty(t, k) { const g = N.win(id); return g ? delete g[k] : delete t[k]; },
             defineProperty(t, k, d) {
                 const g = N.win(id);
@@ -2654,6 +2665,16 @@ define('Worker', Worker);
         Object.defineProperty(global, 'parent', { get() { return windowOf(N.info(selfId)[0]) ?? global; }, configurable: true, enumerable: true });
         Object.defineProperty(global, 'top', { get() { return windowOf(N.info(selfId)[1]); }, configurable: true, enumerable: true });
         Object.defineProperty(global, 'length', { get() { return N.info(selfId)[2]; }, configurable: true });
+        // The page tells this window when it has another number of frames: the window has a property for each index.
+        let indexed = 0;
+        hidden(global, '__framesChanged', (count) => {
+            for (; indexed < count; ++indexed) {
+                const i = indexed;
+                Object.defineProperty(global, i, { get() { return frameAt(selfId, i); }, configurable: true });
+            }
+            while (indexed > count) delete global[--indexed];
+        });
+        global.__framesChanged(N.info(selfId)[2]);
         Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
             get() { return windowOf(N.of(this)); }, configurable: true, enumerable: true,
         });
