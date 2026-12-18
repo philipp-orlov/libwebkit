@@ -444,10 +444,13 @@ int main()
         // at its end do not count.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"font:20px Menlo\"><div class=fw style=\"display:inline-block\"> x </div>"
                             "<div class=fw style=\"float:left\"> x </div><div class=fw style=\"display:inline-block\"><i style=\"float:left;width:10px;height:5px\"></i> y </div>"
-                            "<div class=fw style=\"display:inline-block\">a <b>y</b> </div><div class=fw style=\"display:inline-block;white-space:pre\"> x </div></div>';"
+                            "<div class=fw style=\"display:inline-block\">a <b>y</b> </div><div class=fw style=\"display:inline-block;white-space:pre\"> x </div>"
+                            "<div class=fw style=\"display:inline-block;white-space:nowrap\"> x </div>"
+                            "<div class=fw id=fwn style=\"display:inline-block;white-space:nowrap\"><i style=\"float:left;width:10px;height:5px\"></i> <b id=fwb>y</b> </div></div>';"
                             "const one = document.querySelector('.fw').getBoundingClientRect().width;"
-                            "[...document.querySelectorAll('.fw')].map((e) => Math.round(e.getBoundingClientRect().width / one * 10) / 10).join()"),
-                 std::string("\"1,1,2,3,3\""));
+                            "[...document.querySelectorAll('.fw')].map((e) => Math.round(e.getBoundingClientRect().width / one * 10) / 10).join()"
+                            " + '|' + (fwb.getBoundingClientRect().top - fwn.getBoundingClientRect().top < 5) + ',' + (fwb.getBoundingClientRect().left - fwn.getBoundingClientRect().left)"),
+                 std::string("\"1,1,2,3,3,1,2|true,10\""));
         // What pages test for: the style properties of a border image and of a text stroke, and the makers of an <svg>.
         CHECK_EQ(eval(view, "const fs = document.createElement('div').style, fsvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');"
                             "[typeof fs.borderImage, typeof fs.webkitTextStroke, typeof fs.WebkitBorderImage, typeof fs.noSuchThing,"

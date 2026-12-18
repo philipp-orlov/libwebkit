@@ -338,6 +338,11 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                 ++k;
                 break;
             }
+            // A space before the first content of the line (after a float, or at the start of an inline box) collapses.
+            if (it.type == Item::Text && it.space && !content) {
+                it.width = 0;
+                continue;
+            }
             const float available = lineRight - lineLeft - indent;
             const bool fits = x + it.width <= available + 0.01f || (it.type == Item::Text && it.space);
             if (!fits && content && breakAt != std::size_t(-1)) {
@@ -398,10 +403,18 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
             if (items[q].type == Item::Text || items[q].type == Item::Atomic)
                 hasContent = true;
         if (hasContent && lineRight - lineLeft < inner.width && !floats.floats.empty()) {
-            float used = 0;
-            for (std::size_t q = lineStart; q < lineEnd; ++q)
-                if (items[q].type != Item::Float && items[q].type != Item::OutOfFlow)
-                    used += items[q].width;
+            // (The space at the end of the line takes no width.)
+            float used = 0, sinceContent = 0;
+            for (std::size_t q = lineStart; q < lineEnd; ++q) {
+                if (items[q].type == Item::Float || items[q].type == Item::OutOfFlow)
+                    continue;
+                if (items[q].type == Item::Text && items[q].space) {
+                    sinceContent += items[q].width;
+                    continue;
+                }
+                used += sinceContent + items[q].width;
+                sinceContent = 0;
+            }
             if (used > lineRight - lineLeft - indent + 0.01f) {
                 float next = 1e9f;
                 for (const FloatBox& f : floats.floats)
@@ -683,7 +696,7 @@ void inlineIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, 
         switch (it.type) {
         case Item::Break:
             maxContent = std::max(maxContent, line - trailing);
-            minContent = std::max(minContent, run);
+            minContent = std::max(minContent, run - trailing);
             line = run = trailing = 0;
             content = false;
             continue;
@@ -732,7 +745,8 @@ void inlineIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, 
         }
     }
     maxContent = std::max(maxContent, line - trailing);
-    minContent = std::max(minContent, run);
+    // (A space that no line can end after, in white-space: nowrap, is in the run.)
+    minContent = std::max(minContent, run - trailing);
     maxContent = std::max(maxContent, minContent);
 }
 
