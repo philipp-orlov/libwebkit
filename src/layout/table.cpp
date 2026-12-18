@@ -310,7 +310,7 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
         cs.floats = &floats;
         layoutBox(ctx, cap, cs);
         cap->x = b->contentX() + cap->margin[3];
-        if (!s.captionBottom) {
+        if (!cap->style->captionBottom) {  // (caption-side is of the caption; it inherits from the table)
             cap->y = y + cap->margin[0];
             y += cap->h + cap->margin[0] + cap->margin[2];
         } else {
@@ -413,12 +413,12 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
         }
     }
     float contentHeight = (y - b->contentY()) + (rowCount ? rowY[rowCount] : 0) + captionBottomHeight;
-    if (s.captionBottom) {
-        float cy = gridTop + (rowCount ? rowY[rowCount] : 0);
-        for (LayoutBox* cap : g.captions) {
-            cap->y = cy + cap->margin[0];
-            cy += cap->h + cap->margin[0] + cap->margin[2];
-        }
+    float cy = gridTop + (rowCount ? rowY[rowCount] : 0);
+    for (LayoutBox* cap : g.captions) {
+        if (!cap->style->captionBottom)
+            continue;
+        cap->y = cy + cap->margin[0];
+        cy += cap->h + cap->margin[0] + cap->margin[2];
     }
     float h = contentHeight + verticalExtras(b);
     if (fixedHeight >= 0)

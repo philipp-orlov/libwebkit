@@ -490,6 +490,11 @@ int main()
                             "<tr><td id=tc5><div style=\"height:10px;width:5px\"></div></td></tr></table>';"
                             "[tc1.offsetHeight, tc2.offsetHeight, tc3.getBoundingClientRect().top - tc2.getBoundingClientRect().top, tc4.offsetHeight, tc5.offsetHeight].join()"),
                  std::string("\"30,60,25,60,30\""));
+        // caption-side on the caption itself: the caption is below the rows.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=cf style=\"display:table\"><div id=cr style=\"height:20px;width:30px\"></div>"
+                            "<div id=cc style=\"display:table-caption;caption-side:bottom;height:10px\"></div></div>';"
+                            "[cr.getBoundingClientRect().top - cf.getBoundingClientRect().top, cc.getBoundingClientRect().top - cf.getBoundingClientRect().top].join()"),
+                 std::string("\"0,20\""));
         // CompressionStream and DecompressionStream: the data comes back as it was; gzip data starts with 1f 8b.
         eval(view, "window.zs = null; (async () => { const pipe = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());"
                    " const text = 'abc'.repeat(100); const packed = await pipe(new TextEncoder().encode(text), new CompressionStream('gzip'));"
