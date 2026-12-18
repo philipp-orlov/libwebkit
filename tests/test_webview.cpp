@@ -1248,6 +1248,11 @@ int main()
                             " s.transition, s.inlineSize, s.willChange, s.transformOrigin, s.getPropertyValue('border-radius')].join('|'); })()"),
                  std::string("\"auto|2px solid rgb(255, 0, 0)|4px|1px 2px|3px|rgba(0, 0, 0, 0.5) 0px 1px 2px 0px|opacity 0.2s|50px|auto|"
                              "30px 30px|4px\""));
+        // The computed min-width "auto" is 0px for a box that is not a flex or grid item.
+        CHECK_EQ(eval(view, "(() => { const f = document.createElement('div'); f.style.display = 'flex'; const i = document.createElement('div');"
+                            " f.appendChild(i); document.body.appendChild(f); const out = [getComputedStyle(h).minWidth, getComputedStyle(h).minHeight,"
+                            " getComputedStyle(i).minWidth].join(); f.remove(); return out; })()"),
+                 std::string("\"0px,0px,auto\""));
         // appearance: none: a select without the arrow of the engine is narrower.
         CHECK_EQ(eval(view, "a.getBoundingClientRect().width < b.getBoundingClientRect().width"), std::string("true"));
     }
