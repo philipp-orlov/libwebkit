@@ -456,6 +456,11 @@ int main()
                             "[typeof fs.borderImage, typeof fs.webkitTextStroke, typeof fs.WebkitBorderImage, typeof fs.noSuchThing,"
                             " fsvg.createSVGRect().width, fsvg.createSVGPoint().x, fsvg.createSVGMatrix().a].join()"),
                  std::string("\"string,string,string,undefined,0,0,1\""));
+        // A border box is not narrower than its padding and borders, also where a box fits it.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div id=bb1 style=\"display:inline-block\"><i style=\"display:inline-block;box-sizing:border-box;width:0;height:0;border:4px solid\"></i></div>"
+                            "<div id=bb2 style=\"display:inline-flex\"><i style=\"box-sizing:border-box;width:5px;height:0;padding:0 4px\"></i></div>';"
+                            "[bb1.getBoundingClientRect().width, bb2.getBoundingClientRect().width].join()"),
+                 std::string("\"8,8\""));
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),

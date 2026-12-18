@@ -446,7 +446,8 @@ void intrinsicWidths(LayoutContext& ctx, LayoutBox* b)
     const float extras = horizontalExtras(b);
     float mn = 0, mx = 0;
     if (!b->anonymous && s.width.kind == Length::Fixed && b->kind != BoxKind::TableCell) {
-        mn = mx = s.width.px + (s.boxSizing == BoxSizing::ContentBox ? extras : 0);
+        // (A border box is not narrower than its padding and borders.)
+        mn = mx = s.boxSizing == BoxSizing::ContentBox ? s.width.px + extras : std::max(s.width.px, extras);
     } else switch (b->kind) {
     case BoxKind::Replaced: {
         // The max-content width: percentages act as auto (CSS Sizing 3, 5.2.2).
@@ -464,14 +465,14 @@ void intrinsicWidths(LayoutContext& ctx, LayoutBox* b)
     }
     if (!b->anonymous && b->kind != BoxKind::TableCell) {
         // min-width and max-width of the style (fixed values).
-        const float sx = s.boxSizing == BoxSizing::ContentBox ? extras : 0;
+        const auto outer = [&](float px) { return s.boxSizing == BoxSizing::ContentBox ? px + extras : std::max(px, extras); };
         if (s.maxWidth.kind == Length::Fixed) {
-            mn = std::min(mn, s.maxWidth.px + sx);
-            mx = std::min(mx, s.maxWidth.px + sx);
+            mn = std::min(mn, outer(s.maxWidth.px));
+            mx = std::min(mx, outer(s.maxWidth.px));
         }
         if (s.minWidth.kind == Length::Fixed) {
-            mn = std::max(mn, s.minWidth.px + sx);
-            mx = std::max(mx, s.minWidth.px + sx);
+            mn = std::max(mn, outer(s.minWidth.px));
+            mx = std::max(mx, outer(s.minWidth.px));
         }
     }
     b->minContent = mn;
