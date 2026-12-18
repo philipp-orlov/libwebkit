@@ -147,6 +147,11 @@ int main()
     server.onPost("/submit", [](http::HttpContext& c) {
         c.text("<title>Posted</title><pre id=body>" + std::string(c.request().body.view()) + "</pre>", "text/html");
     });
+    server.onGet("/meta", [](http::HttpContext& c) {
+        const auto& h = c.request().headers;
+        c.text("<title>" + std::string(h.get("sec-fetch-dest")) + " " + std::string(h.get("sec-fetch-mode")) + " " + std::string(h.get("sec-fetch-site")) + "</title>",
+               "text/html");
+    });
     server.onGet("/redirect", [](http::HttpContext& c) { c.status(302).header("Location", "/second").text(""); });
     server.onGet("/set", [](http::HttpContext& c) {
         http::CookieOptions o;
@@ -831,6 +836,22 @@ int main()
         CHECK_EQ(eval(view, "document.getElementById('cookie').textContent"), std::string("\"server=yes\""));
         CHECK_EQ(eval(view, "localStorage.getItem('k')"), std::string("\"v\""));
         cfg.websiteDataStore->removeAllData(nullptr);
+    }
+    {
+        // A navigation sends its fetch metadata: a load that the host starts, a frame of the page, a link.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/meta")); });
+        CHECK_EQ(eval(view, "document.title"), std::string("\"document navigate none\""));
+        eval(view, "window.mf = document.createElement('iframe'); mf.src = '/meta?frame'; document.body.append(mf); 0");
+        runUntil([&] { return eval(view, "mf.contentDocument && mf.contentDocument.title !== ''") == "true"; }, 2000);
+        CHECK_EQ(eval(view, "mf.contentDocument.title"), std::string("\"iframe navigate same-origin\""));
+        loadAndWait(view, d, [&] { eval(view, "document.body.innerHTML = '<a id=ml href=/meta>x</a>'; ml.click(); 0"); });
+        CHECK_EQ(eval(view, "document.title"), std::string("\"document navigate same-origin\""));
     }
     {
         // An <iframe> shows the page of its source in its box; the page gets the clicks in the box and has the box's

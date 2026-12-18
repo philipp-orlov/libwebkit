@@ -457,6 +457,13 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
         rq.referrer = parent_->doc_->url.withoutFragment();  // (the first load of a frame)
     rq.credentials = true;
     rq.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+    // Fetch metadata of a navigation. The site is "none" for a load that the host starts; with no list of public
+    // suffixes, another host of the same site counts as cross-site.
+    const bool hostStarted = !parent_ && (type == NavigationType::Other || type == NavigationType::Reload || type == NavigationType::BackForward);
+    rq.headers.emplace_back("Sec-Fetch-Dest", parent_ ? "iframe" : "document");
+    rq.headers.emplace_back("Sec-Fetch-Mode", "navigate");
+    rq.headers.emplace_back("Sec-Fetch-Site", hostStarted || (!parent_ && rq.referrer.empty()) ? "none"
+                                              : !rq.referrer.empty() && Url::parse(rq.referrer).origin() == url.origin() ? "same-origin" : "cross-site");
     auto alive = alive_;
     const std::uint64_t id = navigation.id;
     provisional_ = loader_.load(std::move(rq), [this, alive, id, type, replace, historyIndex, request](ResourceResponse&& r) {
