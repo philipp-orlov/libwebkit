@@ -2031,8 +2031,8 @@ ScrollThumbs Page::viewportThumbs()
     bool barX = true, barY = true;
     for (const Element* e : {static_cast<const Element*>(doc_->documentElement()), static_cast<const Element*>(doc_->body())})
         if (e && e->style) {
-            barX = barX && e->style->overflowX != Overflow::Hidden && e->style->overflowX != Overflow::Clip;
-            barY = barY && e->style->overflowY != Overflow::Hidden && e->style->overflowY != Overflow::Clip;
+            barX = barX && !e->style->scrollbarsNone && e->style->overflowX != Overflow::Hidden && e->style->overflowX != Overflow::Clip;
+            barY = barY && !e->style->scrollbarsNone && e->style->overflowY != Overflow::Hidden && e->style->overflowY != Overflow::Clip;
         }
     return scrollThumbs(viewportWidth(), viewportHeight(), layoutResult.documentWidth, layoutResult.documentHeight, pageScrollX,
                         pageScrollY, barX, barY);

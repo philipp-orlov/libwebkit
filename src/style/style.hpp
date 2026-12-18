@@ -337,6 +337,7 @@ struct ComputedStyle
     const char* listStyleImage = nullptr;
     Cursor cursor = Cursor::Auto;
     bool pointerEventsNone = false;
+    bool scrollbarsNone = false;  ///< scrollbar-width: none, or a ::-webkit-scrollbar that has no size: no scroll bars
     bool nonScalingStroke = false;  ///< vector-effect: non-scaling-stroke
     bool masked = false;  ///< mask-image is not none
     const MaskStyle* mask = nullptr;  ///< the mask layer, when a mask property is set

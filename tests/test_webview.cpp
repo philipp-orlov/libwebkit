@@ -412,6 +412,26 @@ int main()
             }
             CHECK(child > 0);
             CHECK(bar > child);
+            // scrollbar-width: none and a ::-webkit-scrollbar without a size take the bars away.
+            const auto bars = [&] {
+                view.scrollWheel(50, 50, 0, 10);
+                int count = 0;
+                for (const DisplayItem& item : view.displayList().items)
+                    count += item.kind == DisplayItem::Kind::Rect && item.color.a == 128 && item.w == 7;
+                return count;
+            };
+            CHECK(bars() == 1);
+            eval(view, "sb.style.scrollbarWidth = 'none'; 0");
+            CHECK(bars() == 0);
+            CHECK_EQ(eval(view, "sb.style.scrollbarWidth = ''; getComputedStyle(sb).scrollbarWidth"), std::string("\"auto\""));
+            CHECK(bars() == 1);
+            eval(view, "document.head.insertAdjacentHTML('beforeend', '<style id=nb>#sb::-webkit-scrollbar { display: none }</style>'); 0");
+            CHECK(bars() == 0);
+            eval(view, "nb.textContent = '#sb::-webkit-scrollbar { width: 0; height: 0 }'; 0");
+            CHECK(bars() == 0);
+            eval(view, "nb.textContent = '#sb::-webkit-scrollbar { width: 9px }'; 0");
+            CHECK(bars() == 1);
+            eval(view, "nb.remove(); 0");
         }
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"

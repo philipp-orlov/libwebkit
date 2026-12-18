@@ -1781,6 +1781,11 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
             return false;
         s.pointerEventsNone = isIdent(*t, "none");
         return true;
+    case P::ScrollbarWidth:
+        if (n != 1 || !(isIdent(*t, "none") || isIdent(*t, "auto") || isIdent(*t, "thin")))
+            return false;
+        s.scrollbarsNone = isIdent(*t, "none");
+        return true;
     case P::MaskImage: {
         // An image this engine cannot read still masks: nothing of the background shows.
         BackgroundImage image;
@@ -2368,6 +2373,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::Content: d.content = s.content, d.contentImage = s.contentImage; break;
     case P::Cursor: d.cursor = s.cursor; break;
     case P::PointerEvents: d.pointerEventsNone = s.pointerEventsNone; break;
+    case P::ScrollbarWidth: d.scrollbarsNone = s.scrollbarsNone; break;
     case P::VectorEffect: d.nonScalingStroke = s.nonScalingStroke; break;
     case P::Fill:
     case P::Stroke:
@@ -2894,7 +2900,7 @@ struct StyleResolver::Impl
 
     // Per element; kept to reuse their memory.
     std::vector<const RuleRef*> matched;
-    std::vector<const RuleRef*> before, after, placeholder;
+    std::vector<const RuleRef*> before, after, placeholder, scrollbar;
     std::vector<Applied> applied;
     std::vector<const RuleRef*> importantRules;
     std::size_t normalEnd = 0;  ///< where the important declarations start in `applied`
@@ -3186,6 +3192,7 @@ struct StyleResolver::Impl
         before.clear();
         after.clear();
         placeholder.clear();
+        scrollbar.clear();
         // The rules of the element's tree: the document's, or those of the shadow tree it is in.
         const RuleSet* own = &author;
         css::MatchContext context;
@@ -3207,6 +3214,7 @@ struct StyleResolver::Impl
                 case css::Pseudo::Before: into = &before; break;
                 case css::Pseudo::After: into = &after; break;
                 case css::Pseudo::Placeholder: into = &placeholder; break;
+                case css::Pseudo::Scrollbar: into = &scrollbar; break;
                 default: break;
                 }
                 if (into && (!r.multi || std::none_of(into->begin(), into->end(), [&](const RuleRef* m) { return m->order == r.order; })))
@@ -3951,6 +3959,15 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
         return ps;
     };
     std::vector<const RuleRef*> before = m.before, after = m.after;
+    if (!m.scrollbar.empty()) {
+        // ::-webkit-scrollbar with display: none or no width: the element has no scroll bars (other styles of the
+        // bars are not used).
+        std::vector<const RuleRef*> rules = m.scrollbar;
+        m.sortRules(rules);
+        const ComputedStyle* bar = m.compute(element, style, rules, nullptr, nullptr, true);
+        if (bar->display == Display::None || (bar->width.isFixed() && bar->width.px == 0))
+            style->scrollbarsNone = true;
+    }
     element.beforeStyle = pseudo(before);
     element.afterStyle = pseudo(after);
     if (!m.placeholder.empty() && element.hasAttribute(names::placeholder)) {
@@ -4374,6 +4391,7 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
         return n[int(s.cursor)];
     }
     case P::PointerEvents: return s.pointerEventsNone ? "none" : "auto";
+    case P::ScrollbarWidth: return s.scrollbarsNone ? "none" : "auto";
     case P::MaskImage: return s.masked ? "url()" : "none";
     case P::Transform: return s.transform ? transformText(*s.transform, 0, 0) : "none";
     case P::Translate: {
@@ -4481,7 +4499,7 @@ const std::vector<std::pair<std::string_view, std::string_view>>& unusedInitials
         {"font-variant-ligatures", "normal"}, {"font-variant-caps", "normal"}, {"font-stretch", "100%"}, {"font-kerning", "auto"},
         {"font-optical-sizing", "auto"}, {"text-underline-offset", "auto"}, {"text-underline-position", "auto"},
         {"text-decoration-thickness", "auto"}, {"text-decoration-skip-ink", "auto"}, {"zoom", "1"}, {"transform-style", "flat"},
-        {"transform-box", "view-box"}, {"empty-cells", "show"}, {"scrollbar-width", "auto"}, {"scrollbar-gutter", "auto"},
+        {"transform-box", "view-box"}, {"empty-cells", "show"}, {"scrollbar-gutter", "auto"},
         {"scrollbar-color", "auto"}, {"scroll-margin-top", "0px"}, {"scroll-margin-right", "0px"}, {"scroll-margin-bottom", "0px"},
         {"scroll-margin-left", "0px"}, {"scroll-padding-top", "auto"}, {"scroll-padding-right", "auto"},
         {"scroll-padding-bottom", "auto"}, {"scroll-padding-left", "auto"}, {"scroll-snap-type", "none"},

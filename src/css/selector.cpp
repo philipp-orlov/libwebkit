@@ -358,7 +358,8 @@ private:
             static const Entry pseudoElements[] = {{"before", Pseudo::Before},       {"after", Pseudo::After},
                                                    {"marker", Pseudo::Marker},       {"placeholder", Pseudo::Placeholder},
                                                    {"selection", Pseudo::Selection}, {"first-line", Pseudo::FirstLine},
-                                                   {"first-letter", Pseudo::FirstLetter}, {"backdrop", Pseudo::Backdrop}};
+                                                   {"first-letter", Pseudo::FirstLetter}, {"backdrop", Pseudo::Backdrop},
+                                                   {"-webkit-scrollbar", Pseudo::Scrollbar}};
             for (const Entry& e : pseudoElements) {
                 if (n == e.name && (element || n == "before" || n == "after" || n == "first-line" || n == "first-letter")) {
                     s.pseudoElement = e.pseudo;

@@ -1204,6 +1204,8 @@ ScrollThumbs scrollThumbs(float w, float h, float contentW, float contentH, floa
 
 ScrollThumbs scrollThumbs(const LayoutBox& b)
 {
+    if (b.style->scrollbarsNone)
+        return ScrollThumbs{};
     auto bar = [](Overflow o) { return o == Overflow::Auto || o == Overflow::Scroll; };
     float sx = 0, sy = 0;
     if (const ElementRare* r = b.element ? b.element->rareIfExists() : nullptr) {

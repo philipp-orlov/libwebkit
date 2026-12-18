@@ -95,6 +95,7 @@ enum class Pseudo : std::uint8_t
     FirstLine,
     FirstLetter,
     Backdrop,
+    Scrollbar,  ///< ::-webkit-scrollbar
     Slotted,  ///< ::slotted(S): the selector matches the slot, `Selector::slotted` the element in it
 };
 
