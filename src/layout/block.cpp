@@ -83,7 +83,7 @@ void layoutBlock(LayoutContext& ctx, LayoutBox* b, const Space& space)
     FloatContext own;
     FloatContext* floats = bfc || !space.floats ? &own : space.floats;
     float fixedHeight = space.forcedHeight >= 0 ? space.forcedHeight : specifiedHeight(b, space.height);
-    if (fixedHeight < 0 && b->control == Control::TextArea && b->element)
+    if (fixedHeight < 0 && (b->control == Control::TextArea || (b->control == Control::Select && b->style->listRows)) && b->element)
         fixedHeight = textAreaHeight(ctx, b) + verticalExtras(b);  // (auto: its rows)
     // An auto height and an aspect-ratio: the height from the width (of the box that box-sizing names).
     float ratioHeight = -1;

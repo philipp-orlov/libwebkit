@@ -3993,7 +3993,20 @@ struct StyleResolver::Impl
                     s.padding[i].px = std::floor(s.padding[i].px);
         // A menu button (<select>) with its native arrow has the padding and the line height of the browser, whatever
         // the page gives: 8px before the text, and the room of the arrow after it (the values of Safari).
-        if (!pseudo && element.isHtml() && element.hasTag(names::select) && !s.appearanceNone) {
+        if (!pseudo && element.isHtml() && element.hasTag(names::select)) {
+            // A list box: with `multiple`, or with a size above 1. It shows `size` rows (4 without a size).
+            long size = 0;
+            for (const char ch : trimSpace(element.attribute(names::size))) {
+                if (ch < '0' || ch > '9') {
+                    size = 0;
+                    break;
+                }
+                size = std::min(size * 10 + (ch - '0'), 1000L);
+            }
+            if (size > 1 || element.hasAttribute(names::multiple))
+                s.listRows = std::uint16_t(size > 0 ? size : 4);
+        }
+        if (!pseudo && element.isHtml() && element.hasTag(names::select) && !s.appearanceNone && !s.listRows) {
             const float arrow = s.controlStyled ? std::ceil(5 * s.fontSize / 11 + 16) : s.fontSize < 11 ? 24.f : s.fontSize < 16 ? 23.f : 26.f;
             const float box[4] = {s.controlStyled ? 1.f : 2.f, arrow, s.controlStyled ? 2.f : 3.f, 8};
             for (int i = 0; i < 4; ++i)

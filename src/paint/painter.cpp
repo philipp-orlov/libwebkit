@@ -458,7 +458,8 @@ private:
             border = rowBorder;
         }
         const bool field = b->control == Control::TextField || b->control == Control::TextArea;
-        if ((field || b->control == Control::Button || b->control == Control::Select) && !s.appearanceNone && !s.controlStyled) {
+        if ((field || b->control == Control::Button || (b->control == Control::Select && !s.listRows)) && !s.appearanceNone &&
+            !s.controlStyled) {
             // The native look of a form control that the page did not style: a rounded field with a thin line, or a
             // gray rounded button. The border and the background of its style are not drawn.
             DisplayItem shape;
@@ -483,7 +484,7 @@ private:
         }
         if (b->listMarkerOutside && b->marker)
             marker(b, x, y);
-        if (b->control == Control::Select && !s.appearanceNone && b->baseline >= 0) {
+        if (b->control == Control::Select && !s.appearanceNone && !s.listRows && b->baseline >= 0) {
             // The arrows of a menu button (one up, one down), in the middle of the room after the text.
             const float cx = x + b->w - b->border[1] - b->padding[1] / 2, cy = y + b->h / 2;
             const float half = std::min(s.fontSize, 16.f) * 0.25f, gap = half * 0.6f;

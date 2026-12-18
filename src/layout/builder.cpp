@@ -543,6 +543,41 @@ private:
                 std::string type = asciiLower(inputType(e));
                 text = type == "reset" ? "Reset" : type == "submit" ? "Submit" : type == "file" ? "Choose File" : "";
             }
+        } else if (c == Control::Select && s->listRows) {
+            // A list box: a row for each option and for the label of each group.
+            platform::Font* font = fontFor(*s, ctx_.platform);
+            const float line = std::floor(font ? font->metrics.lineSpacing() : s->fontSize * 1.2f) + 1;
+            const ElementRare* r = e.rareIfExists();
+            int index = 0;
+            for (Node* n = e.firstChild(); n; n = n->traverseNext(&e)) {
+                const Element* o = toElement(n);
+                const bool group = o && o->hasTag(names::optgroup);
+                if (!o || (!group && !o->hasTag(names::option)))
+                    continue;
+                ComputedStyle* rs = anonymousStyle(ctx_, *s, Display::Block);
+                rs->whiteSpace = WhiteSpace::Pre;
+                rs->lineHeight = line;
+                rs->lineHeightFactor = 0;
+                rs->padding[1] = rs->padding[3] = Length::fixed(2);
+                if (group) {
+                    rs->fontWeight = 700;
+                    rs->font = nullptr;  // (not the font of the list)
+                } else if (r && r->selectedIndex >= 0 ? r->selectedIndex == index : o->hasAttribute(names::selected))
+                    rs->backgroundColor = Color::rgb(212, 212, 212);
+                if (!group)
+                    ++index;
+                LayoutBox* row = newBox(ctx_, BoxKind::Block, rs, nullptr);
+                row->anonymous = false;  // (a box with a style of its own)
+                const std::string label = o->hasAttribute(names::label_attr) ? std::string(o->attribute(names::label_attr))
+                                                                             : std::string(trimSpace(o->textContent()));
+                LayoutBox* t = newBox(ctx_, BoxKind::Text, anonymousStyle(ctx_, *rs, Display::Inline), nullptr);
+                t->anonymous = true;
+                t->text = copyText(ctx_, label.empty() ? std::string("\xE2\x80\x8B") : label);
+                t->textLength = std::uint32_t(label.empty() ? 3 : label.size());
+                row->append(t);
+                b->append(row);
+            }
+            return b;
         } else if (c == Control::Select) {
             // The label of the selected option (or the first one).
             const Element* chosen = nullptr;

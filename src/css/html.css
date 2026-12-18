@@ -113,6 +113,8 @@ input[type=color i] { width: 44px; height: 23px; padding: 1px; box-sizing: borde
 input[type=range i] { border: none; padding: 0; background-color: transparent; margin: 2px; }
 select { background-color: Field; border: 1px solid ButtonText; border-radius: 5px; padding: 2px 4px 3px 8px; color: ButtonText;
   box-sizing: border-box; }
+select:is([multiple], [size]:not([size="1"], [size="0"], [size=""])) { padding: 0; border: 1px solid rgb(118, 118, 118);
+  border-radius: 0; vertical-align: text-bottom; }
 option, optgroup { display: block; }
 select option, select optgroup { display: none; }
 ::placeholder { color: darkGray; }

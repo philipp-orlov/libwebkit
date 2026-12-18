@@ -541,6 +541,18 @@ int main()
         CHECK_EQ(eval(view, "document.body.innerHTML = '<input type=date id=dw1 value=2026-03-09 style=\"font-size:10px\">"
                             "<input id=dw2 style=\"font-size:10px\">'; [dw1.offsetWidth, dw1.offsetHeight - dw2.offsetHeight].join()"),
                  std::string("\"72,4\""));
+        // A list box (a select with a size above 1, or with multiple) shows its rows: the widest option and 21px wide.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<select id=lb1 size=3 style=\"font-size:10px\"><option>aa</option><option>aaaaaa</option></select>"
+                            "<select id=lb2 multiple style=\"font-size:10px\"><option>aa</option></select><input id=lb3 style=\"font-size:10px\">';"
+                            "[lb1.offsetWidth, lb2.offsetWidth, (lb2.offsetHeight - 1) / (lb1.offsetHeight - 1)].join()"),
+                 std::string("\"51,31,1.3333333333333333\""));
+        // A press on a row of a list box selects its option.
+        {
+            const std::string at = eval(view, "(() => { const r = lb1.getBoundingClientRect(); return (r.top + 1 + (r.height - 1) / 2) })()");
+            view.mouseDown(20, std::stof(at));
+            view.mouseUp(20, std::stof(at));
+            CHECK_EQ(eval(view, "lb1.selectedIndex + lb1.value"), std::string("\"1aaaaaa\""));
+        }
         // The text of a style keeps a shorthand as it was written, while all of its longhands are there.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<p id=sht style=\"margin: 1px 2px; color: red; border: 1px solid blue\"></p>';"
                             "(() => { const s = sht.style, out = [s.cssText, s.margin, s.border]; s.marginLeft = '5px';"

@@ -673,8 +673,35 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         needsPaint_ = true;
         scheduleFrame();
     }
-    if (focusTarget && focusTarget->hasTag(names::select) && !focusTarget->hasAttribute(names::multiple))
+    if (focusTarget && focusTarget->hasTag(names::select) && focusTarget->box && focusTarget->box->style->listRows) {
+        // A list box: the option of the row at the pointer becomes the selected one.
+        Rect rect;
+        const LayoutBox* list = focusTarget->box;
+        if (list->first && list->first->h > 0 && elementRect(*focusTarget, rect)) {
+            const int row = int(std::floor((cy + pageScrollY - rect.y - list->border[0]) / list->first->h));
+            int at = 0, index = 0;
+            for (Node* n = focusTarget->firstChild(); n; n = n->traverseNext(focusTarget)) {
+                const Element* o = toElement(n);
+                const bool option = o && o->hasTag(names::option);
+                if (!option && !(o && o->hasTag(names::optgroup)))
+                    continue;
+                if (at++ == row && option && index != selectedIndexOf(*focusTarget)) {
+                    Ref<Element> keep(focusTarget);
+                    ElementRare& r = keep->rare();
+                    r.selectedIndex = index;
+                    r.valueDirty = true;
+                    keep->document().stateChanged(*keep);
+                    fireInput(*keep, "", std::string());
+                    if (gen == generation_)
+                        fireChange(*keep);
+                    break;
+                }
+                index += option;
+            }
+        }
+    } else if (focusTarget && focusTarget->hasTag(names::select) && !focusTarget->hasAttribute(names::multiple)) {
         chooseOption(*focusTarget);
+    }
     if (e && isRange(*e)) {
         rangeAtPress_ = rangeState(*e).value;
         dragRange(*e, cx);

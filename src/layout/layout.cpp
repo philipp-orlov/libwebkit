@@ -222,7 +222,8 @@ float textControlWidth(LayoutContext& ctx, const LayoutBox* b)
                                                                          : std::string(trimSpace(o->textContent()));
             w = std::max(w, font ? measureText(*font, label, *b->style) : 0);
         }
-        return std::ceil(w);
+        // (A list box: 2px on the sides of each row, and the room of a scroll bar.)
+        return std::ceil(w) + (b->style->listRows ? 19 : 0);
     }
     if (b->control == Control::None && b->element && b->kind == BoxKind::Block && b->element->hasTag(names::input) &&
         equalsIgnoringCase(b->element->attribute(names::type), "file")) {
@@ -257,6 +258,8 @@ float textControlWidth(LayoutContext& ctx, const LayoutBox* b)
 float textAreaHeight(LayoutContext& ctx, const LayoutBox* b)
 {
     platform::Font* font = fontFor(*b->style, ctx.platform);
+    if (b->control == Control::Select)  // (a list box: its rows, each with 1px after it but the last)
+        return float(b->style->listRows) * (std::floor(font ? font->metrics.lineSpacing() : b->style->fontSize * 1.2f) + 1) - 1;
     const float line = std::floor(b->style->usedLineHeight(font ? font->metrics.lineSpacing() : b->style->fontSize * 1.2f));
     return float(countAttribute(*b->element, names::rows, 2)) * line;
 }

@@ -446,6 +446,7 @@ struct ComputedStyle
     bool isLink = false;  ///< an <a href> or inside one (for the pointer and the status text)
     bool hasFilterOrClip = false;
     bool appearanceNone = false;  ///< appearance: none: a control draws no parts of its own (the arrow of a select)
+    std::uint16_t listRows = 0;   ///< a <select> that is a list box (multiple, or a size above 1): the rows it shows; else 0
     bool controlStyled = false;   ///< the page gave the form control a background or a border: it has no native look
     bool clipEmpty = false;  ///< clip: rect() without an area: an absolutely positioned box does not show
     ContainerType containerType = ContainerType::Normal;
