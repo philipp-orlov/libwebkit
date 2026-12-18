@@ -705,6 +705,33 @@ void layoutPositionedChildren(LayoutContext& ctx, LayoutBox* cb)
         // Width first (for the auto margins), then the layout.
         layoutBox(ctx, p, space);
         resolveBoxModel(ctx, p, cbW);
+        // The static position in a flex or grid parent: the box is alone in the content box of the parent, where the
+        // alignment of the parent (and its own align-self, justify-self) puts it.
+        float staticX = p->staticX, staticY = p->staticY;
+        if (const LayoutBox* parent = p->parent; parent && parent->style && !parent->anonymous &&
+                                                 (parent->kind == BoxKind::Flex || parent->kind == BoxKind::Grid)) {
+            const ComputedStyle& ps = *parent->style;
+            auto share = [](Align a) {
+                return a == Align::Center || a == Align::SpaceAround || a == Align::SpaceEvenly ? 0.5f
+                       : a == Align::End || a == Align::Right                                 ? 1.f
+                                                                                              : 0.f;
+            };
+            float fx, fy;
+            if (parent->kind == BoxKind::Grid) {
+                fx = share(s.justifySelf == Align::Auto ? ps.justifyItems : s.justifySelf);
+                fy = share(s.alignSelf == Align::Auto ? ps.alignItems : s.alignSelf);
+            } else {
+                const bool row = ps.flexDirection == FlexDirection::Row || ps.flexDirection == FlexDirection::RowReverse;
+                const bool reverse = ps.flexDirection == FlexDirection::RowReverse || ps.flexDirection == FlexDirection::ColumnReverse;
+                const float main = reverse ? 1 - share(ps.justifyContent) : share(ps.justifyContent);
+                const Align self = s.alignSelf == Align::Auto ? ps.alignItems : s.alignSelf;
+                const float cross = self == Align::SpaceAround || self == Align::SpaceEvenly ? 0 : share(self);
+                fx = row ? main : cross;
+                fy = row ? cross : main;
+            }
+            staticX += fx * (parent->contentWidth() - p->w - p->margin[1] - p->margin[3]);
+            staticY += fy * (parent->contentHeight() - p->h - p->margin[0] - p->margin[2]);
+        }
         float x, y;
         if (hasLeft && hasRight && s.margin[3].isAuto() && s.margin[1].isAuto()) {
             const float free = cbW - left - right - p->w;
@@ -719,13 +746,13 @@ void layoutPositionedChildren(LayoutContext& ctx, LayoutBox* cb)
         else if (hasRight)
             x = cbX + cbW - right - p->w - p->margin[1];
         else
-            x = p->staticX + px + p->margin[3];
+            x = staticX + px + p->margin[3];
         if (hasTop)
             y = cbY + top + p->margin[0];
         else if (hasBottom)
             y = cbY + cbH - bottom - p->h - p->margin[2];
         else
-            y = p->staticY + py + p->margin[0];
+            y = staticY + py + p->margin[0];
         if (fixed && !isRoot) {
             // In the viewport: the root's frame, relative to the parent through the chain to the root.
             float rx = 0, ry = 0;
@@ -736,9 +763,9 @@ void layoutPositionedChildren(LayoutContext& ctx, LayoutBox* cb)
             p->x = x - rx;
             p->y = y - ry;
             if (!hasLeft && !hasRight)
-                p->x = p->staticX + p->margin[3];
+                p->x = staticX + p->margin[3];
             if (!hasTop && !hasBottom)
-                p->y = p->staticY + p->margin[0];
+                p->y = staticY + p->margin[0];
             continue;
         }
         p->x = x - px;

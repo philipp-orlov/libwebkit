@@ -68,6 +68,19 @@ struct Page
 int main()
 {
     {
+        // An absolutely positioned child of a flex or grid box with no inset is where the alignment of the box puts a
+        // lone item; an inset wins on its axis.
+        Page p("<!doctype html><style>body{margin:0} .c{position:relative;width:200px;height:60px} i{position:absolute;width:10px;height:10px}</style>"
+               "<div class=c style='display:flex;align-items:center;justify-content:center'><i id=a></i></div>"
+               "<div class=c style='display:flex;flex-direction:row-reverse;align-items:flex-end'><i id=b></i></div>"
+               "<div class=c style='display:flex;align-items:center;justify-content:center'><i id=c style='left:5px'></i></div>"
+               "<div class=c style='display:grid;align-items:center;justify-items:center'><i id=d></i></div>");
+        CHECK_EQ(p.rect("#a"), "95,25 10x10");
+        CHECK_EQ(p.rect("#b"), "190,110 10x10");
+        CHECK_EQ(p.rect("#c"), "5,145 10x10");
+        CHECK_EQ(p.rect("#d"), "95,205 10x10");
+    }
+    {
         // text-box-trim: the box starts at the top of the capitals (0.7em here) and ends at the baseline; the first
         // and the last block of a trimmed block are trimmed.
         Page p("<!doctype html><body style='margin:0;font-size:20px;line-height:30px'><div id=a style='text-box: trim-both cap alphabetic'>One<br>two</div>"
