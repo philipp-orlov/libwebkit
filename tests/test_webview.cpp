@@ -485,6 +485,15 @@ int main()
                             "<tr><td id=tc5><div style=\"height:10px;width:5px\"></div></td></tr></table>';"
                             "[tc1.offsetHeight, tc2.offsetHeight, tc3.getBoundingClientRect().top - tc2.getBoundingClientRect().top, tc4.offsetHeight, tc5.offsetHeight].join()"),
                  std::string("\"30,60,25,60,30\""));
+        // CompressionStream and DecompressionStream: the data comes back as it was; gzip data starts with 1f 8b.
+        eval(view, "window.zs = null; (async () => { const pipe = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());"
+                   " const text = 'abc'.repeat(100); const packed = await pipe(new TextEncoder().encode(text), new CompressionStream('gzip'));"
+                   " const back = new TextDecoder().decode(await pipe(packed, new DecompressionStream('gzip')));"
+                   " const raw = await pipe(await pipe(new Uint8Array([1, 2, 3]), new CompressionStream('deflate-raw')), new DecompressionStream('deflate-raw'));"
+                   " let bad = ''; try { new CompressionStream('lz4'); } catch (e) { bad = e.name; }"
+                   " zs = [packed[0], packed[1], packed.length < 60, back === text, raw.join(''), bad].join(); })().catch((e) => { zs = String(e); }); 0");
+        runUntil([&] { return eval(view, "zs !== null") == "true"; }, 2000);
+        CHECK_EQ(eval(view, "zs"), std::string("\"31,139,true,true,123,TypeError\""));
         // Buttons, selects and search fields size their border box; a meter is 5em wide.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<button id=zbb style=\"width:80px;height:30px;padding:4px 12px\">x</button><select id=bs style=\"width:80px\"><option>a</select>"
                             "<input type=search id=bi style=\"width:80px\"><input type=submit id=bu style=\"width:80px\"><meter id=bm></meter>';"

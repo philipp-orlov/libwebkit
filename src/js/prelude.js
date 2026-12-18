@@ -674,7 +674,10 @@ class Blob {
     text() { return Promise.resolve(new TextDecoder().decode(this.__bytes)); }
     arrayBuffer() { return Promise.resolve(this.__bytes.slice().buffer); }
     bytes() { return Promise.resolve(this.__bytes.slice()); }
-    stream() { throw new DOMException('Streams are not supported', 'NotSupportedError'); }
+    stream() {
+        const bytes = this.__bytes.slice();
+        return new ReadableStream({ start(c) { if (bytes.length) c.enqueue(bytes); c.close(); } });
+    }
 }
 class File extends Blob {
     constructor(parts, name, options = {}) {
@@ -1199,6 +1202,31 @@ class TextDecoderStream extends TransformStream {
     get fatal() { return this.__decoder.fatal; }
     get ignoreBOM() { return this.__decoder.ignoreBOM; }
 }
+// CompressionStream and DecompressionStream: the whole data is packed or unpacked when the writable side closes.
+const packStream = (name, format, unpack) => {
+    if (!['deflate', 'deflate-raw', 'gzip'].includes(format)) throw new TypeError(`${name}: Unsupported compression format: '${format}'`);
+    const chunks = [];
+    return {
+        transform(chunk) {
+            if (!ArrayBuffer.isView(chunk) && !(chunk instanceof ArrayBuffer)) throw new TypeError(`${name}: The chunk is not a BufferSource.`);
+            chunks.push(new Uint8Array(chunk.buffer || chunk, chunk.byteOffset || 0, chunk.byteLength).slice());
+        },
+        flush(c) {
+            const all = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0));
+            let at = 0;
+            for (const chunk of chunks) { all.set(chunk, at); at += chunk.length; }
+            const out = global.__zip(format, all, unpack);
+            if (!out) throw new TypeError(`${name}: The data is not valid.`);
+            if (out.byteLength) c.enqueue(new Uint8Array(out));
+        },
+    };
+};
+class CompressionStream extends TransformStream {
+    constructor(format) { super(packStream('CompressionStream', String(format), false)); }
+}
+class DecompressionStream extends TransformStream {
+    constructor(format) { super(packStream('DecompressionStream', String(format), true)); }
+}
 class CountQueuingStrategy {
     constructor({ highWaterMark }) { this.highWaterMark = highWaterMark; }
     get size() { return () => 1; }
@@ -1209,7 +1237,7 @@ class ByteLengthQueuingStrategy {
 }
 for (const c of [ReadableStream, ReadableStreamDefaultReader, ReadableStreamDefaultController, WritableStream,
     WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream, TransformStreamDefaultController,
-    TextEncoderStream, TextDecoderStream, CountQueuingStrategy, ByteLengthQueuingStrategy])
+    TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream, CountQueuingStrategy, ByteLengthQueuingStrategy])
     define(c.name, c);
 // All the chunks of a stream as one array of bytes (strings in UTF-8).
 const readAllBytes = (stream) => {

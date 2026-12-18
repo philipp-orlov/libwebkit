@@ -23,6 +23,8 @@
 #include "wasm/js.hpp"
 #include "webkit/platform.hpp"
 
+#include <zip/zip.hpp>
+
 namespace webkit {
 
 extern const char kScriptPrelude[];
@@ -576,6 +578,21 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             std::memcpy(buffer.bytes().data, out, n);
             return buffer;
         }, 2);
+        // CompressionStream and DecompressionStream: __zip(format, bytes, unpack) gives an ArrayBuffer, or null when
+        // the data is not valid.
+        method(g, "__zip", [this](CallInfo& c) {
+            const std::string name = c.arg(0).toString();
+            const zip::Format format = name == "gzip" ? zip::Format::Gzip : name == "deflate" ? zip::Format::Zlib : zip::Format::Raw;
+            const Value::Bytes b = c.arg(1).bytes();
+            const std::string_view data(reinterpret_cast<const char*>(b.data), b.size);
+            std::string out;
+            const zip::Status status = c.arg(2).toBool() ? zip::inflate(format, data, out) : zip::deflate(format, data, out);
+            if (status != zip::Status::Ok && status != zip::Status::End)
+                return Value::null();
+            Value buffer = ctx.newArrayBuffer(out.size());
+            std::memcpy(buffer.bytes().data, out.data(), out.size());
+            return buffer;
+        }, 3);
         // The WebAssembly object, libwasm's (the prelude makes it at its first use).
         method(g, "__webAssembly", [this](CallInfo&) { return wasm::js::makeWebAssembly(ctx); });
     }
