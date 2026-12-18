@@ -423,8 +423,9 @@ std::vector<float> sizeTracks(const std::vector<GridTrack>& tracks, const std::v
         }
         if (t.kind == GridTrack::MinContent) {
             // A min-content track has the min-content size of its items (a min-width that is larger counts); it does not grow.
+            const float own = content(p, true);  // (first: it resolves the margins)
             const float margins = isRow ? 0 : p.box->margin[1] + p.box->margin[3];
-            const float c = std::max(content(p, true), isRow ? 0 : p.box->minContent + margins);
+            const float c = std::max(own, isRow ? 0 : p.box->minContent + margins);
             size[std::size_t(start)] = std::max(size[std::size_t(start)], c);
             growLimit[std::size_t(start)] = std::max(growLimit[std::size_t(start)], size[std::size_t(start)]);
             continue;
