@@ -185,6 +185,22 @@ public:
 
     CTFontRef font() const { return font_; }
 
+    /// Draws the line at (x, y) in `color`. A bold that the font does not have gets a stroke around the fill: 4.5% of
+    /// the font size, and 1 px at the least, gives the ink that Safari's bold has.
+    void draw(CGContextRef context, CTLineRef line, CGColorRef color, CGFloat x, CGFloat y) const
+    {
+        CGContextSetFillColorWithColor(context, color);
+        if (bold_ > 0) {
+            CGContextSetStrokeColorWithColor(context, color);
+            CGContextSetLineWidth(context, std::max(0.045 * description.size, 1.0));
+            CGContextSetLineJoin(context, kCGLineJoinRound);
+            CGContextSetTextDrawingMode(context, kCGTextFillStroke);
+        }
+        CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
+        CGContextSetTextPosition(context, x, y);
+        CTLineDraw(line, context);
+    }
+
     /// The text as a line of glyphs (retained: release it). It draws in the fill color of the context. The font keeps
     /// the lines that it made: layout measures each word, and each frame draws the same text again, and to make a line
     /// (shaping, kerning) costs much more than to draw it.
@@ -236,16 +252,8 @@ private:
         const void* keys[4] = {kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, nullptr, nullptr};
         const void* values[4] = {font_, kCFBooleanTrue, nullptr, nullptr};
         CFIndex n = 2;
-        CF<CFNumberRef> kern(nullptr), stroke(nullptr);
+        CF<CFNumberRef> kern(nullptr);
         letterSpacing += bold_;
-        if (bold_ > 0) {
-            // (A negative width: fill and stroke; in percent of the font size. 4.5%, and 1 px at the least, gives the
-            // ink that Safari's bold has.)
-            const CGFloat width = -std::max(4.5, 100.0 / description.size);
-            stroke.ref = CFNumberCreate(nullptr, kCFNumberCGFloatType, &width);
-            keys[n] = kCTStrokeWidthAttributeName;
-            values[n++] = stroke.ref;
-        }
         // (A kern attribute, also one of 0, turns the kerning of the font off: font-kerning: none comes as "kern=0".)
         if (letterSpacing != 0 || description.features.find("kern=0") != std::string::npos) {
             const CGFloat k = letterSpacing;
@@ -867,13 +875,7 @@ public:
             CF<CTLineRef> line(mac->line(utf8, 0));
             if (!line)
                 return;
-            draw(state, [&] {
-                CGContextSetFillColorWithColor(context_, color);
-                CGContextSetStrokeColorWithColor(context_, color);
-                CGContextSetTextMatrix(context_, CGAffineTransformMakeScale(1, -1));
-                CGContextSetTextPosition(context_, x, y);
-                CTLineDraw(line, context_);
-            });
+            draw(state, [&] { mac->draw(context_, line, color, x, y); });
             return;
         }
         // The outlines of the glyphs, as a path to stroke or to fill with a gradient or a pattern.
@@ -1400,12 +1402,8 @@ void drawText(CGContextRef context, const DisplayList& list, const DisplayItem& 
     if (!line)
         return;
     CGContextSaveGState(context);
-    CGContextSetFillColorWithColor(context, color);
-    CGContextSetStrokeColorWithColor(context, color);  // (the stroke of a bold that the font does not have)
     CGContextSetShouldSmoothFonts(context, it.smooth);
-    CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
-    CGContextSetTextPosition(context, it.x, it.y);
-    CTLineDraw(line, context);
+    font->draw(context, line, color, it.x, it.y);
     CGContextRestoreGState(context);
 }
 

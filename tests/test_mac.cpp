@@ -145,6 +145,38 @@ int main()
         if (bitmap && bitmap->width == 50)
             CHECK_EQ(pixel(*bitmap, 25, 25), "0,0,255");
     });
+    // A bold that the family does not have is the regular glyph with more ink: the stem of an "l" is full, and wider.
+    {
+        auto stem = [&](const char* weight) {
+            WebView page(cfg);
+            Done loaded;
+            page.navigationDelegate = &loaded;
+            page.setFrame(200, 200);
+            page.loadHTMLString(std::string("<body style='margin:0;background:#fff'><p style='margin:0;font:") + weight +
+                                    " 200px/200px \"Arial only\";color:#000'>l</p>",
+                                "about:blank");
+            runUntil(mac.runLoop(), [&] { return loaded.finished; });
+            int first = -1, last = -1, darkPixels = 0;
+            SnapshotConfiguration all;
+            all.snapshotWidth = 200;
+            page.takeSnapshot(all, [&](const platform::Bitmap* bitmap, const Error*) {
+                if (!bitmap || bitmap->width != 200)
+                    return;
+                for (int x = 0; x < 200; ++x) {
+                    if (bitmap->pixels[(std::size_t(100) * 200 + std::size_t(x)) * 4] < 100) {
+                        first = first < 0 ? x : first;
+                        last = x;
+                        ++darkPixels;
+                    }
+                }
+            });
+            // (the width of the stem; 0 when it has a hole)
+            return darkPixels > 0 && darkPixels == last - first + 1 ? darkPixels : 0;
+        };
+        const int regularStem = stem("400"), boldStem = stem("700");
+        CHECK(regularStem > 10);
+        CHECK(boldStem > regularStem + 4);
+    }
     // An italic made by a slant (a family with no italic face) leans to the right: the top of an "l" is right of its foot.
     {
         WebView slanted(cfg);
