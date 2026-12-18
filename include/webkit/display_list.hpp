@@ -26,6 +26,7 @@ struct RGBA
 struct DisplayGradient
 {
     bool radial = false;
+    bool conic = false;  ///< around (cx, cy), from `angle`, clockwise; the stops are parts of the turn
     bool repeating = false;
     float angle = 180;  ///< degrees; 0 points up, 90 to the right
     std::uint8_t count = 0;

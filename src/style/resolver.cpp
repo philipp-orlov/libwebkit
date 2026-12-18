@@ -461,12 +461,14 @@ const Gradient* gradient(Ctx& c, const Token* t, std::size_t n)
     if (name.compare(0, 8, "-webkit-") == 0)
         name = name.substr(8);
     Gradient g;
-    if (name == "repeating-linear-gradient" || name == "repeating-radial-gradient") {
+    if (name == "repeating-linear-gradient" || name == "repeating-radial-gradient" || name == "repeating-conic-gradient") {
         g.repeating = true;
         name = name.substr(10);
     }
-    if (name == "radial-gradient" || name == "conic-gradient")
+    if (name == "radial-gradient")
         g.radial = true;
+    else if (name == "conic-gradient")
+        g.conic = true, g.angle = 0;
     else if (name != "linear-gradient")
         return nullptr;
     // Arguments, split at the top-level commas.
@@ -493,7 +495,25 @@ const Gradient* gradient(Ctx& c, const Token* t, std::size_t n)
             --an;
         double deg;
         Color probe;
-        if (!g.radial && css::parseAngle(a, an, deg)) {
+        if (g.conic) {
+            // "from <angle> at <position>", both optional.
+            std::size_t at = 0;
+            while (at < an && !isIdent(a[at], "at"))
+                ++at;
+            if (isIdent(*a, "from")) {
+                std::size_t b = 1, e = at;
+                while (b < e && isWs(a[b]))
+                    ++b;
+                while (e > b && isWs(a[e - 1]))
+                    --e;
+                if (css::parseAngle(a + b, e - b, deg))
+                    g.angle = float(deg);
+            }
+            if (at < an)
+                transformOrigin(c, a + at + 1, an - at - 1, g.centerX, g.centerY);
+            if (isIdent(*a, "from") || at < an)
+                first = 1;
+        } else if (!g.radial && css::parseAngle(a, an, deg)) {
             g.angle = float(deg);
             first = 1;
         } else if (an && isIdent(*a, "to")) {
@@ -557,6 +577,10 @@ const Gradient* gradient(Ctx& c, const Token* t, std::size_t n)
         // A position: a percentage of the gradient line, a length, or a calc() of both.
         auto position = [&](const Part& part) {
             Length l;
+            if (double turn; g.conic && css::parseAngle(part.t, part.n, turn)) {
+                g.stops[g.count] = std::max(0.f, float(turn / 360));
+                return true;
+            }
             if (!length(c, part.t, part.n, l) || l.kind == Length::Expression || !l.isSpecified())
                 return false;
             g.stops[g.count] = std::max(0.f, l.percent / 100);
@@ -4295,9 +4319,16 @@ std::string colorText(Color c) { return css::serializeColor(c); }
 // What the model keeps of a gradient: its kind, its angle, its colors and their percent stops.
 std::string gradientText(const Gradient& g)
 {
-    std::string out = std::string(g.repeating ? "repeating-" : "") + (g.radial ? "radial-gradient(" : "linear-gradient(");
+    std::string out = std::string(g.repeating ? "repeating-" : "") +
+                      (g.radial ? "radial-gradient(" : g.conic ? "conic-gradient(" : "linear-gradient(");
     bool comma = false;
-    if (g.toCorner) {
+    if (g.conic) {
+        std::string start = g.angle != 0 ? "from " + formatNumber(g.angle) + "deg" : "";
+        if (g.centerX.kind != Length::Percent || g.centerX.percent != 50 || g.centerY.kind != Length::Percent || g.centerY.percent != 50)
+            start += (start.empty() ? "" : " ") + ("at " + lengthText(g.centerX) + " " + lengthText(g.centerY));
+        out += start;
+        comma = !start.empty();
+    } else if (g.toCorner) {
         out += std::string("to ") + (g.angle < 90 || g.angle > 270 ? "top " : "bottom ") + (g.angle < 180 ? "right" : "left");
         comma = true;
     } else if (!g.radial && g.angle != 180) {

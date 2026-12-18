@@ -114,6 +114,7 @@ enum TextDecorationLine : std::uint8_t
 struct Gradient
 {
     bool radial = false;
+    bool conic = false;  ///< conic: `angle` is "from <angle>", the stops are parts of the turn; the center as for radial
     bool repeating = false;
     float angle = 180;  ///< degrees, for linear: 180 is "to bottom"
     bool toCorner = false;  ///< "to top right": the angle is of a square box, the painter turns it for the box

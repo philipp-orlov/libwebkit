@@ -391,6 +391,15 @@ int main()
         CHECK_EQ(p.value("#c", "background-image"), "radial-gradient(circle closest-side at 10px 20%, rgb(255, 0, 0), rgb(0, 0, 255))");
     }
     {
+        // A conic gradient: its start angle, its center, and stops that are angles or parts of the turn.
+        Page p("<p id=a>x</p><p id=b>x</p>",
+               "#a { background-image: conic-gradient(from 45deg at 25% 30%, red 90deg, blue) }"
+               "#b { background-image: repeating-conic-gradient(red 0 10%, blue 10% 20%) }");
+        CHECK_EQ(p.value("#a", "background-image"), "conic-gradient(from 45deg at 25% 30%, rgb(255, 0, 0) 25%, rgb(0, 0, 255))");
+        CHECK_EQ(p.value("#b", "background-image"),
+                 "repeating-conic-gradient(rgb(255, 0, 0) 0%, rgb(255, 0, 0) 10%, rgb(0, 0, 255) 10%, rgb(0, 0, 255) 20%)");
+    }
+    {
         // The cellpadding of a table is the padding of its cells, of a cell without attributes too.
         Page p("<table cellpadding=3><tr><td id=a>x</td><td>y</td></tr></table>", "");
         CHECK_EQ(p.value("#a", "padding-left") + " " + p.value("td + td", "padding-left"), "3px 3px");

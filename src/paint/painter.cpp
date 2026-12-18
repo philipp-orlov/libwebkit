@@ -638,6 +638,7 @@ private:
                 return;
             DisplayGradient dg;
             dg.radial = g->radial;
+            dg.conic = g->conic;
             dg.repeating = g->repeating;
             dg.angle = g->angle;
             if (g->toCorner) {
@@ -666,6 +667,10 @@ private:
                     dg.rx = dx * (side ? 1 : std::sqrt(2.f));
                     dg.ry = dy * (side ? 1 : std::sqrt(2.f));
                 }
+            }
+            if (g->conic) {
+                dg.cx = g->centerX.resolve(tw, tw / 2) / tw;
+                dg.cy = g->centerY.resolve(th, th / 2) / th;
             }
             const float line = g->radial ? std::max(dg.rx, 0.01f) : std::abs(tw * std::sin(rad)) + std::abs(th * std::cos(rad));
             // Stops without a position spread evenly between their neighbors.

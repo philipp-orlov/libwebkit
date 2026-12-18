@@ -1305,7 +1305,55 @@ void drawGradient(CGContextRef context, const DisplayList& list, const DisplayIt
     }
     const CGFloat cx = it.x + it.w * (g.radial ? g.cx : 0.5), cy = it.y + it.h * (g.radial ? g.cy : 0.5);
     const CGGradientDrawingOptions extend = kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation;
-    if (g.radial) {
+    if (g.conic) {
+        // A bitmap in device pixels: each pixel has the color of its angle about the center (4 samples a pixel).
+        const CGAffineTransform ctm = CGContextGetCTM(context);
+        CGFloat scale = std::sqrt(std::abs(ctm.a * ctm.d - ctm.b * ctm.c));
+        scale = std::min(scale, 2048 / std::max<CGFloat>(1, std::max(it.w, it.h)));
+        const int w = std::max(1, int(std::ceil(it.w * scale))), h = std::max(1, int(std::ceil(it.h * scale)));
+        const std::size_t n = locations.size();
+        auto sample = [&](CGFloat t, CGFloat* rgba) {
+            t = from + (t - from) - std::floor((t - from) / (to - from)) * (to - from);  // into the line
+            const CGFloat u = (t - from) / (to - from);
+            std::size_t k = 0;
+            while (k + 1 < n && locations[k + 1] <= u)
+                ++k;
+            const CGFloat* c0 = &components[k * 4];
+            if (u < locations[0] || k + 1 >= n) {
+                for (int i = 0; i < 4; ++i)
+                    rgba[i] += c0[i] * (i < 3 ? c0[3] : 1);
+                return;
+            }
+            const CGFloat* c1 = c0 + 4;
+            const CGFloat span = locations[k + 1] - locations[k], f = span > 0 ? (u - locations[k]) / span : 0;
+            for (int i = 0; i < 3; ++i)
+                rgba[i] += c0[i] * c0[3] * (1 - f) + c1[i] * c1[3] * f;
+            rgba[3] += c0[3] * (1 - f) + c1[3] * f;
+        };
+        std::vector<std::uint8_t> pixels(std::size_t(w) * std::size_t(h) * 4);
+        const CGFloat ox = it.w * g.cx, oy = it.h * g.cy, start = g.angle / 360;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                CGFloat rgba[4] = {0, 0, 0, 0};
+                for (int s = 0; s < 4; ++s) {
+                    const CGFloat px = (x + (s & 1 ? 0.75 : 0.25)) / scale - ox, py = (y + (s & 2 ? 0.75 : 0.25)) / scale - oy;
+                    CGFloat t = std::atan2(px, -py) / (2 * M_PI) - start;
+                    t -= std::floor(t);
+                    sample(t, rgba);
+                }
+                std::uint8_t* p = &pixels[(std::size_t(y) * std::size_t(w) + std::size_t(x)) * 4];
+                for (int i = 0; i < 4; ++i)
+                    p[i] = std::uint8_t(std::clamp<CGFloat>(rgba[i] / 4 * 255 + 0.5, 0, 255));
+            }
+        CF<CGContextRef> bitmap(CGBitmapContextCreate(pixels.data(), std::size_t(w), std::size_t(h), 8, std::size_t(w) * 4, space,
+                                                      kCGImageAlphaPremultipliedLast | kCGBitmapByteOrderDefault));
+        CF<CGImageRef> image(bitmap.ref ? CGBitmapContextCreateImage(bitmap) : nullptr);
+        if (image.ref) {
+            CGContextTranslateCTM(context, it.x, it.y + it.h);
+            CGContextScaleCTM(context, 1, -1);
+            CGContextDrawImage(context, CGRectMake(0, 0, it.w, it.h), image);
+        }
+    } else if (g.radial) {
         // An ellipse (to the farthest corner when no radii are given): a circle, scaled.
         const CGFloat rx = g.rx >= 0 ? g.rx : it.w / 2 * std::sqrt(2.0), ry = g.rx >= 0 ? g.ry : it.h / 2 * std::sqrt(2.0);
         CGContextTranslateCTM(context, cx, cy);
