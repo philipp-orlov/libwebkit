@@ -373,6 +373,19 @@ int main()
                             "<picture><source id=psrc media=\"(min-width:1px)\" srcset=\"a.png 2x\"><img></picture>';"
                             " getComputedStyle(ffb).fontFeatureSettings + '|' + psrc.srcset + '|' + psrc.media"),
                  std::string("\"\\\"numr\\\", \\\"tnum\\\" 0|a.png 2x|(min-width:1px)\""));
+        // An image with candidates by width takes the one for the width of its place, which `sizes` gives; it and the
+        // image of a picture choose again when the viewport changes.
+        const auto sources = [&] {
+            return eval(view, "[...document.querySelectorAll('img')].map((i) => i.currentSrc.split('/').pop()).join()");
+        };
+        view.setFrame(800, 600);
+        eval(view, "document.body.innerHTML = '<img srcset=\"s.png 200w, m.png 400w, l.png 800w\" sizes=\"(max-width: 500px) 50vw, 100vw\">"
+                   "<img srcset=\"s.png 400w, l.png 1600w\"><img srcset=\"s.png 300w, m.png 600w\" sizes=\"calc(50vw - 100px)\">"
+                   "<picture><source media=\"(max-width: 500px)\" srcset=\"narrow.png\"><img src=\"wide.png\"></picture>'; 0");
+        CHECK_EQ(sources(), std::string("\"l.png,l.png,s.png,wide.png\""));
+        view.setFrame(400, 600);
+        CHECK_EQ(sources(), std::string("\"s.png,s.png,s.png,narrow.png\""));
+        view.setFrame(800, 600);
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),

@@ -64,9 +64,84 @@ bool isJavaScriptType(std::string_view type)
     return false;
 }
 
+/// A length of a `sizes` attribute in px: px, vw, vh, em and rem (16 px), and a calc() that adds and subtracts those.
+/// Negative when the text is no such length.
+float sourceLength(std::string_view text, const css::MediaEnvironment& env)
+{
+    text = trimSpace(text);
+    if (text.size() > 6 && equalsIgnoringCase(text.substr(0, 5), "calc(") && text.back() == ')')
+        text = text.substr(5, text.size() - 6);
+    float sum = 0;
+    float sign = 1;
+    bool any = false;
+    while (!(text = trimSpace(text)).empty()) {
+        if (any) {
+            if (text[0] != '+' && text[0] != '-')
+                return -1;
+            sign = text[0] == '-' ? -1.f : 1.f;
+            text = trimSpace(text.substr(1));
+        }
+        const std::string term(text.substr(0, text.find_first_of(" \t\n")));
+        char* end = nullptr;
+        const float value = std::strtof(term.c_str(), &end);
+        const std::string_view unit(end);
+        if (end == term.c_str())
+            return -1;
+        float px;
+        if (equalsIgnoringCase(unit, "px") || (unit.empty() && value == 0))
+            px = value;
+        else if (equalsIgnoringCase(unit, "vw"))
+            px = value * env.width / 100;
+        else if (equalsIgnoringCase(unit, "vh"))
+            px = value * env.height / 100;
+        else if (equalsIgnoringCase(unit, "em") || equalsIgnoringCase(unit, "rem"))
+            px = value * 16;
+        else
+            return -1;
+        sum += sign * px;
+        any = true;
+        text.remove_prefix(term.size());
+    }
+    return any ? std::max(0.f, sum) : -1;
+}
+
+/// The width of the place of an image, from its `sizes`: the length of the first entry whose media condition holds
+/// (the last entry has none). The viewport's width without one.
+float sourceSize(std::string_view sizes, const css::MediaEnvironment& env)
+{
+    while (!sizes.empty()) {
+        // (A comma inside parentheses is part of the entry.)
+        std::size_t end = 0;
+        for (int depth = 0; end < sizes.size() && (sizes[end] != ',' || depth > 0); ++end)
+            depth += sizes[end] == '(' ? 1 : sizes[end] == ')' ? -1 : 0;
+        const std::string_view entry = trimSpace(sizes.substr(0, end));
+        sizes.remove_prefix(std::min(sizes.size(), end + 1));
+        if (entry.empty())
+            continue;
+        // The length is the last word, or the last function.
+        std::size_t at = entry.size();
+        if (entry.back() == ')') {
+            for (int depth = 0; at > 0;) {
+                --at;
+                depth += entry[at] == ')' ? 1 : entry[at] == '(' ? -1 : 0;
+                if (depth == 0)
+                    break;
+            }
+        }
+        while (at > 0 && !isAsciiSpace(entry[at - 1]))
+            --at;
+        const std::string_view condition = trimSpace(entry.substr(0, at));
+        const float length = sourceLength(entry.substr(at), env);
+        if (length < 0 || (!condition.empty() && !css::evaluate(css::parseMediaQueryList(condition), env)))
+            continue;
+        return length;
+    }
+    return env.width;
+}
+
 /// The source to load from a srcset: the candidate nearest to the screen's density (x), or the narrowest that
-/// covers the viewport (w).
-std::string pickSrcset(std::string_view srcset, float density, float viewportWidth, float& pickedDensity)
+/// covers the place of the image, `slotWidth` wide (w).
+std::string pickSrcset(std::string_view srcset, float density, float slotWidth, float& pickedDensity)
 {
     std::string best;
     pickedDensity = 1;
@@ -91,13 +166,14 @@ std::string pickSrcset(std::string_view srcset, float density, float viewportWid
                 kind = descriptor.back();
                 value = std::strtof(std::string(descriptor.substr(0, descriptor.size() - 1)).c_str(), nullptr);
             }
-            const float want = kind == 'w' ? viewportWidth * density : density;
+            const float want = kind == 'w' ? slotWidth * density : density;
             const float score = value >= want ? value - want : (want - value) * 4;
             if (url.empty() || score >= bestScore)
                 continue;
             bestScore = score;
             best = url;
-            pickedDensity = kind == 'x' && value > 0 ? value : 1;
+            // (An image of w pixels in a place of `slotWidth` px has that many pixels per px.)
+            pickedDensity = value <= 0 ? 1 : kind == 'x' ? value : slotWidth > 0 ? value / slotWidth : 1;
             continue;
         }
         if (url.empty())
@@ -1124,7 +1200,8 @@ void Page::loadImage(Element& img)
         }
         if (from) {
             float d = 1;
-            const std::string picked = pickSrcset(from->attribute(names::srcset), deviceScale * zoom, viewportWidth(), d);
+            const std::string picked = pickSrcset(from->attribute(names::srcset), deviceScale * zoom,
+                                                  sourceSize(from->attribute(names::sizes), media()), d);
             if (!picked.empty()) {
                 src = picked;
                 density = d;
@@ -1378,12 +1455,13 @@ void Page::attributeChanged(Element& element, Atom name, const std::string* oldV
         bindings_->attributeChanged(element, name, oldValue);
     if (gen != generation_)
         return;
-    if (element.isHtml() && ((element.hasTag(names::img) && (name == names::src || name == names::srcset)) ||
+    if (element.isHtml() && ((element.hasTag(names::img) && (name == names::src || name == names::srcset || name == names::sizes)) ||
                              (element.hasTag(names::video) && name == names::poster)) &&
         &element.document() == doc_.get()) {
         // An image loads out of the tree as well (new Image() preloads it).
         loadImage(element);
-    } else if (element.isHtml() && element.hasTag(names::source) && (name == names::srcset || name == names::media) &&
+    } else if (element.isHtml() && element.hasTag(names::source) &&
+               (name == names::srcset || name == names::media || name == names::sizes) &&
                &element.document() == doc_.get() && element.parent()) {
         // A source of a picture changed: its images choose again.
         for (Node* n = element.parent()->firstChild(); n; n = n->nextSibling())
@@ -2086,6 +2164,25 @@ void Page::setViewport(float width, float height)
     ++epoch_;
     resizeEventPending_ = true;
     invalidate();
+    chooseImagesAgain();
+}
+
+void Page::chooseImagesAgain()
+{
+    if (!doc_)
+        return;
+    // An image with candidates, or in a picture: another candidate or another source may be the one now.
+    std::vector<Ref<Element>> images;
+    for (Node* n = doc_->firstChild(); n; n = n->traverseNextShadowIncluding()) {
+        Element* e = toElement(n);
+        if (!e || !e->isHtml() || !e->hasTag(names::img))
+            continue;
+        const Element* parent = toElement(e->parent());
+        if (e->hasAttribute(names::srcset) || (parent && parent->isHtml() && parent->hasTag(names::picture)))
+            images.emplace_back(e);
+    }
+    for (const Ref<Element>& e : images)
+        loadImage(*e);
 }
 
 void Page::setZoom(float z)
@@ -2109,6 +2206,7 @@ void Page::setDark(bool dark)
             f.page->setDark(dark);
     ++epoch_;
     invalidate();
+    chooseImagesAgain();
 }
 
 void Page::setDeviceScale(float scale)

@@ -375,6 +375,8 @@ private:
     /// Shows the bars of a scroll container (null: of the viewport) for a moment.
     void showScrollbars(Element* owner);
     /// A press at (cx, cy) on a thumb that shows takes it: the moves after it scroll its port.
+    /// The viewport or the color scheme changed: each image with a srcset or in a picture chooses its source again.
+    void chooseImagesAgain();
     bool pressThumb(float cx, float cy, Element* under);
     void dragThumb(float cx, float cy);
     Ref<Element> barOwner_;      ///< the scroll container whose bars show
