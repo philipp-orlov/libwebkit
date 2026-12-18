@@ -489,6 +489,7 @@ void Page::tearDown()
     }
     resolver_.reset();
     resolverSheets_.clear();
+    animations_.clear();
     styleChanged_.clear();
     styleChanges_ = 0;
     outsideChanges_ = 0;
@@ -1401,8 +1402,7 @@ const css::MediaEnvironment& Page::media()
     media_.width = viewportWidth();
     media_.height = viewportHeight();
     media_.devicePixelRatio = deviceScale * zoom;
-    // The engine runs no CSS animations or transitions: pages that wait for one to show content must not.
-    media_.reducedMotion = true;
+    media_.reducedMotion = false;
     return media_;
 }
 
@@ -1710,6 +1710,7 @@ LayoutBox* Page::updateLayout()
     const bool stylesValid = doc_->version == laidOutVersion_ && epoch_ == laidOutEpoch_;
     if (stylesValid && layoutEpoch_ == laidOutLayoutEpoch_)
         return layoutResult.root;
+    animations_.setNow(monotonicMilliseconds());
     const bool restyled = !stylesValid && restyleChanged();
     styleChanged_.clear();
     styleChanges_ = 0;
@@ -1730,6 +1731,7 @@ LayoutBox* Page::updateLayout()
             env.media = media();
             env.minimumFontSize = config_.minimumFontSize;
             env.containers = &containerSizes_;
+            env.animator = &animations_;
             resolver_.reset();
             styleArena_.reset();
             resolverSheets_ = std::move(sheets);
@@ -1751,7 +1753,40 @@ LayoutBox* Page::updateLayout()
     laidOut_ = true;
     if (!frames_.empty())
         sizeFrames();
+    if (animations_.active())
+        scheduleFrame();  // (a style pass started an animation or a transition)
     return layoutResult.root;
+}
+
+void Page::runAnimations()
+{
+    std::vector<Ref<Element>> changed;
+    std::vector<Animations::Event> events;
+    animations_.tick(lastFrame_, changed, events);
+    for (const Ref<Element>& e : changed) {
+        if (!e->isConnected() || &e->document() != doc_.get())
+            continue;
+        ++doc_->version;
+        restyleBelow(e.get(), names::style_attr);
+    }
+    if (!changed.empty())
+        invalidate();
+    const std::uint64_t gen = generation_;
+    for (const Animations::Event& e : events) {
+        if (gen != generation_ || !bindings_ || !doc_)
+            return;
+        Ref<Event> ev(new Event(doc_->atoms().intern(e.type), e.transition ? EventInterface::TransitionEvent : EventInterface::AnimationEvent));
+        ev->bubbles = true;
+        ev->isTrusted = true;
+        ev->timeStamp = lastFrame_;
+        ev->data = DomString(e.name);
+        ev->loaded = e.elapsed;
+        bindings_->dispatch(*e.target, *ev);
+        if (bindings_)
+            bindings_->runMicrotasks();
+    }
+    if (animations_.active())
+        scheduleFrame();
 }
 
 bool Page::restyleChanged()
@@ -1909,6 +1944,11 @@ void Page::frame()
         scrollEventPending_ = false;
         fireSimpleEvent(*doc_, "scroll", true);
         if (gen != generation_)
+            return;
+    }
+    if (animations_.active()) {
+        runAnimations();
+        if (gen != generation_ || !doc_ || !bindings_)
             return;
     }
     bindings_->animationFrame(lastFrame_);

@@ -114,6 +114,7 @@ set(WEBKIT_SOURCES
     src/js/bindings_worker.cpp
     src/page/page.cpp
     src/page/input.cpp
+    src/page/animations.cpp
     src/webview.cpp
     src/platform/headless.cpp
     ${PROJECT_BINARY_DIR}/generated/ua_css.cpp

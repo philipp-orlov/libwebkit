@@ -21,6 +21,7 @@
 #include "layout/layout.hpp"
 #include "mem/arena.hpp"
 #include "net/loader.hpp"
+#include "page/animations.hpp"
 #include "page/image_resource.hpp"
 #include "style/resolver.hpp"
 #include "webkit/webkit.hpp"
@@ -204,6 +205,9 @@ private:
 
     // The frame loop.
     void frame();
+    /// The CSS animations and transitions: their step for this frame, and their events.
+    Animations animations_;
+    void runAnimations();
     void clampScroll();
 
     // The pages of the <iframe>s.

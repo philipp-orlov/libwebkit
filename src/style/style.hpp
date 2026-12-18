@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string_view>
 
@@ -135,12 +136,53 @@ struct Shadow
     const Shadow* next = nullptr;  ///< the next shadow of the list (under this one)
 };
 
+/// One function of a transform. Translate: x in px, x as a part of the width, y in px, y as a part of the height. Scale:
+/// x, y. Rotate: radians. Skew: x, y in radians. Matrix: a, b, c, d, e, f.
+struct TransformOp
+{
+    enum Kind : std::uint8_t { Translate, Scale, Rotate, Skew, Matrix };
+    Kind kind = Matrix;
+    float v[6] = {0, 0, 0, 0, 0, 0};
+};
+
 /// The functions of a transform as one 2D matrix [a c e; b d f], in their order. A translation by a percentage moves by a
 /// part of the box's size: `ew` is the part of the width in e, `eh` that of the height, `fw` and `fh` the same for f.
+/// The functions are kept too (a few), for the animations: they change a transform function by function.
 struct Transform
 {
     float a = 1, b = 0, c = 0, d = 1, e = 0, f = 0;
     float ew = 0, eh = 0, fw = 0, fh = 0;
+    static constexpr std::uint8_t kMaxOps = 6, kNoOps = 0xFF;
+    std::uint8_t opCount = 0;  ///< kNoOps: more functions than `ops` holds
+    TransformOp ops[kMaxOps];
+
+    /// Multiply by a matrix from the right.
+    void multiply(float a2, float b2, float c2, float d2, float e2, float f2)
+    {
+        const float na = a * a2 + c * b2, nb = b * a2 + d * b2, nc = a * c2 + c * d2, nd = b * c2 + d * d2;
+        const float ne = a * e2 + c * f2 + e, nf = b * e2 + d * f2 + f;
+        a = na, b = nb, c = nc, d = nd, e = ne, f = nf;
+    }
+    /// Add a function at the end.
+    void append(const TransformOp& op)
+    {
+        const float* v = op.v;
+        switch (op.kind) {
+        case TransformOp::Translate:
+            multiply(1, 0, 0, 1, v[0], v[2]);
+            ew += a * v[1], eh += c * v[3];
+            fw += b * v[1], fh += d * v[3];
+            break;
+        case TransformOp::Scale: multiply(v[0], 0, 0, v[1], 0, 0); break;
+        case TransformOp::Rotate: multiply(std::cos(v[0]), std::sin(v[0]), -std::sin(v[0]), std::cos(v[0]), 0, 0); break;
+        case TransformOp::Skew: multiply(1, std::tan(v[1]), std::tan(v[0]), 1, 0, 0); break;
+        case TransformOp::Matrix: multiply(v[0], v[1], v[2], v[3], v[4], v[5]); break;
+        }
+        if (opCount < kMaxOps)
+            ops[opCount++] = op;
+        else
+            opCount = kNoOps;
+    }
 
     /// The matrix for a box of this size, about the point (ox, oy) of the box: a, b, c, d, e, f.
     void matrix(float width, float height, float ox, float oy, float out[6]) const
@@ -395,10 +437,21 @@ struct ComputedStyle
     bool clipEmpty = false;  ///< clip: rect() without an area: an absolutely positioned box does not show
     ContainerType containerType = ContainerType::Normal;
     const char* containerName = nullptr;  ///< the names, each between spaces (" a b "); null: none
-    // The animations, as comma lists ("a,none"); null: the initial value. Only their end states are used.
+    // The animations, as comma lists ("a,none"); null: the initial value.
     const char* animationName = nullptr;
     const char* animationFillMode = nullptr;
     const char* animationIterationCount = nullptr;
+    // The times, timing functions, directions and play states of the animations and the transitions, as CSS text
+    // (comma lists); null: the initial value.
+    const char* animationDuration = nullptr;
+    const char* animationDelay = nullptr;
+    const char* animationTiming = nullptr;
+    const char* animationDirection = nullptr;
+    const char* animationPlayState = nullptr;
+    const char* transitionProperty = nullptr;
+    const char* transitionDuration = nullptr;
+    const char* transitionDelay = nullptr;
+    const char* transitionTiming = nullptr;
 
     // Filled by layout: the font of this style.
     mutable platform::Font* font = nullptr;

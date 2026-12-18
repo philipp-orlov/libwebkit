@@ -355,9 +355,9 @@ int main()
                    " const iot = document.body.appendChild(document.createElement('p')); iot.textContent = 'x'; io.observe(iot); 0");
         runUntil([&] { return eval(view, "ios.length") == "1"; }, 2000);
         CHECK_EQ(eval(view, "ios.join()"), std::string("\"true\""));
-        // No CSS animations run: the page asks for reduced motion.
+        // CSS animations run: the page does not ask for reduced motion.
         CHECK_EQ(eval(view, "matchMedia('(prefers-reduced-motion: reduce)').matches + ' ' + matchMedia('(prefers-reduced-motion)').matches"),
-                 std::string("\"true true\""));
+                 std::string("\"false false\""));
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),
@@ -756,6 +756,38 @@ int main()
         view.mouseUp(400, 200);
         view.mouseMove(410, 200, 0);
         CHECK_EQ(eval(view, "log.join() + ' ' + s.hasPointerCapture(1)"), std::string("\"down true,move 300,up 400 false\""));
+    }
+    {
+        // CSS animations and transitions: the values change over time, and the events come.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<style>@keyframes fade { from { opacity: 0 } to { opacity: 0.5 } }"
+                                " @keyframes turn { to { transform: rotate(360deg) } }"
+                                " #a { animation: fade 0.3s linear forwards } #r { width: 10px; height: 10px; animation: turn 0.4s linear infinite }"
+                                " #t { width: 100px; height: 10px; transition: width 0.3s linear, color 1s } #t.on { width: 300px }"
+                                " #n { width: 100px } #n.on { width: 300px }</style>"
+                                "<div id=a></div><div id=r></div><div id=t></div><div id=n></div><script>window.log = []; window.mid = {};"
+                                " for (const n of ['animationstart', 'animationend', 'transitionrun', 'transitionstart', 'transitionend'])"
+                                " document.addEventListener(n, e => log.push(n + ' ' + (e.animationName || e.propertyName) + ' ' + e.elapsedTime));"
+                                " function watch() { const o = +getComputedStyle(a).opacity, w = parseFloat(getComputedStyle(t).width);"
+                                " if (o > 0 && o < 0.5) mid.o = 1; if (w > 100 && w < 300) mid.w = 1;"
+                                " if (getComputedStyle(r).transform.indexOf('matrix(-') == 0) mid.r = 1; requestAnimationFrame(watch); } watch();"
+                                " requestAnimationFrame(() => { t.className = 'on'; n.className = 'on'; window.jump = n.getBoundingClientRect().width; });</script>",
+                                base + "/animations");
+        });
+        runUntil([&] { return eval(view, "log.filter(x => x.indexOf('end') > 0).length") == "2"; }, 3000);
+        // (The order of the events of one frame is not fixed.)
+        CHECK_EQ(eval(view, "log.sort().join()"),
+                 std::string("\"animationend fade 0.3,animationstart fade 0,animationstart turn 0,transitionend width 0.3,"
+                             "transitionrun width 0,transitionstart width 0\""));
+        // Values between the ends were there; a rotation goes through the half turn; the ends stay.
+        CHECK_EQ(eval(view, "[mid.o, mid.w, mid.r, getComputedStyle(a).opacity, getComputedStyle(t).width, jump].join()"),
+                 std::string("\"1,1,1,0.5,300px,300\""));
     }
     {
         // What the Angular Material pages need of the script interfaces.

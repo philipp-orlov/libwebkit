@@ -1005,7 +1005,7 @@ void Bindings::Impl::installNodes()
                 host.updateLayout();
                 return Value(double(host.documentWidth()));
             }
-            return Value(b ? double(std::max(inner(b, 0), b->scrollWidth)) : 0.0);
+            return Value(b ? std::round(double(std::max(inner(b, 0), b->scrollWidth))) : 0.0);
         });
         accessor(p, "scrollHeight", [this, elementThis, boxOf, isRoot, inner](CallInfo& c) {
             Element& e = elementThis(c);
@@ -1014,7 +1014,7 @@ void Bindings::Impl::installNodes()
                 host.updateLayout();
                 return Value(double(host.documentHeight()));
             }
-            return Value(b ? double(std::max(inner(b, 1), b->scrollHeight)) : 0.0);
+            return Value(b ? std::round(double(std::max(inner(b, 1), b->scrollHeight))) : 0.0);
         });
         method(p, "attachShadow", [this, elementThis](CallInfo& c) -> Value {
             const Value init = c.arg(0);

@@ -80,7 +80,12 @@ namespace webkit::css {
     X(MaskPositionX, "mask-position-x", false) X(MaskPositionY, "mask-position-y", false) X(MaskSize, "mask-size", false) \
     X(ContainerType, "container-type", false) X(ContainerName, "container-name", false)                           \
     X(AnimationName, "animation-name", false) X(AnimationFillMode, "animation-fill-mode", false)                     \
-    X(AnimationIterationCount, "animation-iteration-count", false)
+    X(AnimationIterationCount, "animation-iteration-count", false)                                                 \
+    X(AnimationDuration, "animation-duration", false) X(AnimationDelay, "animation-delay", false)                   \
+    X(AnimationTimingFunction, "animation-timing-function", false)                                                  \
+    X(AnimationDirection, "animation-direction", false) X(AnimationPlayState, "animation-play-state", false)        \
+    X(TransitionProperty, "transition-property", false) X(TransitionDuration, "transition-duration", false)         \
+    X(TransitionDelay, "transition-delay", false) X(TransitionTimingFunction, "transition-timing-function", false)
 
 // Shorthands: X(Id, "name")
 #define WEBKIT_SHORTHANDS(X)                                                                                           \
@@ -96,7 +101,8 @@ namespace webkit::css {
     X(Grid, "grid") X(MarginInline, "margin-inline") X(MarginBlock, "margin-block")                                 \
     X(PaddingInline, "padding-inline") X(PaddingBlock, "padding-block") X(InsetInline, "inset-inline")              \
     X(InsetBlock, "inset-block") X(BorderInline, "border-inline") X(BorderBlock, "border-block")                    \
-    X(GridGap, "grid-gap") X(WordWrap, "word-wrap") X(Container, "container") X(Animation, "animation")
+    X(GridGap, "grid-gap") X(WordWrap, "word-wrap") X(Container, "container") X(Animation, "animation")       \
+    X(Transition, "transition")
 
 enum class PropertyId : std::uint16_t
 {

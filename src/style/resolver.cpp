@@ -764,14 +764,8 @@ bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
             return false;
         };
         // Each function multiplies the matrix from the right.
-        auto multiply = [&](float a, float b, float c, float d, float e, float f) {
-            tr = Transform{tr.a * a + tr.c * b, tr.b * a + tr.d * b, tr.a * c + tr.c * d, tr.b * c + tr.d * d,
-                           tr.a * e + tr.c * f + tr.e, tr.b * e + tr.d * f + tr.f, tr.ew, tr.eh, tr.fw, tr.fh};
-        };
         auto translate = [&](const Length& x, const Length& y) {
-            multiply(1, 0, 0, 1, x.px, y.px);
-            tr.ew += tr.a * x.percent / 100, tr.eh += tr.c * y.percent / 100;
-            tr.fw += tr.b * x.percent / 100, tr.fh += tr.d * y.percent / 100;
+            tr.append(TransformOp{TransformOp::Translate, {x.px, x.percent / 100, y.px, y.percent / 100, 0, 0}});
         };
         auto angle = [&](std::size_t i, double& rad) {
             double deg;
@@ -806,40 +800,40 @@ bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
             sy = sx;
             if (args.size() > 1 && !num(1, sy))
                 return false;
-            multiply(sx, 0, 0, sy, 0, 0);
+            tr.append(TransformOp{TransformOp::Scale, {sx, sy, 0, 0, 0, 0}});
         } else if (fn == "scalex") {
             float v;
             if (!num(0, v))
                 return false;
-            multiply(v, 0, 0, 1, 0, 0);
+            tr.append(TransformOp{TransformOp::Scale, {v, 1, 0, 0, 0, 0}});
         } else if (fn == "scaley") {
             float v;
             if (!num(0, v))
                 return false;
-            multiply(1, 0, 0, v, 0, 0);
+            tr.append(TransformOp{TransformOp::Scale, {1, v, 0, 0, 0, 0}});
         } else if (fn == "rotate" || fn == "rotatez") {
             double r;
             if (!angle(0, r))
                 return false;
-            multiply(float(std::cos(r)), float(std::sin(r)), float(-std::sin(r)), float(std::cos(r)), 0, 0);
+            tr.append(TransformOp{TransformOp::Rotate, {float(r), 0, 0, 0, 0, 0}});
         } else if (fn == "skew" || fn == "skewx" || fn == "skewy") {
             double x = 0, y = 0;
             if (!angle(0, fn == "skewy" ? y : x) || (fn == "skew" && args.size() > 1 && !angle(1, y)))
                 return false;
-            multiply(1, float(std::tan(y)), float(std::tan(x)), 1, 0, 0);
+            tr.append(TransformOp{TransformOp::Skew, {float(x), float(y), 0, 0, 0, 0}});
         } else if (fn == "matrix") {
             float m[6];
             for (int i = 0; i < 6; ++i)
                 if (!num(std::size_t(i), m[i]))
                     return false;
-            multiply(m[0], m[1], m[2], m[3], m[4], m[5]);
+            tr.append(TransformOp{TransformOp::Matrix, {m[0], m[1], m[2], m[3], m[4], m[5]}});
         } else if (fn == "matrix3d") {
             // The 2D part.
             float m[16];
             for (int i = 0; i < 16; ++i)
                 if (!num(std::size_t(i), m[i]))
                     return false;
-            multiply(m[0], m[1], m[4], m[5], m[12], m[13]);
+            tr.append(TransformOp{TransformOp::Matrix, {m[0], m[1], m[4], m[5], m[12], m[13]}});
         } else {
             return false;
         }
@@ -864,7 +858,7 @@ bool individualTransform(Ctx& c, PropertyId id, const Token* t, std::size_t n, c
         if (count < 1 || count > 3 || !length(c, parts[0].t, parts[0].n, x) || (count > 1 && !length(c, parts[1].t, parts[1].n, y)) ||
             (count > 2 && !length(c, parts[2].t, parts[2].n, z)))
             return false;
-        tr.e = x.px, tr.ew = x.percent / 100, tr.f = y.px, tr.fh = y.percent / 100;
+        tr.append(TransformOp{TransformOp::Translate, {x.px, x.percent / 100, y.px, y.percent / 100, 0, 0}});
     } else if (id == PropertyId::Rotate) {
         double deg;
         if (count == 0 || !css::parseAngle(parts[count - 1].t, parts[count - 1].n, deg))
@@ -877,8 +871,7 @@ bool individualTransform(Ctx& c, PropertyId id, const Token* t, std::size_t n, c
             out = nullptr;  // (about the x or y axis or a vector: 3D)
             return true;
         }
-        const double r = deg * M_PI / 180;
-        tr.a = tr.d = float(std::cos(r)), tr.b = float(std::sin(r)), tr.c = float(-std::sin(r));
+        tr.append(TransformOp{TransformOp::Rotate, {float(deg * M_PI / 180), 0, 0, 0, 0, 0}});
     } else {
         float v[3] = {1, 1, 1};
         if (count < 1 || count > 3)
@@ -892,7 +885,7 @@ bool individualTransform(Ctx& c, PropertyId id, const Token* t, std::size_t n, c
             else
                 return false;
         }
-        tr.a = v[0], tr.d = count > 1 ? v[1] : v[0];
+        tr.append(TransformOp{TransformOp::Scale, {v[0], count > 1 ? v[1] : v[0], 0, 0, 0, 0}});
     }
     out = c.arena.create<Transform>(tr);
     return true;
@@ -1915,6 +1908,44 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
             arenaString(c.arena, list);
         return true;
     }
+    case P::AnimationDuration:
+    case P::AnimationDelay:
+    case P::AnimationTimingFunction:
+    case P::AnimationDirection:
+    case P::AnimationPlayState:
+    case P::TransitionProperty:
+    case P::TransitionDuration:
+    case P::TransitionDelay:
+    case P::TransitionTimingFunction: {
+        // Kept as text; what runs the animations reads it.
+        const bool time = id == P::AnimationDuration || id == P::AnimationDelay || id == P::TransitionDuration || id == P::TransitionDelay;
+        bool any = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (isWs(t[i]) || t[i].type == TokenType::Comma)
+                continue;
+            if (time && !(t[i].type == TokenType::Dimension && (t[i].unit == css::Unit::S || t[i].unit == css::Unit::Ms)) &&
+                !(t[i].type == TokenType::Number && t[i].number == 0))
+                return false;
+            any = true;
+        }
+        if (!any)
+            return false;
+        std::string text;
+        css::serializeTokens(t, n, text);
+        const char* v = arenaString(c.arena, asciiLower(text));
+        switch (id) {
+        case P::AnimationDuration: s.animationDuration = v; break;
+        case P::AnimationDelay: s.animationDelay = v; break;
+        case P::AnimationTimingFunction: s.animationTiming = v; break;
+        case P::AnimationDirection: s.animationDirection = v; break;
+        case P::AnimationPlayState: s.animationPlayState = v; break;
+        case P::TransitionProperty: s.transitionProperty = v; break;
+        case P::TransitionDuration: s.transitionDuration = v; break;
+        case P::TransitionDelay: s.transitionDelay = v; break;
+        default: s.transitionTiming = v; break;
+        }
+        return true;
+    }
     case P::ContainerType:
         k = keyword(t, n, {"normal", "size", "inline-size"});
         if (k < 0)
@@ -2320,6 +2351,15 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::AnimationName: d.animationName = s.animationName; break;
     case P::AnimationFillMode: d.animationFillMode = s.animationFillMode; break;
     case P::AnimationIterationCount: d.animationIterationCount = s.animationIterationCount; break;
+    case P::AnimationDuration: d.animationDuration = s.animationDuration; break;
+    case P::AnimationDelay: d.animationDelay = s.animationDelay; break;
+    case P::AnimationTimingFunction: d.animationTiming = s.animationTiming; break;
+    case P::AnimationDirection: d.animationDirection = s.animationDirection; break;
+    case P::AnimationPlayState: d.animationPlayState = s.animationPlayState; break;
+    case P::TransitionProperty: d.transitionProperty = s.transitionProperty; break;
+    case P::TransitionDuration: d.transitionDuration = s.transitionDuration; break;
+    case P::TransitionDelay: d.transitionDelay = s.transitionDelay; break;
+    case P::TransitionTimingFunction: d.transitionTiming = s.transitionTiming; break;
     case P::AspectRatio: d.aspectRatio = s.aspectRatio; break;
     case P::Direction: d.rtl = s.rtl; break;
     case P::UserSelect: d.userSelectNone = s.userSelectNone; break;
@@ -2760,8 +2800,13 @@ struct StyleResolver::Impl
     std::vector<LayerNode> layers{1};
     std::vector<std::uint32_t> layerRank{0};  ///< by node: a higher rank wins for normal declarations
     bool usesContainers = false;
-    /// The end keyframe declarations of each @keyframes name (the last rule of a name wins).
-    std::unordered_map<std::string, std::vector<Applied>> keyframes;
+    /// The keyframes of each @keyframes name, in the order of their offsets (the last rule of a name wins).
+    struct KeyframeDecls
+    {
+        float offset;
+        std::vector<Applied> decls;
+    };
+    std::unordered_map<std::string, std::vector<KeyframeDecls>> keyframes;
     /// The custom properties of @property rules, by name (the last rule of a name wins).
     struct Registered
     {
@@ -2896,12 +2941,20 @@ struct StyleResolver::Impl
                 ok = ok && css::evaluate(list, env.media);
             if (!ok)
                 continue;
-            std::vector<Applied>& decls = keyframes[kf.name];
-            decls.clear();
-            for (const auto& range : kf.end)
-                for (std::uint32_t k = range.first; k < range.first + range.second; ++k)
+            std::vector<KeyframeDecls>& frames = keyframes[kf.name];
+            frames.clear();
+            for (const css::KeyframesRule::Frame& f : kf.frames) {
+                // Frames of one offset are one frame.
+                auto at = std::find_if(frames.begin(), frames.end(), [&](const KeyframeDecls& x) { return x.offset == f.offset; });
+                if (at == frames.end()) {
+                    at = std::upper_bound(frames.begin(), frames.end(), f.offset,
+                                          [](float o, const KeyframeDecls& x) { return o < x.offset; });
+                    at = frames.insert(at, KeyframeDecls{f.offset, {}});
+                }
+                for (std::uint32_t k = f.begin; k < f.begin + f.count; ++k)
                     if (!sheet.decls[k].important)
-                        decls.push_back(Applied{&sheet.decls[k], sheet.tokens.data(), &sheet.baseUrl, 0xFFFF});
+                        at->decls.push_back(Applied{&sheet.decls[k], sheet.tokens.data(), &sheet.baseUrl, 0xFFFF});
+            }
         }
         std::vector<BucketKey> keys;
         sheets.push_back(SheetEntry{&sheet, std::vector<std::int8_t>(sheet.conditions.size(), -1)});
@@ -3453,7 +3506,8 @@ struct StyleResolver::Impl
     // ---- computing ----
 
     ComputedStyle* compute(const Element& element, const ComputedStyle* parentStyle, const std::vector<const RuleRef*>& rules,
-                           const css::DeclarationBlock* inlineStyle, const css::DeclarationBlock* hints, bool pseudo)
+                           const css::DeclarationBlock* inlineStyle, const css::DeclarationBlock* hints, bool pseudo,
+                           const std::vector<Applied>* keyframe = nullptr)
     {
         static const ComputedStyle& initial = StyleResolver::initialStyle();
         const ComputedStyle& parent = parentStyle ? *parentStyle : initial;
@@ -3593,9 +3647,17 @@ struct StyleResolver::Impl
             }
         };
 
-        // Animations: none runs; each that keeps its end state (fill mode forwards or both, finite) adds the
-        // declarations of its end keyframe after the normal ones (CSS Animations 1, 3).
-        if (!keyframes.empty() && winner[std::size_t(PropertyId::AnimationName)]) {
+        // The declarations of a keyframe go after the normal ones (CSS Animations 1, 3).
+        if (keyframe) {
+            if (!keyframe->empty()) {
+                applied.insert(applied.begin() + std::ptrdiff_t(normalEnd), keyframe->begin(), keyframe->end());
+                pick();
+            }
+        } else if (env.animator && !pseudo) {
+            // (The animator runs the animations of the element.)
+        } else if (!keyframes.empty() && winner[std::size_t(PropertyId::AnimationName)]) {
+            // No animation runs here: each that keeps its end state (fill mode forwards or both, finite) adds the
+            // declarations of its end keyframe.
             run(PropertyId::AnimationName);
             run(PropertyId::AnimationFillMode);
             run(PropertyId::AnimationIterationCount);
@@ -3616,8 +3678,8 @@ struct StyleResolver::Impl
                 if ((fill != "forwards" && fill != "both") || count == "infinite" || count == "0")
                     continue;
                 auto it = keyframes.find(std::string(names[i]));
-                if (it != keyframes.end())
-                    ends.insert(ends.end(), it->second.begin(), it->second.end());
+                if (it != keyframes.end() && !it->second.empty() && it->second.back().offset == 1)
+                    ends.insert(ends.end(), it->second.back().decls.begin(), it->second.back().decls.end());
             }
             if (!ends.empty()) {
                 applied.insert(applied.begin() + std::ptrdiff_t(normalEnd), ends.begin(), ends.end());
@@ -3766,6 +3828,22 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
     if (!hintText.empty())
         hints.reset(css::parseDeclarationBlock(hintText, m.doc));
     ComputedStyle* style = m.compute(element, parent, m.matched, element.inlineStyle(), hints.get(), false);
+    if (m.env.animator) {
+        const std::vector<const RuleRef*> matched = m.matched;  // (compute reuses the list)
+        m.env.animator->animate(element, *style, m.arena, [&](std::string_view name, StyleAnimator::Keyframes& out) {
+            auto it = m.keyframes.find(std::string(name));
+            if (it == m.keyframes.end() || it->second.empty())
+                return false;
+            const std::vector<Impl::KeyframeDecls>* frames = &it->second;
+            out.offsets.clear();
+            for (const Impl::KeyframeDecls& f : *frames)
+                out.offsets.push_back(f.offset);
+            out.style = [&m, &element, parent, matched, frames, h = hints.get()](std::size_t index) -> const ComputedStyle* {
+                return m.compute(element, parent, matched, element.inlineStyle(), h, false, &(*frames)[index].decls);
+            };
+            return true;
+        });
+    }
     if (!parent)
         m.rootFontSize = style->fontSize;
     element.style = style;
@@ -4071,6 +4149,15 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
         return n[int(s.containerType)];
     }
     case P::ContainerName: return s.containerName ? std::string(trimSpace(s.containerName)) : "none";
+    case P::AnimationDuration: return s.animationDuration ? s.animationDuration : "0s";
+    case P::AnimationDelay: return s.animationDelay ? s.animationDelay : "0s";
+    case P::AnimationTimingFunction: return s.animationTiming ? s.animationTiming : "ease";
+    case P::AnimationDirection: return s.animationDirection ? s.animationDirection : "normal";
+    case P::AnimationPlayState: return s.animationPlayState ? s.animationPlayState : "running";
+    case P::TransitionProperty: return s.transitionProperty ? s.transitionProperty : "all";
+    case P::TransitionDuration: return s.transitionDuration ? s.transitionDuration : "0s";
+    case P::TransitionDelay: return s.transitionDelay ? s.transitionDelay : "0s";
+    case P::TransitionTimingFunction: return s.transitionTiming ? s.transitionTiming : "ease";
     case P::AnimationName:
     case P::AnimationFillMode:
     case P::AnimationIterationCount: {

@@ -6,7 +6,9 @@
 // A style pass computes every element of the document into a fresh arena; the previous pass's arena is then free.
 #pragma once
 
+#include <functional>
 #include <memory>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -28,6 +30,25 @@ struct ContainerSize
 };
 using ContainerSizes = std::unordered_map<const Element*, ContainerSize>;
 
+/// What runs the animations and the transitions of a document: the resolver gives it the new style of each element.
+class StyleAnimator
+{
+public:
+    /// The keyframes of one animation name, for one element.
+    struct Keyframes
+    {
+        std::vector<float> offsets;  ///< in order, 0..1
+        /// The style of the element with the declarations of the keyframe (an index of `offsets`).
+        std::function<const ComputedStyle*(std::size_t)> style;
+    };
+    using KeyframeSource = std::function<bool(std::string_view name, Keyframes& out)>;
+
+    virtual ~StyleAnimator() = default;
+    /// `style`: the new style of the element, without its animations; the animator changes it to the style to show.
+    /// `keyframes` is false for a name that no @keyframes rule has.
+    virtual void animate(Element& element, ComputedStyle& style, mem::Arena& arena, const KeyframeSource& keyframes) = 0;
+};
+
 struct StyleEnvironment
 {
     css::MediaEnvironment media;
@@ -35,6 +56,7 @@ struct StyleEnvironment
     float minimumFontSize = 0;
     /// The sizes that @container rules query; a container that is not here (not laid out yet) meets no query.
     const ContainerSizes* containers = nullptr;
+    StyleAnimator* animator = nullptr;
 };
 
 class StyleResolver

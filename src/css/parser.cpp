@@ -488,14 +488,19 @@ private:
             if (k >= e)
                 break;
             std::size_t open = k;
-            bool isEnd = false;
-            for (; open < e && t()[open].type != TokenType::LeftBrace; ++open)
-                isEnd = isEnd || (t()[open].type == TokenType::Ident && equalsIgnoringCase(t()[open].text, "to")) ||
-                        (t()[open].type == TokenType::Percentage && t()[open].number == 100);
+            std::vector<float> offsets;
+            for (; open < e && t()[open].type != TokenType::LeftBrace; ++open) {
+                if (t()[open].type == TokenType::Ident && equalsIgnoringCase(t()[open].text, "to"))
+                    offsets.push_back(1);
+                else if (t()[open].type == TokenType::Ident && equalsIgnoringCase(t()[open].text, "from"))
+                    offsets.push_back(0);
+                else if (t()[open].type == TokenType::Percentage && t()[open].number >= 0 && t()[open].number <= 100)
+                    offsets.push_back(float(t()[open].number / 100));
+            }
             if (open >= e)
                 break;
             const std::size_t close = matching(t(), open, e);
-            if (isEnd) {
+            if (!offsets.empty()) {
                 const std::size_t first = s_.decls.size();
                 std::size_t d = open + 1;
                 while (d < close) {
@@ -509,8 +514,8 @@ private:
                     reader.declaration(d, j);
                     d = j + 1;
                 }
-                if (s_.decls.size() > first)
-                    rule.end.emplace_back(std::uint32_t(first), std::uint32_t(s_.decls.size() - first));
+                for (float offset : offsets)
+                    rule.frames.push_back({offset, std::uint32_t(first), std::uint32_t(s_.decls.size() - first)});
             }
             k = close + 1;
         }

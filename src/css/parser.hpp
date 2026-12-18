@@ -161,12 +161,17 @@ struct ContainerQuery
     std::uint32_t parent = 0;  ///< an @container around this one, which must hold too
 };
 
-/// An @keyframes rule: only the declarations of its end (to, 100%) are kept, in order.
+/// An @keyframes rule: the declarations of each keyframe, in the order of the rule.
 struct KeyframesRule
 {
+    struct Frame
+    {
+        float offset = 0;  ///< 0..1
+        std::uint32_t begin = 0, count = 0;  ///< a range of StyleSheet::decls
+    };
     std::string name;
     std::uint32_t condition = 0;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> end;  ///< ranges of StyleSheet::decls: begin, count
+    std::vector<Frame> frames;
 };
 
 /// An @property rule: a registered custom property.
