@@ -3967,6 +3967,18 @@ struct StyleResolver::Impl
                 if (a && a->base != browser && a->base != quirks)
                     s->controlStyled = true;
             }
+            // A button with the look of the page has more padding above and below (as Safari), unless the page gives it.
+            const std::string_view type = element.attribute(names::type);
+            if (s->controlStyled && (element.hasTag(names::button) ||
+                                     (element.hasTag(names::input) && (equalsIgnoringCase(type, "submit") || equalsIgnoringCase(type, "button") ||
+                                                                       equalsIgnoringCase(type, "reset"))))) {
+                const Applied* top = winner[std::size_t(PropertyId::PaddingTop)];
+                const Applied* bottom = winner[std::size_t(PropertyId::PaddingBottom)];
+                if (top && top->base == browser)
+                    s->padding[0] = Length::fixed(2);
+                if (bottom && bottom->base == browser)
+                    s->padding[2] = Length::fixed(3);
+            }
         }
         finish(element, *s, parent, parentStyle == nullptr, pseudo);
         return s;

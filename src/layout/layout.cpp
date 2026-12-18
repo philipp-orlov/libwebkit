@@ -224,11 +224,15 @@ float textControlWidth(LayoutContext& ctx, const LayoutBox* b)
         }
         return std::ceil(w);
     }
+    if (b->control == Control::None && b->element && b->kind == BoxKind::Block && b->element->hasTag(names::input) &&
+        equalsIgnoringCase(b->element->attribute(names::type), "file")) {
+        // A file field has the room of 34 digits.
+        platform::Font* font = fontFor(*b->style, ctx.platform);
+        return std::ceil(34 * (font ? measureText(*font, "0", *b->style) : b->style->fontSize * 0.5f));
+    }
     if ((b->control != Control::TextField && b->control != Control::TextArea) || !b->element)
         return -1;
     const Element& e = *b->element;
-    if (b->control == Control::TextField && equalsIgnoringCase(e.attribute(names::type), "file"))
-        return -1;
     platform::Font* font = fontFor(*b->style, ctx.platform);
     const float avg = font ? font->metrics.avgCharWidth : b->style->fontSize * 0.5f;
     if (b->control == Control::TextArea)

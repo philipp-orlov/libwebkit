@@ -452,6 +452,36 @@ private:
         b->bfcRoot = true;
         if (button)
             return b;  // its children are its content
+        if (c == Control::Button && asciiLower(inputType(e)) == "file") {
+            // A file field: a button, then the name of the chosen file (the page cannot choose one yet).
+            b->control = Control::None;
+            ComputedStyle* bs = anonymousStyle(ctx_, *s, Display::InlineBlock);
+            bs->whiteSpace = WhiteSpace::Pre;
+            const float pad[4] = {0, 6, 1, 6};
+            for (int i = 0; i < 4; ++i) {
+                bs->borderWidth[i] = 2;
+                bs->borderStyle[i] = BorderStyle::Solid;
+                bs->padding[i] = Length::fixed(pad[i]);
+            }
+            bs->margin[1] = Length::fixed(4);
+            LayoutBox* inner = newBox(ctx_, BoxKind::Block, bs, nullptr);
+            inner->anonymous = false;  // (a box with a style of its own, as the box of a pseudo-element)
+            inner->control = Control::Button;
+            inner->atomicInline = true;
+            inner->bfcRoot = true;
+            ComputedStyle* ts = anonymousStyle(ctx_, *bs, Display::Inline);
+            for (LayoutBox* parent : {inner, b}) {
+                const std::string_view label = parent == inner ? "Choose File" : "no file selected";
+                LayoutBox* t = newBox(ctx_, BoxKind::Text, ts, nullptr);
+                t->anonymous = true;
+                t->text = copyText(ctx_, label);
+                t->textLength = std::uint32_t(label.size());
+                parent->append(t);
+                if (parent == inner)
+                    b->append(inner);
+            }
+            return b;
+        }
         std::string text;
         bool placeholder = false;
         if (c == Control::Button) {

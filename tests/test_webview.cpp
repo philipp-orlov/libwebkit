@@ -531,6 +531,12 @@ int main()
                             "<select id=sw3 style=\"font-size:20px;appearance:none;border:0;padding:0 5px\"><option>a</option><option>aaaaaa</option></select>';"
                             "[sw1.offsetWidth, sw2.offsetWidth, sw3.offsetWidth].join()"),
                  std::string("\"96,94,70\""));
+        // A file field has the room of 34 digits and no border; a button with a look of the page has 2px and 3px of padding.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<input type=file id=fw1 style=\"font-size:10px\">"
+                            "<button id=fw2 style=\"background:red\">a</button><button id=fw3 style=\"background:red;padding:7px\">a</button>';"
+                            "[fw1.offsetWidth, getComputedStyle(fw1).borderTopWidth, getComputedStyle(fw2).paddingTop, getComputedStyle(fw2).paddingBottom,"
+                            " getComputedStyle(fw3).paddingTop].join()"),
+                 std::string("\"170,0px,2px,3px,7px\""));
         // The text of a style keeps a shorthand as it was written, while all of its longhands are there.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<p id=sht style=\"margin: 1px 2px; color: red; border: 1px solid blue\"></p>';"
                             "(() => { const s = sht.style, out = [s.cssText, s.margin, s.border]; s.marginLeft = '5px';"
