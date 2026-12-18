@@ -246,7 +246,13 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
     for (const char* name : {"window", "self", "globalThis", "top", "parent", "frames"})
         g.defineProperty(name, g, script::PropertyFlags::Configurable | script::PropertyFlags::Enumerable);
     g.defineProperty("opener", Value::null(), script::PropertyFlags::Hidden);
-    g.defineProperty("frameElement", Value::null(), script::PropertyFlags::Hidden);
+    // The <iframe> of this document, for a document of the parent's origin (its wrapper is of the parent's realm).
+    accessor(g, "frameElement", [this](CallInfo&) -> Value {
+        ScriptHost* parent = frameHost(host.parentFrameId());
+        Bindings* b = parent ? parent->scriptBindings() : nullptr;
+        Element* owner = host.frameOwner();
+        return b && owner && b->impl().group == group ? b->impl().wrap(owner) : Value::null();
+    });
     g.defineProperty("length", Value(0), script::PropertyFlags::Hidden);
     accessor(g, "closed", [](CallInfo&) { return Value(false); });
     // window.name keeps the string of what is set.
@@ -411,6 +417,12 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
     method(g, "__frameOfElement", [this](CallInfo& c) -> Value {
         Element* e = elementOf(c.arg(0));
         return Value(e ? double(host.frameIdOf(*e)) : 0.0);
+    }, 1);
+    method(g, "__frameWindow", [this](CallInfo& c) -> Value {
+        // The global object of the frame when its document shares this context (a frame of this origin).
+        ScriptHost* f = frameHost(std::uint64_t(c.arg(0).toDouble()));
+        Bindings* b = f ? f->scriptBindings() : nullptr;
+        return b && b->impl().group == group ? b->impl().global : Value::undefined();
     }, 1);
     method(g, "__framePost", [this](CallInfo& c) -> Value {
         // (id, json, buffers, moved, target origin: "*" or an origin) A task delivers it, if the frame's origin is the
@@ -1477,6 +1489,13 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                  "webkit:tags", script::Language::JavaScript);
     });
     std::string().swap(classNames);
+    guarded([&] {
+        // (Not the interfaces that the prelude makes at their first use: those are read from the global object then.)
+        eventCtors = ctx.eval("(() => { const o = Object.create(null); for (const n of Object.getOwnPropertyNames(globalThis)) {"
+                              " const d = /Event$/.test(n) && Object.getOwnPropertyDescriptor(globalThis, n);"
+                              " if (d && typeof d.value === 'function') o[n] = d.value; } return o; })()",
+                              "webkit:events", script::Language::JavaScript);
+    });
 }
 
 }  // namespace webkit

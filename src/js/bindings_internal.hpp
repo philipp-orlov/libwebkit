@@ -96,14 +96,36 @@ std::shared_ptr<Message> takeMessage(script::CallInfo& c, int first);
 /// The buffers of a message in the context that receives it.
 script::Value buffersIn(script::Context& ctx, Message& m);
 
+/// The script context of a document and of the frames of its origin under it. Each document has a realm in it: a
+/// global object and built-in objects of its own.
+struct ScriptGroup
+{
+    ScriptGroup();
+
+    script::Context ctx;
+    Bindings::Impl* first = nullptr;  ///< the bindings that made the context: what the context reports goes to them
+    int scriptDepth = 0;
+    double deadline = 0;  ///< when the running task must stop (monotonic milliseconds); 0 outside scripts
+};
+
 struct Bindings::Impl
 {
-    Impl(Bindings& self, ScriptHost& host);
+    /// `peer`: the bindings whose context this document shares (ScriptHost::scriptPeer), or null.
+    Impl(Bindings& self, ScriptHost& host, Impl* peer);
 
     Bindings& self;
     ScriptHost& host;
-    script::Context ctx;
+    script::Context::Realm realm = 0;  ///< of this document in the context
+    std::shared_ptr<ScriptGroup> group;
+    script::Context& ctx;
     Value global;
+    /// The realm of this document is the one that runs while this lives: for the code that the page calls (a script
+    /// calls a function in the function's realm by itself).
+    struct Here
+    {
+        explicit Here(Impl& d) : scope(d.ctx, d.realm) {}
+        script::Context::RealmScope scope;
+    };
 
     // Prototypes by interface.
     Value eventTargetProto, nodeProto, characterDataProto, textProto, commentProto, documentProto, docTypeProto,
@@ -114,6 +136,7 @@ struct Bindings::Impl
     std::unordered_map<const void*, Value> svgElementProtos;  ///< the same for SVG elements
     Value domImplementation;  ///< document.implementation
     std::vector<Value> eventProtos;                        ///< by EventInterface
+    Value eventCtors;  ///< the constructors of the event interfaces by name, for document.createEvent
 
     ScriptTarget* windowTarget = nullptr;
     Value windowHolder;  ///< a host object: holds the window's listeners
@@ -140,8 +163,9 @@ struct Bindings::Impl
     Element* upgrading = nullptr;
 
     Element* currentScript = nullptr;
-    int scriptDepth = 0;
-    double deadline = 0;  ///< when the running task must stop (monotonic milliseconds); 0 outside scripts
+    bool reopened = false;  ///< document.open() of the loaded document: the next write replaces its content
+    int& scriptDepth;  ///< (of the group: a script of one frame can call into another)
+    double& deadline;
     bool reporting = false;
     void enter()
     {
@@ -237,6 +261,7 @@ struct Bindings::Impl
     template <class F>
     bool guarded(F&& f)
     {
+        Here here(*this);
         try {
             f();
             return true;
@@ -281,6 +306,7 @@ struct Bindings::Impl
     void noteSlots(Node& shadowRoot);
 
     // Installation, by file.
+    void setUpContext();
     void installEvents();
     void installNodes();
     void installWindow(const std::vector<std::string>& messageHandlers);

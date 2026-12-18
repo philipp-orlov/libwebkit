@@ -140,6 +140,11 @@ public:
     virtual std::string frameUrl() { return {}; }
     /// The bindings of the document: a message from another frame goes to them.
     virtual Bindings* scriptBindings() { return nullptr; }
+    /// The bindings of the parent frame when its document has the origin of this one: the two documents then share a
+    /// script context (each has a realm in it), and their scripts reach each other's objects.
+    virtual Bindings* scriptPeer() { return nullptr; }
+    /// The <iframe> that shows this page, or null.
+    virtual Element* frameOwner() { return nullptr; }
 };
 
 /// The page of a frame id, or null when it went.
@@ -154,6 +159,9 @@ public:
     Bindings& operator=(const Bindings&) = delete;
 
     script::Context& context();
+    /// The context is also that of other frames, and a script runs in it now: code of this document can be on the
+    /// stack (a frame of the same origin called it), so the bindings must not go before the script ends.
+    bool inUseByOthers() const;
 
     /// Run a classic script. Errors go to the console (and to window.onerror). Microtasks run after it.
     void runScript(std::string_view source, std::string_view url, Element* currentScript = nullptr);
@@ -194,6 +202,7 @@ public:
     void releaseListener(EventTarget& target, Listener& listener) override;
 
     struct Impl;
+    Impl& impl() { return *impl_; }  ///< (for the binding files)
 
 private:
     std::unique_ptr<Impl> impl_;

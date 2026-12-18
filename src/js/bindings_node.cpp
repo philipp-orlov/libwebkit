@@ -2736,7 +2736,12 @@ void Bindings::Impl::installNodes()
             reflectString(iframe, "width", "width");
             reflectString(iframe, "height", "height");
             reflectBool(iframe, "allowFullscreen", "allowfullscreen");
-            accessor(iframe, "contentDocument", [](CallInfo&) { return Value::null(); });
+            // The document of the frame, when it has the origin of this one (its wrapper is of the frame's realm).
+            accessor(iframe, "contentDocument", [this, elementThis](CallInfo& c) -> Value {
+                ScriptHost* f = frameHost(host.frameIdOf(elementThis(c)));
+                Bindings* b = f ? f->scriptBindings() : nullptr;
+                return b && b->impl().group == group ? b->impl().wrap(&f->document()) : Value::null();
+            });
             accessor(iframe, "sandbox", [this, elementThis](CallInfo& c) {
                 Element& e = elementThis(c);
                 auto* ref = new TokenListRef{Ref<Node>(&e), e.document().atoms().intern("sandbox")};
@@ -3234,7 +3239,10 @@ void Bindings::Impl::installNodes()
                 kind = "UIEvent";
             else if (kind == "KeyEvents")
                 kind = "KeyboardEvent";
-            Value ctor = global.get(kind);
+            // (The interface as it was made: a page can put a function of its own at the name, one that calls createEvent.)
+            Value ctor = eventCtors.get(kind);
+            if (!ctor.isFunction())
+                ctor = global.get(kind);
             if (!ctor.isFunction() || kind.find("Event") == std::string::npos)
                 throwDom("NotSupportedError", "The event interface '" + c.arg(0).toString() + "' is not supported.");
             return ctor.construct({str("")});
@@ -3277,7 +3285,13 @@ void Bindings::Impl::installNodes()
         method(p, "getSelection", [this](CallInfo&) { return global.get("getSelection").call({}); });
         method(p, "execCommand", [](CallInfo&) { return Value(false); }, 1);
         method(p, "queryCommandSupported", [](CallInfo&) { return Value(false); }, 1);
-        method(p, "open", [](CallInfo& c) -> Value { return c.thisValue(); }, 0);
+        // document.open() of a document that has loaded: the next write gives the document its new content.
+        method(p, "open", [this, docThis](CallInfo& c) -> Value {
+            Document& d = docThis(c);
+            if (&d == &host.document() && d.readyState == ReadyState::Complete)
+                reopened = true;
+            return c.thisValue();
+        }, 0);
         method(p, "close", [](CallInfo&) { return Value::undefined(); });
         // document.write: the markup goes after the running script (or at the end of the body).
         auto write = [this, docThis](CallInfo& c, bool newline) {
@@ -3287,6 +3301,23 @@ void Bindings::Impl::installNodes()
                 html += c.arg(i).toString();
             if (newline)
                 html += '\n';
+            const auto runScripts = [](DocumentFragment& fragment) {
+                // A script of the markup runs when it goes into the document, as one that a script made.
+                for (Node* n = fragment.firstChild(); n; n = n->traverseNext(&fragment))
+                    if (Element* e = toElement(n); e && e->hasTag(names::script))
+                        e->rare().parserInserted = false;
+            };
+            if (reopened && &d == &host.document() && d.documentElement()) {
+                reopened = false;
+                Ref<Element> root(d.documentElement());
+                root->removeAllChildren();
+                Ref<DocumentFragment> fragment(new DocumentFragment(&d));
+                HtmlParser::parseFragment(html, *root, *fragment);
+                runScripts(*fragment);
+                while (Node* n = fragment->firstChild())
+                    root->insertBefore(n, nullptr);
+                return Value::undefined();
+            }
             Element* script = &d == &host.document() ? currentScript : nullptr;
             Element* parent = script && script->parentElement() ? script->parentElement() : d.body();
             if (!parent)
@@ -3295,6 +3326,7 @@ void Bindings::Impl::installNodes()
                 return Value::undefined();
             Ref<DocumentFragment> fragment(new DocumentFragment(&d));
             HtmlParser::parseFragment(html, *parent, *fragment);
+            runScripts(*fragment);
             Node* before = script && script->parent() == parent ? script->nextSibling() : nullptr;
             while (Node* n = fragment->firstChild())
                 parent->insertBefore(n, before);

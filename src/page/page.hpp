@@ -144,6 +144,8 @@ public:
     std::vector<std::uint64_t> childFrameIds() override;
     std::string frameUrl() override { return doc_ ? doc_->url.href() : std::string(); }
     Bindings* scriptBindings() override { return bindings_.get(); }
+    Bindings* scriptPeer() override;
+    Element* frameOwner() override { return owner_; }
 
     // DocumentClient
     void nodeInserted(Node& node) override;
@@ -288,6 +290,8 @@ private:
 
     Ref<Document> doc_;
     std::unique_ptr<Bindings> bindings_;
+    /// Bindings of a document that went while a script of another frame of its context ran: they go in a later task.
+    std::vector<std::unique_ptr<Bindings>> retiredBindings_;
     std::unique_ptr<HtmlParser> parser_;
     std::uint64_t generation_ = 0;  ///< changes with each document: late callbacks of an older one do nothing
     std::uint64_t provisional_ = 0;

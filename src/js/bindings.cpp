@@ -77,8 +77,25 @@ Atom atomOf(Document& doc, std::string_view s) { return doc.atoms().intern(s); }
 
 // ------------------------------------------------------------------------------------------------------ wrappers ---
 
-Bindings::Impl::Impl(Bindings& b, ScriptHost& h) : self(b), host(h), ctx(contextOptions())
+ScriptGroup::ScriptGroup() : ctx(contextOptions()) {}
+
+namespace {
+
+/// The context of a new document: that of `peer` with a new realm in it, or a new one (also when the context of
+/// `peer` has no room for one more realm).
+std::shared_ptr<ScriptGroup> groupFor(Bindings::Impl* peer, script::Context::Realm& realm)
 {
+    if (peer && (realm = peer->ctx.createRealm()) != 0)
+        return peer->group;
+    return std::make_shared<ScriptGroup>();
+}
+
+}  // namespace
+
+Bindings::Impl::Impl(Bindings& b, ScriptHost& h, Impl* peer)
+    : self(b), host(h), group(groupFor(peer, realm)), ctx(group->ctx), scriptDepth(group->scriptDepth), deadline(group->deadline)
+{
+    Here here(*this);
     global = ctx.global();
 }
 
@@ -486,6 +503,7 @@ Value Bindings::Impl::compileHandler(Element* element, EventTarget& target, Atom
 void Bindings::invoke(EventTarget& currentTarget, Event& event, Listener& listener)
 {
     Impl& d = *impl_;
+    Impl::Here here(d);
     Value callback;
     if (listener.callback) {
         callback = Value::fromIdentity(script::Type(listener.valueType), listener.callback);
@@ -584,6 +602,7 @@ static bool isWindowHandler(std::string_view type)
 void Bindings::attributeChanged(Element& element, Atom name, const std::string* oldValue)
 {
     Impl& d = *impl_;
+    Impl::Here here(d);
     if (CustomElementDefinition* def = d.definitionFor(element); def && def->hasAttributeChanged && element.wrapper &&
         std::find(def->observedAttributes.begin(), def->observedAttributes.end(), name) != def->observedAttributes.end()) {
         Value w = d.wrap(&element);
@@ -630,6 +649,7 @@ void Bindings::attributeChanged(Element& element, Atom name, const std::string* 
 void Bindings::nodeInserted(Node& node)
 {
     Impl& d = *impl_;
+    Impl::Here here(d);
     d.rehome(node);
     if (node.parent())
         d.liveListsChanged(*node.parent(), &node, nullptr);
@@ -663,6 +683,7 @@ void Bindings::nodeInserted(Node& node)
 
 void Bindings::nodeRemoved(Node& node, Node& oldParent)
 {
+    Impl::Here here(*impl_);
     impl_->rehome(node);
     impl_->liveListsChanged(oldParent, nullptr, &node);
     impl_->connected(node, false);
@@ -707,12 +728,14 @@ void Bindings::Impl::slotsMayChange(Node& parent, Node* changed)
 
 void Bindings::characterDataChanged(CharacterData& node, const std::string& oldValue)
 {
+    Impl::Here here(*impl_);
     impl_->characterDataChanged(node, oldValue);
 }
 
 void Bindings::layoutDone()
 {
     Impl& d = *impl_;
+    Impl::Here here(d);
     Value fn = d.global.get("__layoutDone");
     if (fn.isFunction()) {
         d.enter();
@@ -783,16 +806,39 @@ void Bindings::Impl::connected(Node& subtree, bool isConnected)
 
 // --------------------------------------------------------------------------------------------- scripts, modules ---
 
-Bindings::Bindings(ScriptHost& host, const std::vector<std::string>& messageHandlers) : impl_(std::make_unique<Impl>(*this, host))
+Bindings::Bindings(ScriptHost& host, const std::vector<std::string>& messageHandlers)
+    : impl_(std::make_unique<Impl>(*this, host, host.scriptPeer() ? host.scriptPeer()->impl_.get() : nullptr))
 {
     Impl& d = *impl_;
-    d.ctx.setPrintHandler([&d](std::string_view text, bool isError) {
+    Impl::Here here(d);
+    if (!d.group->first)
+        d.setUpContext();
+    d.installEvents();
+    d.installNodes();
+    d.installCanvas();
+    d.installTimers();
+    d.installWorkers();
+    d.installCrypto();
+    d.installWindow(messageHandlers);
+}
+
+// What the context reports goes to the bindings that made it (the top document of the frames that share it), while
+// they live.
+void Bindings::Impl::setUpContext()
+{
+    ScriptGroup* g = group.get();
+    g->first = this;
+    ctx.setPrintHandler([g](std::string_view text, bool isError) {
         std::string_view t = text;
         if (!t.empty() && t.back() == '\n')
             t.remove_suffix(1);
-        d.host.consoleMessage(isError ? ConsoleLevel::Error : ConsoleLevel::Log, t);
+        if (g->first)
+            g->first->host.consoleMessage(isError ? ConsoleLevel::Error : ConsoleLevel::Log, t);
     });
-    d.ctx.setUnhandledRejectionHandler([&d](const Value& reason) {
+    ctx.setUnhandledRejectionHandler([g](const Value& reason) {
+        if (!g->first)
+            return;
+        Impl& d = *g->first;
         // The unhandledrejection event first: a page that cancels it has handled the rejection.
         if (d.windowTarget) {
             Ref<Event> ev(new Event(atomOf(d.host.document(), "unhandledrejection"), EventInterface::PromiseRejectionEvent));
@@ -810,18 +856,13 @@ Bindings::Bindings(ScriptHost& host, const std::vector<std::string>& messageHand
         }
         d.host.consoleMessage(ConsoleLevel::Error, "Unhandled promise rejection: " + text);
     });
-    d.ctx.setJobErrorHandler([&d](const Value& error) {
-        d.host.consoleMessage(ConsoleLevel::Error, "Uncaught " + (error.isObject() && error.isError() ? error.toString() : error.inspect()));
+    ctx.setJobErrorHandler([g](const Value& error) {
+        if (g->first)
+            g->first->host.consoleMessage(ConsoleLevel::Error,
+                                          "Uncaught " + (error.isObject() && error.isError() ? error.toString() : error.inspect()));
     });
     // A script that runs too long stops: a page must not hang the browser.
-    d.ctx.setInterruptHandler([&d]() { return d.deadline > 0 && monotonicMilliseconds() > d.deadline; });
-    d.installEvents();
-    d.installNodes();
-    d.installCanvas();
-    d.installTimers();
-    d.installWorkers();
-    d.installCrypto();
-    d.installWindow(messageHandlers);
+    ctx.setInterruptHandler([g]() { return g->deadline > 0 && monotonicMilliseconds() > g->deadline; });
 }
 
 Bindings::~Bindings()
@@ -849,15 +890,27 @@ Bindings::~Bindings()
         doc->window = nullptr;
     d.global = Value();
     d.windowHolder = Value();
-    impl_.reset();  // (the context goes: the finalizers let go of nodes, events and targets)
+    // The context goes with the last document that has a realm in it: the finalizers let go of nodes, events and
+    // targets. Before that the realm goes: a script of another frame that kept a function of this document gets a
+    // TypeError when it calls it (the function's native code is of these bindings).
+    const std::shared_ptr<ScriptGroup> group = d.group;
+    const script::Context::Realm realm = d.realm;
+    if (group->first == &d)
+        group->first = nullptr;
+    impl_.reset();
+    if (realm)
+        group->ctx.releaseRealm(realm);
     window->deref();
 }
 
 script::Context& Bindings::context() { return impl_->ctx; }
 
+bool Bindings::inUseByOthers() const { return impl_->group.use_count() > 1 && impl_->scriptDepth > 0; }
+
 void Bindings::runScript(std::string_view source, std::string_view url, Element* currentScript)
 {
     Impl& d = *impl_;
+    Impl::Here here(d);
     Element* saved = d.currentScript;
     d.currentScript = currentScript;
     d.enter();
@@ -872,6 +925,7 @@ void Bindings::runScript(std::string_view source, std::string_view url, Element*
 bool Bindings::evaluate(std::string_view source, std::string& json, std::string& error)
 {
     Impl& d = *impl_;
+    Impl::Here here(d);
     bool ok = false;
     d.enter();
     try {
@@ -1221,6 +1275,7 @@ Value Bindings::Impl::importModule(const std::string& specifier, const Url& base
 void Bindings::runModule(std::string source, const Url& url, std::function<void()> done)
 {
     Impl& d = *impl_;
+    Impl::Here here(d);
     Impl::Module* m = d.module(url);
     if (!source.empty() && !m->evaluated) {
         m->source = std::move(source);
@@ -1355,6 +1410,7 @@ void Bindings::Impl::installTimers()
 void Bindings::animationFrame(double timestamp)
 {
     Impl& d = *impl_;
+    Impl::Here here(d);
     std::vector<std::pair<int, Value>> callbacks;
     callbacks.swap(d.frameCallbacks);
     for (auto& f : callbacks) {

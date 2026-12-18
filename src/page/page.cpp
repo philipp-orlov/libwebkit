@@ -490,6 +490,15 @@ void Page::tearDown()
     // The loads the scripts started (a fetch of the unload handlers too): their callbacks hold values of the context.
     loader_.cancelAll(provisional_);
     // The bindings go before the document: their wrappers hold its nodes.
+    if (bindings_ && bindings_->inUseByOthers()) {
+        // Code of this document can be on the stack (a frame of its origin called it): it ends first.
+        retiredBindings_.push_back(std::move(bindings_));
+        auto alive = alive_;
+        platform_.runLoop().post([this, alive] {
+            if (*alive)
+                retiredBindings_.clear();
+        });
+    }
     bindings_.reset();
     if (doc_) {
         doc_->client = nullptr;
@@ -2184,6 +2193,24 @@ ScriptHost* frameHost(std::uint64_t id)
 {
     auto it = frameRegistry().find(id);
     return it == frameRegistry().end() ? nullptr : it->second;
+}
+
+Bindings* Page::scriptPeer()
+{
+    // A frame shares the script context of its parent when the two documents have one origin: about:blank and srcdoc
+    // documents have the parent's. A sandbox without allow-same-origin gives the frame an origin of its own.
+    if (!parent_ || !owner_ || !doc_ || !parent_->doc_ || !parent_->bindings_)
+        return nullptr;
+    const Atom sandbox = owner_->document().atoms().intern("sandbox");
+    if (owner_->hasAttribute(sandbox) && owner_->attribute(sandbox).find("allow-same-origin") == std::string_view::npos)
+        return nullptr;
+    // (A srcdoc document has the URL of its parent.)
+    if (doc_->url.href() != "about:blank" && doc_->url.href() != parent_->doc_->url.href()) {
+        const std::string origin = doc_->url.origin();
+        if (origin == "null" || origin != parent_->doc_->url.origin())
+            return nullptr;
+    }
+    return parent_->bindings_.get();
 }
 
 std::uint64_t Page::frameIdOf(Element& iframe)

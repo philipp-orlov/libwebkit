@@ -718,11 +718,57 @@ int main()
         CHECK(runUntil([&] { return eval(view, "log.length") == "2"; }, 3000));
         CHECK_EQ(eval(view, "log.join(' ')"),
                  "\"ready true {\\\"got\\\":{\\\"n\\\":41},\\\"from\\\":\\\"" + base + "\\\",\\\"same\\\":true,\\\"n\\\":42}\"");
-        CHECK_EQ(eval(view, "[length, t.contentWindow.length, t.contentWindow.closed, typeof t.contentDocument,"
-                            " (() => { try { t.contentWindow.document; } catch (e) { return e.name; } })()].join()"),
-                 std::string("\"2,0,false,object,SecurityError\""));
-        eval(view, "t.contentWindow.location.href = '/inner'; 0");
+        // A frame of the page's origin has a realm in the page's script context: each reaches the objects of the other,
+        // and each has built-in objects of its own.
+        CHECK_EQ(eval(view, "[length, t.contentWindow.length, t.contentWindow.closed, t.contentDocument === t.contentWindow.document,"
+                            " t.contentDocument instanceof t.contentWindow.Document, t.contentDocument instanceof Document,"
+                            " t.contentWindow.frameElement === t, t.contentWindow.parent === window, t.contentWindow.Array !== Array,"
+                            " t.contentWindow === t.contentWindow.window, s.contentDocument.querySelector('b').textContent].join()"),
+                 std::string("\"2,0,false,true,true,false,true,true,true,true,from srcdoc\""));
+        // The page writes the document of an empty frame; a script of that markup runs in the frame.
+        CHECK_EQ(eval(view, "window.w = document.createElement('iframe'); document.body.append(w);"
+                            " w.contentDocument.write('<p id=wp>written</p><script>window.inner = parent.log.length + 40<\\/script>');"
+                            " const made = w.contentDocument.createElement('i'); w.contentDocument.body.append(made);"
+                            " [w.contentDocument.getElementById('wp').textContent, w.contentWindow.inner,"
+                            " made instanceof w.contentWindow.HTMLElement, made instanceof HTMLElement].join()"),
+                 std::string("\"written,42,true,false\""));
+        CHECK(runUntil([&] { return painted("written"); }, 2000));
+        // document.open() of the loaded document: the next write is the whole new document, and its scripts run.
+        CHECK_EQ(eval(view, "const wd = w.contentDocument; wd.open(); wd.write('<head><title>W</title></head><body class=k><p id=np>new"
+                            " content</p><script>window.again = document.body.className + document.title<\\/script>'); wd.close();"
+                            " [wd === w.contentDocument, wd.getElementById('wp'), wd.getElementById('np').textContent,"
+                            " w.contentWindow.again, w.contentWindow.inner].join()"),
+                 std::string("\"true,,new content,kW,42\""));
+        CHECK(runUntil([&] { return painted("new content") && !painted("written"); }, 2000));
+        // A listener and a timer of the frame's window, set from the page.
+        eval(view, "window.heard = []; w.contentWindow.addEventListener('ping', (e) => heard.push(e.type));"
+                   " w.contentWindow.dispatchEvent(new w.contentWindow.Event('ping'));"
+                   " w.contentWindow.setTimeout(() => heard.push('timer'), 0); 0");
+        CHECK(runUntil([&] { return eval(view, "heard.join()") == "\"ping,timer\""; }, 2000));
+        // A sandboxed frame has an origin of its own: its document is out of reach, messages go both ways.
+        eval(view, "window.x = document.createElement('iframe'); x.setAttribute('sandbox', 'allow-scripts'); x.src = '/talk';"
+                   " document.body.append(x); 0");
+        CHECK(runUntil([&] { return eval(view, "log.length") == "4"; }, 3000));
+        CHECK_EQ(eval(view, "[log[2], x.contentDocument, (() => { try { x.contentWindow.document; } catch (e) { return e.name; } })()].join()"),
+                 std::string("\"ready false,,SecurityError\""));
+        // A frame that loads another document gets a new realm: a function of the old one cannot be called.
+        eval(view, "window.kept = t.contentWindow.Array; window.keptDoc = t.contentDocument; t.contentWindow.location.href = '/inner'; 0");
         CHECK(runUntil([&] { return painted("inner text"); }, 3000));
+        CHECK_EQ(eval(view, "[(() => { try { return new kept(2).length; } catch (e) { return e.name; } })(),"
+                            " (() => { try { return keptDoc.createElement('p').localName; } catch (e) { return e.name; } })(),"
+                            " t.contentDocument !== keptDoc, t.contentWindow.Array !== kept].join()"),
+                 std::string("\"TypeError,TypeError,true,true\""));
+        // A frame that goes: the same, and its window is gone.
+        eval(view, "window.keptW = w.contentWindow; window.keptFn = w.contentWindow.setTimeout; w.remove(); 0");
+        runUntil([] { return false; }, 100);
+        CHECK_EQ(eval(view, "[(() => { try { keptFn(() => 0, 0); return 'ran'; } catch (e) { return e.name; } })(), keptW.closed,"
+                            " w.contentWindow].join()"),
+                 std::string("\"TypeError,true,\""));
+        // A listener given to the window of a frame before its document came is a listener of that document's window.
+        eval(view, "window.early = []; window.e2 = document.createElement('iframe'); e2.src = '/inner'; document.body.append(e2);"
+                   " e2.contentWindow.addEventListener('load', () => early.push('load')); 0");
+        CHECK(runUntil([&] { return eval(view, "early.join()") == "\"load\""; }, 3000));
+        eval(view, "e2.remove(); 0");
         // A lazy frame far below loads when the page scrolls near it.
         eval(view, "window.lz = document.createElement('iframe'); lz.loading = 'lazy'; lz.src = '/inner';"
                    " lz.style.marginTop = '5000px'; document.body.append(lz); 0");

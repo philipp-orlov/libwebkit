@@ -506,6 +506,11 @@ int main()
                        " console.log([ue.type, ue.bubbles, ue.cancelable, ue.detail, me.type, me.clientX, me.clientY, me.screenY, me.ctrlKey, me.shiftKey,"
                        " me.button, me.relatedTarget === document.body, ke.type, ke.key, ke.altKey].join())"),
                  "resize,true,false,3,click,30,40,2,true,true,1,true,keydown,a,true");
+        // createEvent makes the event of the interface itself: a page's own function at the name can call it.
+        CHECK_EQ(h.run("const RealEvent = Event; window.Event = function (type) { const e = document.createEvent('Event');"
+                       " e.initEvent(type, true, false); return e; }; const pe = new Event('poly');"
+                       " console.log([pe.type, pe.bubbles, pe instanceof RealEvent].join()); window.Event = RealEvent"),
+                 "poly,true,true");
         // childNodes and children are one live list each: a loop that moves the first child until none is left ends.
         CHECK_EQ(h.run("const lv = document.createElement('div'); lv.innerHTML = '<br>a<p>b</p><i></i>'; const kids = lv.childNodes, els = lv.children;"
                        " lv.removeChild(kids[0]); const fr = document.createDocumentFragment(); let moves = 0;"

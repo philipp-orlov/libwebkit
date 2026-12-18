@@ -2518,14 +2518,31 @@ class Worker extends EventTarget {
 }
 define('Worker', Worker);
 // ----------------------------------------------------------------------------------------------------- frames ---
-// The window of another frame is a proxy: it posts messages to the frame and navigates it. Its document is in
-// another script context, out of reach: as for a frame of another origin, `document` is a SecurityError and
-// contentDocument is null. Frames go by the id of their page; the proxy of a frame that went is closed.
+// The window of another frame is a proxy: it posts messages to the frame and navigates it. A frame of another
+// origin has its document in another script context, out of reach: `document` is a SecurityError and
+// contentDocument is null. A frame of this origin has a realm in this context: all else the proxy reads from and
+// writes to the global object of that realm. Frames go by the id of their page; the proxy of a frame that went is
+// closed.
 {
     const N = { self: global.__frameSelf, info: global.__frameInfo, of: global.__frameOfElement, post: global.__framePost,
-                go: global.__frameNavigate, listen: global.__frameListen };
-    for (const name of ['__frameSelf', '__frameInfo', '__frameOfElement', '__framePost', '__frameNavigate', '__frameListen'])
+                go: global.__frameNavigate, listen: global.__frameListen, win: global.__frameWindow };
+    for (const name of ['__frameSelf', '__frameInfo', '__frameOfElement', '__framePost', '__frameNavigate', '__frameListen', '__frameWindow'])
         delete global[name];
+    // What the proxy answers itself for a frame of this origin too: the windows around the frame are proxies, and a
+    // message must say which frame sent it.
+    const ownKeys = new Set(['postMessage', 'parent', 'top', 'frames', 'self', 'window', 'globalThis', 'closed']);
+    // The methods of an event target ask for the target as `this`: the proxy is none.
+    const targetMethods = new Set(['addEventListener', 'removeEventListener', 'dispatchEvent']);
+    // Listeners that a script gave the window of a frame whose document has not come yet, by frame: the window of the
+    // first document of this origin gets them (the document tells this window when it is there).
+    const waiting = new Map();
+    hidden(global, '__frameReady', (id) => {
+        const list = waiting.get(id);
+        const g = list && N.win(id);
+        if (!g) return;
+        waiting.delete(id);
+        for (const args of list) g.addEventListener(...args);
+    });
     const selfId = N.self ? N.self() : 0;
     const proxies = new Map();
     const windowOf = (id) => {
@@ -2572,21 +2589,66 @@ define('Worker', Worker);
             },
             get location() { return where; },
             set location(url) { N.go(id, String(url)); },
-            get parent() { const i = info(); return i ? windowOf(i[0]) ?? w : null; },
+            get parent() { const i = info(); return i ? windowOf(i[0]) ?? p : null; },
             get top() { const i = info(); return i ? windowOf(i[1]) : null; },
-            get frames() { return w; },
-            get self() { return w; },
-            get window() { return w; },
+            get frames() { return p; },
+            get self() { return p; },
+            get window() { return p; },
+            get globalThis() { return p; },
             get length() { const i = info(); return i ? i[2] : 0; },
             get closed() { return !info(); },
             get opener() { return null; },
             get document() { throw crossOrigin(); },
+            addEventListener(...args) {
+                const list = waiting.get(id);
+                if (list) list.push(args);
+                else waiting.set(id, [args]);
+            },
+            removeEventListener(type, listener) {
+                const list = waiting.get(id);
+                if (list) waiting.set(id, list.filter((a) => a[0] !== type || a[1] !== listener));
+            },
             focus() {},
             blur() {},
             close() {},
         };
-        Object.defineProperty(w, Symbol.toStringTag, { value: 'Window' });
-        return w;
+        Object.defineProperty(w, Symbol.toStringTag, { value: 'Window', configurable: true });
+        const bound = new Map();
+        const p = new Proxy(w, {
+            get(t, k) {
+                const g = N.win(id);
+                if (!g || ownKeys.has(k)) return Reflect.get(t, k);
+                const v = g[k];
+                if (typeof v !== 'function' || !targetMethods.has(k)) return v;
+                let b = bound.get(k);
+                if (!b || b.of !== v) bound.set(k, (b = { of: v, fn: v.bind(g) }));
+                return b.fn;
+            },
+            set(t, k, v) {
+                const g = N.win(id);
+                if (!g) return Reflect.set(t, k, v);
+                g[k] = v;
+                return true;
+            },
+            has(t, k) { const g = N.win(id); return g ? k in g : k in t; },
+            deleteProperty(t, k) { const g = N.win(id); return g ? delete g[k] : delete t[k]; },
+            defineProperty(t, k, d) {
+                const g = N.win(id);
+                if (!g) return Reflect.defineProperty(t, k, d);
+                Object.defineProperty(g, k, d);
+                return true;
+            },
+            getOwnPropertyDescriptor(t, k) {
+                const g = N.win(id);
+                if (!g) return Reflect.getOwnPropertyDescriptor(t, k);
+                const d = Object.getOwnPropertyDescriptor(g, k);
+                if (d) d.configurable = true;  // (the proxy's own object has no such property)
+                return d;
+            },
+            ownKeys(t) { const g = N.win(id); return g ? Reflect.ownKeys(g) : Reflect.ownKeys(t); },
+            getPrototypeOf(t) { const g = N.win(id); return g ? Object.getPrototypeOf(g) : Object.getPrototypeOf(t); },
+        });
+        return p;
     }
     if (selfId) {
         Object.defineProperty(global, 'parent', { get() { return windowOf(N.info(selfId)[0]) ?? global; }, configurable: true, enumerable: true });
@@ -2595,6 +2657,9 @@ define('Worker', Worker);
         Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
             get() { return windowOf(N.of(this)); }, configurable: true, enumerable: true,
         });
+        // (After the bindings of this document are in place: the parent finds this window then.)
+        const up = N.win(N.info(selfId)[0]);
+        if (up && up.__frameReady) queueMicrotask(() => up.__frameReady(selfId));
         N.listen((json, buffers, origin, source) => {
             const back = (j, b, m) => N.post(source, j, b, m, '*');
             if (json[0] === 'P') toPort(json, buffers, back);

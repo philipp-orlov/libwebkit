@@ -293,6 +293,7 @@ void Bindings::Impl::installWorkers()
 void Bindings::frameMessage(Message& message, const std::string& origin, std::uint64_t source)
 {
     Impl& d = *impl_;
+    Impl::Here here(d);
     if (!d.frameListener.isFunction())
         return;
     d.enter();
