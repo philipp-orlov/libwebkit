@@ -671,6 +671,9 @@ void inlineIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, 
     builder.walk(b);
     minContent = maxContent = 0;
     float line = 0, run = 0;
+    // A collapsible space at the start of a line (after floats too) and the one at its end do not count.
+    bool content = false;
+    float trailing = 0;
     std::size_t atomic = 0;
     const float indent = b->style->textIndent.isFixed() ? b->style->textIndent.px : 0;
     line = indent;
@@ -679,9 +682,10 @@ void inlineIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, 
         const Item& it = items[k];
         switch (it.type) {
         case Item::Break:
-            maxContent = std::max(maxContent, line);
+            maxContent = std::max(maxContent, line - trailing);
             minContent = std::max(minContent, run);
-            line = run = 0;
+            line = run = trailing = 0;
+            content = false;
             continue;
         case Item::Float: {
             intrinsicWidths(ctx, it.box);
@@ -696,6 +700,8 @@ void inlineIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, 
         case Item::Atomic: {
             const float mn = atomic < builder.minWidths_.size() ? builder.minWidths_[atomic] : it.width;
             ++atomic;
+            content = true;
+            trailing = 0;
             line += it.width;
             minContent = std::max(minContent, run);
             run = 0;
@@ -705,8 +711,14 @@ void inlineIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, 
         default:
             break;
         }
-        if (it.type == Item::Text && it.space && line == 0)
+        const bool space = it.type == Item::Text && it.space;
+        if (space && !content)
             continue;
+        if (space)
+            trailing = it.width;
+        else if (it.width > 0)
+            trailing = 0;
+        content = content || it.type == Item::Text || it.width > 0;
         line += it.width;
         if (it.type == Item::Text && it.space && it.breakAfter) {
             minContent = std::max(minContent, run);
@@ -719,9 +731,8 @@ void inlineIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, 
             run = 0;
         }
     }
-    maxContent = std::max(maxContent, line);
+    maxContent = std::max(maxContent, line - trailing);
     minContent = std::max(minContent, run);
-    // Trailing spaces do not count: an approximation that keeps max >= min.
     maxContent = std::max(maxContent, minContent);
 }
 

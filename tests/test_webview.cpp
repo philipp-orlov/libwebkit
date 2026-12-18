@@ -440,6 +440,14 @@ int main()
                             "const cs1 = getComputedStyle(cq1), cs2 = getComputedStyle(cq2);"
                             "[cs1.fontSize, cs1.width, cs2.width, cs2.height, cs2.fontSize, getComputedStyle(cq3).width].join()"),
                  std::string("\"30px,150px,100px,40px,8px,80px\""));
+        // The width of a box that fits its content: the space at the start of a line (after a float too) and the space
+        // at its end do not count.
+        CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"font:20px Menlo\"><div class=fw style=\"display:inline-block\"> x </div>"
+                            "<div class=fw style=\"float:left\"> x </div><div class=fw style=\"display:inline-block\"><i style=\"float:left;width:10px;height:5px\"></i> y </div>"
+                            "<div class=fw style=\"display:inline-block\">a <b>y</b> </div><div class=fw style=\"display:inline-block;white-space:pre\"> x </div></div>';"
+                            "const one = document.querySelector('.fw').getBoundingClientRect().width;"
+                            "[...document.querySelectorAll('.fw')].map((e) => Math.round(e.getBoundingClientRect().width / one * 10) / 10).join()"),
+                 std::string("\"1,1,2,3,3\""));
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),
