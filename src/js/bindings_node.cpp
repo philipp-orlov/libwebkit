@@ -1475,7 +1475,9 @@ void Bindings::Impl::installNodes()
     // ------------------------------------------------------------------------------------------- DOMRect ---
     {
         Value ctor = makeClass("DOMRect", rectProto, Value(), [this](CallInfo& c) -> Value {
-            return rect(float(c.arg(0).toDouble()), float(c.arg(1).toDouble()), float(c.arg(2).toDouble()), float(c.arg(3).toDouble()));
+            // (An argument that is not given is 0.)
+            auto number = [&](std::size_t i) { return c.arg(i).isUndefined() ? 0.f : float(c.arg(i).toDouble()); };
+            return rect(number(0), number(1), number(2), number(3));
         });
         method(rectProto, "toJSON", [this](CallInfo& c) {
             Value o = ctx.object();

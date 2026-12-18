@@ -448,6 +448,11 @@ int main()
                             "const one = document.querySelector('.fw').getBoundingClientRect().width;"
                             "[...document.querySelectorAll('.fw')].map((e) => Math.round(e.getBoundingClientRect().width / one * 10) / 10).join()"),
                  std::string("\"1,1,2,3,3\""));
+        // What pages test for: the style properties of a border image and of a text stroke, and the makers of an <svg>.
+        CHECK_EQ(eval(view, "const fs = document.createElement('div').style, fsvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');"
+                            "[typeof fs.borderImage, typeof fs.webkitTextStroke, typeof fs.WebkitBorderImage, typeof fs.noSuchThing,"
+                            " fsvg.createSVGRect().width, fsvg.createSVGPoint().x, fsvg.createSVGMatrix().a].join()"),
+                 std::string("\"string,string,string,undefined,0,0,1\""));
         // The scroll size of the root is the size the page scrolls over.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"height:3000px;width:2000px\"></div>';"
                             "const de = document.documentElement; [de.scrollWidth, de.scrollHeight, document.body.scrollHeight].join()"),

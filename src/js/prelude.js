@@ -169,6 +169,12 @@ class SVGAnimatedString {
     get [Symbol.toStringTag]() { return 'SVGAnimatedString'; }
 }
 define('SVGAnimatedString', SVGAnimatedString);
+// The makers of an <svg>: a rectangle, a point and a matrix.
+Object.assign(global.SVGSVGElement.prototype, {
+    createSVGRect() { return new DOMRect(); },
+    createSVGPoint() { return new DOMPoint(); },
+    createSVGMatrix() { return new DOMMatrix(); },
+});
 const animatedClasses = new WeakMap();
 Object.defineProperty(global.SVGElement.prototype, 'className', {
     get() {
