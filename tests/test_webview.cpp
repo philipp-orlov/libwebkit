@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <mutex>
 #include <thread>
 
 #include <http/server.hpp>
@@ -70,6 +71,23 @@ struct Messages final : ScriptMessageHandler
     std::vector<std::string> bodies;
     void didReceiveScriptMessage(UserContentController&, const ScriptMessage& m) override { bodies.push_back(m.body); }
 };
+
+// What the requests for /meta had as fetch metadata (the server writes it on its own thread).
+std::mutex& metaMutex()
+{
+    static std::mutex m;
+    return m;
+}
+std::string& metaLog()
+{
+    static std::string log;
+    return log;
+}
+std::string metaSeen()
+{
+    std::lock_guard<std::mutex> lock(metaMutex());
+    return metaLog();
+}
 
 std::string eval(WebView& view, const std::string& source)
 {
@@ -149,6 +167,10 @@ int main()
     });
     server.onGet("/meta", [](http::HttpContext& c) {
         const auto& h = c.request().headers;
+        {
+            std::lock_guard<std::mutex> lock(metaMutex());
+            metaLog() += std::string(h.get("sec-fetch-dest")) + " " + std::string(h.get("sec-fetch-mode")) + " " + std::string(h.get("sec-fetch-site")) + "\n";
+        }
         c.text("<title>" + std::string(h.get("sec-fetch-dest")) + " " + std::string(h.get("sec-fetch-mode")) + " " + std::string(h.get("sec-fetch-site")) + "</title>",
                "text/html");
     });
@@ -899,6 +921,15 @@ int main()
         CHECK_EQ(eval(view, "mf.contentDocument.title"), std::string("\"iframe navigate same-origin\""));
         loadAndWait(view, d, [&] { eval(view, "document.body.innerHTML = '<a id=ml href=/meta>x</a>'; ml.click(); 0"); });
         CHECK_EQ(eval(view, "document.title"), std::string("\"document navigate same-origin\""));
+        // fetch and the resources of the page send them too.
+        eval(view, "window.mt = ''; fetch('/meta').then(r => r.text()).then(t => { mt = t }); 0");
+        runUntil([&] { return eval(view, "mt !== ''") == "true"; }, 2000);
+        CHECK_EQ(eval(view, "mt"), std::string("\"<title>empty cors same-origin</title>\""));
+        eval(view, "window.ms = document.createElement('link'); ms.rel = 'stylesheet'; ms.href = '/meta?style'; document.head.append(ms);"
+                   "window.mi = new Image(); mi.src = '/meta?image'; 0");
+        runUntil([&] { return metaSeen().find("style") != std::string::npos && metaSeen().find("image") != std::string::npos; }, 2000);
+        CHECK(metaSeen().find("style no-cors same-origin") != std::string::npos);
+        CHECK(metaSeen().find("image no-cors same-origin") != std::string::npos);
     }
     {
         // An <iframe> shows the page of its source in its box; the page gets the clicks in the box and has the box's

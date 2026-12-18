@@ -1220,6 +1220,11 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             }
             rq.credentials = c.arg(4).toBool();
             rq.referrer = host.document().url.withoutFragment();
+            if (rq.url.isHttp()) {
+                rq.headers.emplace_back("Sec-Fetch-Dest", "empty");
+                rq.headers.emplace_back("Sec-Fetch-Mode", "cors");
+                rq.headers.emplace_back("Sec-Fetch-Site", host.document().url.origin() == rq.url.origin() ? "same-origin" : "cross-site");
+            }
             Value callback = c.arg(5);
             if (!rq.url.valid) {
                 Value err = str("Invalid URL");

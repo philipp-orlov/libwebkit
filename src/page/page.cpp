@@ -931,7 +931,7 @@ void Page::prepareScript(Element& script, bool parserInserted)
             return;
         parserBlocked_ = false;
         continueParsing();
-    });
+    }, true, "script");
 }
 
 void Page::runScript(PendingScript& p)
@@ -1035,7 +1035,7 @@ void Page::evaluate(const std::string& source, std::function<void(const std::str
 
 // ------------------------------------------------------------------------------------------- subresources ---
 
-std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResponse&&)> done, bool counts)
+std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResponse&&)> done, bool counts, const char* destination)
 {
     if (counts) {
         ++pending_;
@@ -1046,6 +1046,12 @@ std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResp
     if (doc_->url.isHttp())
         rq.referrer = doc_->url.withoutFragment();
     rq.credentials = true;
+    if (url.isHttp()) {
+        // Fetch metadata. (With no list of public suffixes, another host of the same site counts as cross-site.)
+        rq.headers.emplace_back("Sec-Fetch-Dest", destination);
+        rq.headers.emplace_back("Sec-Fetch-Mode", std::string_view(destination) == "font" ? "cors" : "no-cors");
+        rq.headers.emplace_back("Sec-Fetch-Site", doc_->url.origin() == url.origin() ? "same-origin" : "cross-site");
+    }
     auto alive = alive_;
     const std::uint64_t gen = generation_;
     const std::uint64_t id = loader_.load(std::move(rq), [this, alive, gen, counts, done = std::move(done)](ResourceResponse&& r) {
@@ -1111,7 +1117,7 @@ void Page::loadStyleSheet(Element& link)
         ++epoch_;
         invalidate();
         fireSimpleEvent(*keep, "load");
-    });
+    }, true, "style");
 }
 
 void Page::loadImports(const std::shared_ptr<css::StyleSheet>& sheet, std::function<void()> done)
@@ -1127,7 +1133,7 @@ void Page::loadImports(const std::shared_ptr<css::StyleSheet>& sheet, std::funct
             loadImports(child, done);
             loadFonts(child);
             done();
-        });
+        }, true, "style");
     }
 }
 
@@ -1161,7 +1167,7 @@ void Page::loadFonts(const std::shared_ptr<css::StyleSheet>& sheet)
                     (*self)(i + 1);
                 else
                     settled();
-            });
+            }, true, "font");
         };
         (*tryNext)(0);
     }
@@ -1189,7 +1195,7 @@ std::shared_ptr<ImageResource> Page::image(const std::string& url, bool counts)
         }
         res->failed = !res->image;
         imageArrived(res);
-    }, counts);
+    }, counts, "image");
     return resource;
 }
 

@@ -200,7 +200,9 @@ private:
     void runUserScripts(UserScriptInjectionTime time);
 
     // Subresources.
-    std::uint64_t loadResource(const Url& url, std::function<void(ResourceResponse&&)> done, bool counts = true);
+    /// `destination`: what the resource is for, as Sec-Fetch-Dest names it ("script", "style", "image", "font").
+    std::uint64_t loadResource(const Url& url, std::function<void(ResourceResponse&&)> done, bool counts = true,
+                               const char* destination = "empty");
     void loadStyleSheet(Element& link);  ///< also the fetch of a <link rel=preload>, which fires load or error
     void loadImports(const std::shared_ptr<css::StyleSheet>& sheet, std::function<void()> done);
     void loadFonts(const std::shared_ptr<css::StyleSheet>& sheet);
