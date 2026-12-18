@@ -593,6 +593,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                     platform::Font* pf = fontFor(*a->parent->style, ctx.platform);
                     const float xh = pf ? pf->metrics.xHeight : a->parent->style->fontSize * 0.5f;
                     above = mh / 2 + xh / 2;
+                } else if (a->control == Control::Select && a->style->listRows) {
+                    above = a->margin[0] + a->h - 7;  // (as Safari: the baseline of a list box is 7 px above its bottom)
                 } else if (a->lastBaseline >= 0 && a->kind != BoxKind::Replaced && !(a->scrolls() && a->kind == BoxKind::Block)) {
                     // (An inline-block that clips or scrolls has its baseline at its bottom; a flex or grid box not.)
                     above = a->margin[0] + a->lastBaseline;

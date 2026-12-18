@@ -1346,6 +1346,14 @@ int main()
             view.mouseUp(398, 410);
             CHECK_EQ(eval(view, "'[' + q.value + '] ' + seen"), std::string("\"[] input change input change input \""));
             eval(view, "n.remove(); q.remove(); 0");
+            // The baseline of a list box is 7 px above its bottom: list boxes on a line have their bottoms level.
+            CHECK_EQ(eval(view, "document.body.insertAdjacentHTML('beforeend', '<div id=lb style=\"position:fixed;left:0;top:300px\">"
+                                "<select id=l1 size=3><option>a<option>b<option>c<option>d</select><select id=l2 size=5><option>a</select>"
+                                "<span id=l3 style=\"display:inline-block;width:5px;height:1px\"></span></div>');"
+                                "const bottom = e => e.getBoundingClientRect().bottom;"
+                                "[bottom(l1) - bottom(l2), bottom(l1) - bottom(l3)].join()"),
+                     std::string("\"0,7\""));
+            eval(view, "lb.remove(); 0");
         }
         CHECK_EQ(eval(view, "c.scrollTop = 50; s.getBoundingClientRect().top - c.getBoundingClientRect().top"), std::string("1"));
         CHECK(thumbs() == 1);
