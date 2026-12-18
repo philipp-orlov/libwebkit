@@ -494,6 +494,7 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
         float ascent = strutAscent, descent = strutDescent;
         bool lineHasContent = hasContent || forced;
         std::vector<std::pair<LayoutBox*, float>> shifts;  // inline box -> its baseline shift
+        std::vector<std::pair<bool, float>> edgeAligned;  // atomic boxes with vertical-align: top (true) or bottom: their heights
         auto shiftOf = [&](LayoutBox* box) {
             float s = 0;
             for (LayoutBox* p = box; p && p != b; p = p->parent) {
@@ -537,9 +538,21 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                     above = mh;
                 }
                 p.extra = above;  // kept here until the line's baseline is known
-                ascent = std::max(ascent, above - p.shift);
-                descent = std::max(descent, mh - above + p.shift);
+                if (a->style->verticalAlign == VerticalAlign::Top || a->style->verticalAlign == VerticalAlign::Bottom) {
+                    edgeAligned.emplace_back(a->style->verticalAlign == VerticalAlign::Top, mh);
+                } else {
+                    ascent = std::max(ascent, above - p.shift);
+                    descent = std::max(descent, mh - above + p.shift);
+                }
             }
+        }
+        // A box at the top or the bottom of the line has no place on the baseline: the line is as tall as it needs,
+        // with the added room under a box at the top and over a box at the bottom (in the order of the boxes, as Safari).
+        for (const auto& [top, height] : edgeAligned) {
+            if (top)
+                descent = std::max(descent, height - ascent);
+            else
+                ascent = std::max(ascent, height - descent);
         }
         if (!lineHasContent) {
             // Only floats, positioned boxes and empty inline boxes: no line.
