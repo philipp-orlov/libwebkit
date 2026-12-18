@@ -369,6 +369,7 @@ struct ComputedStyle
     const char* fontVariantNumeric = nullptr;  ///< font-variant-numeric as features ("tnum=1,zero=1"); null: normal
     const char* fontVariations = nullptr;      ///< font-variation-settings as "@wght=450,@opsz=14"; null: normal
     bool fontKerningNone = false;              ///< font-kerning: none (auto and normal: the font kerns)
+    float fontSizeAdjust = 0;                  ///< font-size-adjust: the x-height that the font shows, as a part of font-size; 0: none
     /// The features and variations of the font, for platform::FontDescription::features (the later entries win).
     std::string fontFeatureText() const
     {

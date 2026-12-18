@@ -233,6 +233,10 @@ int main()
         CHECK_EQ(f.value("span", "font-kerning"), "auto");
         CHECK_EQ(f.value("span", "font-variant-numeric"), "normal");
         CHECK_EQ(f.value("b", "font-feature-settings"), "normal");
+        // font-size-adjust is inherited, and the font shorthand sets it back to none.
+        Page a("<div><span>s</span><b>b</b></div>", "div { font-size-adjust: 0.7 } b { font: 20px serif }");
+        CHECK_EQ(a.value("span", "font-size-adjust"), "0.7");
+        CHECK_EQ(a.value("b", "font-size-adjust"), "none");
         // A text field that the page styles has 1px of padding (a text area: 2px); the page's own padding stays.
         Page t("<input id=a><input id=b style='border-radius: 3px'><input id=c style='border: 1px solid; padding-left: 7px'>"
                "<textarea id=d style='background: white'></textarea>", "");

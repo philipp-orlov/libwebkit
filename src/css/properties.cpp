@@ -238,7 +238,7 @@ bool widthStyleColor(std::vector<Token>& t, std::uint32_t begin, std::uint32_t c
 void fontReset(std::uint32_t init, const Emit& emit)
 {
     for (PropertyId p : {PropertyId::FontFeatureSettings, PropertyId::FontVariantNumeric, PropertyId::FontKerning,
-                         PropertyId::FontVariationSettings})
+                         PropertyId::FontVariationSettings, PropertyId::FontSizeAdjust})
         emit(p, init, 1);
 }
 
@@ -250,7 +250,8 @@ bool font(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const
     if (isCssWideKeyword(t, v)) {
         for (PropertyId p : {PropertyId::FontStyle, PropertyId::FontVariant, PropertyId::FontWeight, PropertyId::FontSize,
                              PropertyId::LineHeight, PropertyId::FontFamily, PropertyId::FontFeatureSettings,
-                             PropertyId::FontVariantNumeric, PropertyId::FontKerning, PropertyId::FontVariationSettings})
+                             PropertyId::FontVariantNumeric, PropertyId::FontKerning, PropertyId::FontVariationSettings,
+                             PropertyId::FontSizeAdjust})
             emit(p, v[0].first, 1);
         return true;
     }

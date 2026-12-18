@@ -50,6 +50,11 @@ platform::Font* fontFor(const ComputedStyle& style, platform::Platform& platform
     d.italic = style.italic;
     d.features = style.fontFeatureText();
     style.font = platform.fonts().font(d);
+    if (style.fontSizeAdjust > 0 && style.font && style.font->metrics.xHeight > 0 && d.size > 0) {
+        // font-size-adjust: the font at the size that gives its x-height that part of font-size.
+        d.size *= style.fontSizeAdjust / (style.font->metrics.xHeight / d.size);
+        style.font = platform.fonts().font(d);
+    }
     return style.font;
 }
 

@@ -2130,6 +2130,14 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
             return false;
         s.lineClamp = std::uint8_t(std::min(k, 255));
         return true;
+    case P::FontSizeAdjust: {
+        double v = 0;
+        if (n != 1 || !(isIdent(t[0], "none") || (css::parseNumber(t, n, v) && v >= 0)))
+            return false;
+        s.fontSizeAdjust = float(v);
+        s.font = nullptr;
+        return true;
+    }
     case P::FontKerning:
         if (n != 1 || !(isIdent(t[0], "auto") || isIdent(t[0], "normal") || isIdent(t[0], "none")))
             return false;
@@ -2620,6 +2628,7 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::FontFeatureSettings: d.fontFeatures = s.fontFeatures; break;
     case P::FontVariantNumeric: d.fontVariantNumeric = s.fontVariantNumeric; break;
     case P::FontKerning: d.fontKerningNone = s.fontKerningNone; break;
+    case P::FontSizeAdjust: d.fontSizeAdjust = s.fontSizeAdjust; break;
     case P::FontVariationSettings: d.fontVariations = s.fontVariations; break;
     case P::ColorScheme: d.colorScheme = s.colorScheme; break;
     case P::Filter:
@@ -2670,6 +2679,7 @@ void inheritFrom(ComputedStyle& d, const ComputedStyle& p)
     d.fontFeatures = p.fontFeatures;
     d.fontVariantNumeric = p.fontVariantNumeric;
     d.fontKerningNone = p.fontKerningNone;
+    d.fontSizeAdjust = p.fontSizeAdjust;
     d.fontVariations = p.fontVariations;
     d.colorScheme = p.colorScheme;
     d.dark = p.dark;
@@ -5375,6 +5385,7 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
         return out;
     }
     case P::FontKerning: return s.fontKerningNone ? "none" : "auto";
+    case P::FontSizeAdjust: return s.fontSizeAdjust > 0 ? formatNumber(std::round(double(s.fontSizeAdjust) * 1e6) / 1e6) : "none";
     case P::FontVariantNumeric: {
         static const std::pair<const char*, const char*> kNames[] = {
             {"lnum", "lining-nums"}, {"onum", "oldstyle-nums"}, {"pnum", "proportional-nums"}, {"tnum", "tabular-nums"},
