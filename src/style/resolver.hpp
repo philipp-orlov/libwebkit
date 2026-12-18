@@ -116,6 +116,8 @@ std::string transformText(const Transform& transform, float width, float height)
 std::string computedValue(const ComputedStyle& style, std::string_view property);
 /// The names that a computed style has besides the properties the engine reads (their initial values, logical names).
 std::vector<std::string_view> computedOnlyNames();
+/// A used length, as getComputedStyle writes it: "12.5px".
+std::string pxText(float v);
 /// transform-origin in px, for a box of this size.
 std::string transformOriginText(const ComputedStyle& style, float width, float height);
 

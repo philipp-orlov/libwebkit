@@ -622,6 +622,15 @@ void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
         rowPos[i + 1] = rowPos[i] + rows[i] + (i + 1 < rows.size() ? rowGap : 0);
     const float gridWidth = colPos.back();
     const float gridHeight = rowPos.back();
+    // (For getComputedStyle: grid-template-columns and grid-template-rows give the used sizes.)
+    if (!cols.empty() || !rows.empty()) {
+        float* tracks = ctx.arena.allocateArray<float>(cols.size() + rows.size());
+        std::copy(cols.begin(), cols.end(), tracks);
+        std::copy(rows.begin(), rows.end(), tracks + cols.size());
+        b->gridTracks = tracks;
+        b->gridColumnCount = std::uint16_t(cols.size());
+        b->gridRowCount = std::uint16_t(rows.size());
+    }
 
     // justify-content and align-content move the whole grid.
     float offsetX = 0, offsetY = 0;

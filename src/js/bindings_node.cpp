@@ -1262,6 +1262,51 @@ void Bindings::Impl::installNodes()
                     if (s && e->box)
                         return transformOriginText(*s, e->box->w, e->box->h);
                 }
+                if (s && r.pseudo.empty()) {
+                    // The resolved value of these properties is the used value, for an element that has a box.
+                    enum { None, Width, Height, Margin, Padding, Columns, Rows } what = None;
+                    int side = -1;
+                    if (name == "width" || name == "inline-size")
+                        what = Width;
+                    else if (name == "height" || name == "block-size")
+                        what = Height;
+                    else if (name == "grid-template-columns")
+                        what = Columns;
+                    else if (name == "grid-template-rows")
+                        what = Rows;
+                    else if (name.rfind("margin-", 0) == 0 || name.rfind("padding-", 0) == 0) {
+                        const std::string_view tail = std::string_view(name).substr(name.find('-') + 1);
+                        side = tail == "top" ? 0 : tail == "right" ? 1 : tail == "bottom" ? 2 : tail == "left" ? 3 : -1;
+                        if (side >= 0)
+                            what = name[0] == 'm' ? Margin : Padding;
+                    }
+                    if (what != None) {
+                        host.updateLayout();
+                        s = computedStyleOf(r);
+                        const LayoutBox* b = e->box;
+                        if (s && b && b->kind != BoxKind::Inline) {
+                            const bool borderBox = s->boxSizing == BoxSizing::BorderBox;
+                            switch (what) {
+                                case Width: return pxText(borderBox ? b->w : b->contentWidth());
+                                case Height: return pxText(borderBox ? b->h : b->contentHeight());
+                                case Margin: return pxText(b->margin[side]);
+                                case Padding: return pxText(b->padding[side]);
+                                case Columns:
+                                case Rows: {
+                                    const float* tracks = what == Columns ? b->gridTracks : b->gridTracks + b->gridColumnCount;
+                                    const std::size_t count = what == Columns ? b->gridColumnCount : b->gridRowCount;
+                                    if (b->kind != BoxKind::Grid || !b->gridTracks || !count)
+                                        break;
+                                    std::string list;
+                                    for (std::size_t i = 0; i < count; ++i)
+                                        list += (i ? " " : "") + pxText(tracks[i]);
+                                    return list;
+                                }
+                                case None: break;
+                            }
+                        }
+                    }
+                }
                 return s ? computedValue(*s, name) : std::string();
             }
             const css::DeclarationBlock* block = e->inlineStyle();

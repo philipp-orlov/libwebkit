@@ -840,6 +840,19 @@ int main()
                  "10 0 100 50");
         CHECK_EQ(h.run("console.log(getComputedStyle(document.getElementById('b')).width, document.getElementById('b').offsetWidth)"),
                  "100px 100");
+        // The resolved value of a size, a margin, a padding and the tracks of a grid is the used value, when there is a box.
+        CHECK_EQ(h.run("const u = document.createElement('div'); document.body.append(u);"
+                       " u.innerHTML = '<div id=u1 style=\"width:50%;padding:0 10%;margin:0 auto;box-sizing:border-box\">x</div>"
+                       "<div id=u2 style=\"height:auto\"><div style=\"height:30px\"></div></div><span id=u3 style=\"width:9px\">s</span>"
+                       "<div id=u4 style=\"display:none;width:50%\"></div>"
+                       "<div id=u5 style=\"display:grid;width:300px;grid-template-columns:1fr 2fr;grid-auto-rows:20px\"><i></i><i></i><i style=\"grid-area:2 / 1\"></i>"
+                       "<b style=\"grid-area:a\"></b><b style=\"grid-area:1 / 2 / 3 / 3\"></b><b style=\"grid-row:2;grid-column:1 / span 2\"></b></div>';"
+                       " u.style.width = '400px'; const cs = (id) => getComputedStyle(document.getElementById(id));"
+                       " const g = [...document.querySelectorAll('#u5 > *')].map((x) => getComputedStyle(x));"
+                       " console.log([cs('u1').width, cs('u1').paddingLeft, cs('u1').marginLeft, cs('u1').inlineSize, cs('u2').height, cs('u3').width,"
+                       " cs('u4').width, cs('u5').gridTemplateColumns, cs('u5').gridTemplateRows, g[2].gridArea, g[3].gridArea, g[4].gridArea,"
+                       " g[5].gridRow, g[5].gridColumn, g[0].gridArea].join('|'))"),
+                 "200px|40px|100px|200px|30px|9px|50%|100px 200px|20px 20px 20px|2 / 1|a|1 / 2 / 3 / 3|2|1 / span 2|auto");
     }
     {
         // Shadow trees: the API, layout inside them, custom elements in them, and events out of them.

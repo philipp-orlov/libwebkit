@@ -112,6 +112,10 @@ struct LayoutBox
     float scrollWidth = 0, scrollHeight = 0;  ///< the extent of the content (scroll containers)
     float stickyX = 0, stickyY = 0;           ///< how far position: sticky moved the box (in x, y)
 
+    // A grid container: the used sizes of its tracks, the columns and then the rows.
+    const float* gridTracks = nullptr;
+    std::uint16_t gridColumnCount = 0, gridRowCount = 0;
+
     // Replaced.
     platform::Image* image = nullptr;
     float intrinsicWidth = 0, intrinsicHeight = 0;

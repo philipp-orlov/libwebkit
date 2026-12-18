@@ -4205,6 +4205,11 @@ std::string transformText(const Transform& t, float width, float height)
 
 std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::string_view property);
 
+std::string pxText(float v)
+{
+    return px(v);
+}
+
 std::string computedValue(const ComputedStyle& s, std::string_view property)
 {
     using P = PropertyId;
@@ -4520,6 +4525,12 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
 {
     using P = PropertyId;
     auto v = [&](const char* name) { return computedValue(s, name); };
+    // What a grid line is when its shorthand leaves it out, after the line `from`: the same name, or auto.
+    auto gridLineDefault = [](const std::string& from) {
+        const bool name = !from.empty() && from != "auto" && from.rfind("span", 0) != 0 &&
+                          !(from[0] >= '0' && from[0] <= '9') && from[0] != '-' && from[0] != '+' && from.find(' ') == std::string::npos;
+        return name ? from : std::string("auto");
+    };
     // A comma list of text, or its initial value.
     auto items = [](const char* list, std::string_view initial) {
         std::vector<std::string> out;
@@ -4569,13 +4580,20 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
     case P::PlaceItems: return pair(v("align-items"), v("justify-items"));
     case P::PlaceContent: return pair(v("align-content"), v("justify-content"));
     case P::PlaceSelf: return pair(v("align-self"), v("justify-self"));
-    case P::GridColumn: return pair(v("grid-column-start"), v("grid-column-end")).find(' ') == std::string::npos
-                                   ? v("grid-column-start") : v("grid-column-start") + " / " + v("grid-column-end");
-    case P::GridRow: return pair(v("grid-row-start"), v("grid-row-end")).find(' ') == std::string::npos
-                                ? v("grid-row-start") : v("grid-row-start") + " / " + v("grid-row-end");
+    case P::GridColumn:
+    case P::GridRow: {
+        const bool row = id == P::GridRow;
+        const std::string a = v(row ? "grid-row-start" : "grid-column-start"), b = v(row ? "grid-row-end" : "grid-column-end");
+        return b == gridLineDefault(a) ? a : a + " / " + b;
+    }
     case P::GridArea: {
+        // The shortest form: a line that is what its absence would give is left out, from the end.
         const std::string a = v("grid-row-start"), b = v("grid-column-start"), c = v("grid-row-end"), d = v("grid-column-end");
-        return a == b && a == c && a == d ? a : a + " / " + b + " / " + c + " / " + d;
+        if (d != gridLineDefault(b))
+            return a + " / " + b + " / " + c + " / " + d;
+        if (c != gridLineDefault(a))
+            return a + " / " + b + " / " + c;
+        return b == gridLineDefault(a) ? a : a + " / " + b;
     }
     case P::GridTemplate:
     case P::Grid: {
