@@ -605,6 +605,22 @@ int main()
         CHECK(paths == 4);
     }
     {
+        // mask="url(#id)" in SVG: a Mask item, then the items of the <mask> (a clip to its area, a shape, a restore),
+        // then the element, then a restore. (The last restore ends the clip of the <svg>.)
+        Page p("<style>body{margin:0}</style><svg width=100 height=100><mask id=k><circle cx=50 cy=50 r=20 fill=white /></mask>"
+               "<rect width=100 height=100 mask='url(#k)' /></svg>");
+        DisplayList list;
+        paintDocument(p.result.root, platform::headlessPlatform(), PaintOptions{}, list);
+        std::string order;
+        for (const DisplayItem& item : list.items)
+            order += item.kind == DisplayItem::Kind::Mask       ? "mask" + std::to_string(item.index) + " "
+                     : item.kind == DisplayItem::Kind::ClipPath ? "clip "
+                     : item.kind == DisplayItem::Kind::Path     ? "path "
+                     : item.kind == DisplayItem::Kind::Restore  ? "restore "
+                                                                : "";
+        CHECK_EQ(order, "mask3 clip path restore path restore restore ");
+    }
+    {
         // A meter: a 12px bar; green in the best part of its range, yellow next to it, red after that. A color field
         // shows the color of its value.
         Page p("<style>body{margin:0}</style><meter value=.9 low=.3 high=.8 optimum=.9></meter><meter value=.5 low=.3 high=.8 optimum=.9></meter>"

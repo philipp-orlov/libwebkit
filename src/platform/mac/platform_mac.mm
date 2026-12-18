@@ -1550,16 +1550,13 @@ void drawLine(CGContextRef context, const DisplayItem& it)
 
 }  // namespace
 
-void drawDisplayList(CGContextRef context, const DisplayList& list)
+/// Draw the items [begin, end) of the list.
+static void drawItems(CGContextRef context, const DisplayList& list, std::size_t begin, std::size_t end)
 {
-    CGContextSaveGState(context);
-    setFill(context, list.background);
-    CGContextFillRect(context, CGRectMake(0, 0, std::max(list.width, 1.f), std::max(list.height, 1.f)));
-    CGContextSetShouldSmoothFonts(context, true);
-    CGContextSetShouldAntialias(context, true);
     // What each Restore undoes: true for a layer of opacity.
     std::vector<bool> layers;
-    for (const DisplayItem& it : list.items) {
+    for (std::size_t at = begin; at < end; ++at) {
+        const DisplayItem& it = list.items[at];
         switch (it.kind) {
         case DisplayItem::Kind::Rect:
             setFill(context, it.color);
@@ -1600,6 +1597,41 @@ void drawDisplayList(CGContextRef context, const DisplayList& list)
             }
             break;
         }
+        case DisplayItem::Kind::Mask: {
+            CGContextSaveGState(context);
+            layers.push_back(false);
+            // The items of the mask draw into a picture of the area that shows, in device pixels: gray on black (the
+            // luminance times the alpha), or the alpha alone. That picture clips what follows.
+            const std::size_t count = std::min<std::size_t>(it.index, end - at - 1);
+            const CGAffineTransform ctm = CGContextGetCTM(context);
+            const CGRect device = CGRectIntegral(CGRectApplyAffineTransform(CGContextGetClipBoundingBox(context), ctm));
+            const std::size_t pw = std::size_t(std::max<CGFloat>(device.size.width, 0)), ph = std::size_t(std::max<CGFloat>(device.size.height, 0));
+            CGImageRef made = nullptr;
+            if (pw > 0 && ph > 0 && pw * ph <= 64u * 1024 * 1024) {
+                CF<CGColorSpaceRef> gray(it.inset ? nullptr : CGColorSpaceCreateDeviceGray());
+                CF<CGContextRef> picture(CGBitmapContextCreate(nullptr, pw, ph, 8, 0, gray, it.inset ? kCGImageAlphaOnly : kCGImageAlphaNone));
+                if (picture) {
+                    if (!it.inset) {
+                        CGContextSetGrayFillColor(picture, 0, 1);
+                        CGContextFillRect(picture, CGRectMake(0, 0, pw, ph));
+                    }
+                    CGContextTranslateCTM(picture, -device.origin.x, -device.origin.y);
+                    CGContextConcatCTM(picture, ctm);
+                    drawItems(picture, list, at + 1, at + 1 + count);
+                    made = CGBitmapContextCreateImage(picture);
+                }
+            }
+            CF<CGImageRef> image(made);
+            if (image) {
+                CGContextConcatCTM(context, CGAffineTransformInvert(ctm));
+                CGContextClipToMask(context, device, image);
+                CGContextConcatCTM(context, ctm);
+            } else {
+                CGContextClipToRect(context, CGRectZero);
+            }
+            at += count;
+            break;
+        }
         case DisplayItem::Kind::Opacity:
             CGContextSaveGState(context);
             CGContextSetAlpha(context, std::clamp(it.alpha, 0.f, 1.f));
@@ -1627,6 +1659,16 @@ void drawDisplayList(CGContextRef context, const DisplayList& list)
         layers.pop_back();
         CGContextRestoreGState(context);
     }
+}
+
+void drawDisplayList(CGContextRef context, const DisplayList& list)
+{
+    CGContextSaveGState(context);
+    setFill(context, list.background);
+    CGContextFillRect(context, CGRectMake(0, 0, std::max(list.width, 1.f), std::max(list.height, 1.f)));
+    CGContextSetShouldSmoothFonts(context, true);
+    CGContextSetShouldAntialias(context, true);
+    drawItems(context, list, 0, list.items.size());
     CGContextRestoreGState(context);
 }
 

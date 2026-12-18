@@ -1256,7 +1256,7 @@ private:
                 item.index += images;
             else if (item.kind == DisplayItem::Kind::Gradient)
                 item.index += gradients;
-            else if (item.kind == DisplayItem::Kind::Path)
+            else if (item.kind == DisplayItem::Kind::Path || item.kind == DisplayItem::Kind::ClipPath)
                 item.index += paths;
             out_.items.push_back(item);
         }

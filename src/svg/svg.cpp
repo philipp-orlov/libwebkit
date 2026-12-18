@@ -807,6 +807,7 @@ private:
         if (measured && measureLocal_)
             m = Matrix{};
         inside_ += measured;
+        const bool masked = !hitTesting_ && !clipping_ && !measure_ && !color_ && mask(e, m, depth);
         const bool clipped = !hitTesting_ && !clipping_ && clip(e, m, state, depth);
         const bool layer = opacity < 1 && !clipping_;
         if (layer) {
@@ -831,7 +832,7 @@ private:
             shape(e, tag, m, state);
         }
         inside_ -= measured;
-        for (int i = 0; i < int(layer) + int(clipped); ++i) {
+        for (int i = 0; i < int(layer) + int(clipped) + int(masked); ++i) {
             DisplayItem item;
             item.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(item);
@@ -912,29 +913,81 @@ private:
         }
     }
 
-    /// clip-path="url(#id)" on `e`: a ClipPath item with the shapes of that <clipPath>. False when `e` has none.
-    bool clip(const Element& e, const Matrix& m, const State& state, int depth)
+    /// The element `tag` that the property `name` of `e` names as url(#id): the attribute, or the style attribute.
+    const Element* referenced(const Element& e, std::string_view name, const char* tag)
     {
-        std::string_view v = trimSpace(attr(e, "clip-path"));
+        std::string_view v = trimSpace(attr(e, std::string(name).c_str()));
         if (v.empty()) {
-            // (In the style attribute too.)
             const std::string_view style = attr(e, "style");
-            if (const std::size_t k = style.find("clip-path"); k != std::string_view::npos) {
-                v = style.substr(k + 9);
-                v = trimSpace(v.substr(0, v.find(';')));
-                if (!v.empty() && v[0] == ':')
-                    v = trimSpace(v.substr(1));
+            for (std::size_t k = style.find(name); k != std::string_view::npos && v.empty(); k = style.find(name, k + 1)) {
+                const std::string_view rest = trimSpace(style.substr(k + name.size()));
+                if ((k == 0 || style[k - 1] == ';' || style[k - 1] == ' ') && !rest.empty() && rest[0] == ':')
+                    v = trimSpace(rest.substr(1, rest.find(';') == std::string_view::npos ? rest.npos : rest.find(';') - 1));
             }
         }
-        if (v.substr(0, 4) != "url(" || v.back() != ')')
-            return false;
+        if (v.size() < 5 || v.substr(0, 4) != "url(" || v.back() != ')')
+            return nullptr;
         v = trimSpace(v.substr(4, v.size() - 5));
         if (v.size() >= 2 && (v[0] == '"' || v[0] == '\'') && v.back() == v[0])
             v = v.substr(1, v.size() - 2);
         if (v.size() < 2 || v[0] != '#')
-            return false;
+            return nullptr;
         const Element* c = byId(v.substr(1));
-        if (!c || !isSvg(*c, "clipPath"))
+        return c && isSvg(*c, tag) ? c : nullptr;
+    }
+
+    /// mask="url(#id)" on `e`: a Mask item, then the items that draw that <mask>. False when `e` has none.
+    bool mask(const Element& e, const Matrix& m, int depth)
+    {
+        const Element* k = referenced(e, "mask", "mask");
+        if (!k || masking_ >= 2)
+            return false;
+        DisplayItem item;
+        item.kind = DisplayItem::Kind::Mask;
+        const std::string_view style = attr(*k, "style");
+        item.inset = trimSpace(attr(*k, "mask-type")) == "alpha" ||
+                     (style.find("mask-type") != std::string_view::npos && style.find("alpha") != std::string_view::npos);
+        const std::size_t at = out_.items.size();
+        out_.items.push_back(item);
+        // The bounding box of the element in its user space.
+        DisplayList scratch;
+        float b[4] = {0, 0, 0, 0};
+        const bool boxed = Painter(root_, scratch, nullptr, platform_).measureRoot(0, 0, 100, 100, e, true, b) && b[2] > 0 && b[3] > 0;
+        const bool areaInBox = trimSpace(attr(*k, "maskUnits")) != "userSpaceOnUse";
+        const bool contentInBox = trimSpace(attr(*k, "maskContentUnits")) == "objectBoundingBox";
+        if (boxed || (!areaInBox && !contentInBox)) {
+            // The area of the mask clips it: -10%, -10%, 120%, 120% of the box when nothing else is given.
+            auto len = [&](const char* name, float fraction, float box, float viewport) {
+                return areaInBox ? length(attr(*k, name), 1, fraction) * box : length(attr(*k, name), viewport, fraction * viewport);
+            };
+            const float x = (areaInBox ? b[0] : 0) + len("x", -0.1f, b[2], viewportW_), y = (areaInBox ? b[1] : 0) + len("y", -0.1f, b[3], viewportH_);
+            const float w = len("width", 1.2f, b[2], viewportW_), h = len("height", 1.2f, b[3], viewportH_);
+            PathBuilder p(out_, m);
+            p.move(x, y);
+            p.line(x + w, y);
+            p.line(x + w, y + h);
+            p.line(x, y + h);
+            p.close();
+            p.item(DisplayPath(), DisplayItem::Kind::ClipPath);
+            State base;
+            base.svg = k->style ? *k->style->svg : SvgStyle::initial();
+            base.color = k->style ? k->style->color : css::Color();
+            ++masking_;
+            children(*k, contentInBox ? m * translate(b[0], b[1]) * scaling(b[2], b[3]) : m, base, !k->style, depth);
+            --masking_;
+            DisplayItem restore;
+            restore.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(restore);
+        }
+        out_.items[at].index = std::uint32_t(out_.items.size() - at - 1);
+        return true;
+    }
+
+    /// clip-path="url(#id)" on `e`: a ClipPath item with the shapes of that <clipPath>. False when `e` has none.
+    bool clip(const Element& e, const Matrix& m, const State& state, int depth)
+    {
+        const Element* c = referenced(e, "clip-path", "clipPath");
+        if (!c)
             return false;
         Matrix cm = m;
         bool empty = false;
@@ -1769,6 +1822,7 @@ private:
     float bounds_[4] = {0, 0, 0, 0};
     float viewportW_ = 300, viewportH_ = 150;
     int uses_ = 0;
+    int masking_ = 0;       // masks in masks: a guard against a mask that masks itself
     int patternDepth_ = 0;  // patterns in patterns: a guard against a pattern that fills itself
     std::deque<std::string> urls_;  // url(#id) of presentation attributes
 };
