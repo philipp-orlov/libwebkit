@@ -19,6 +19,7 @@
 
 #include "base/url.hpp"
 #include "net/referrer.hpp"
+#include "webkit/webkit.hpp"
 
 namespace webkit {
 
@@ -50,13 +51,17 @@ struct ResourceRequest
     bool topLevelNavigation = false;  ///< the request is for the document of the main frame
     bool sameOriginRedirects = false; ///< a redirect to another origin ends the load (a request that had a preflight)
     std::string blocked;      ///< not empty: a policy does not allow the request. The loader sends nothing; this is the error
+    std::string userAgent;    ///< (NetworkFetcher sets it from FetchRequest::userAgent)
     bool navigation = false;  ///< a navigation of the main frame: a redirect loses its tracking parameters
     /// Not null: the request, and each redirect of it, fails with the error "blocked" when it goes from a third party
-    /// (to firstParty) to a host of this list, unless it is a top-level navigation.
+    /// (to firstParty) to a host of this list, unless it is a top-level navigation. (NetworkFetcher sets it.)
     std::shared_ptr<const Blocklist> trackers;
     int timeoutMs = 60000;
+    /// The body goes to ResourceResponse::stream (a download): never, always, or when the view cannot show it.
+    FetchRequest::Stream stream = FetchRequest::Stream::Never;
     /// Called on the network thread with the head of the last response (not a redirect). True: the body does not go into
-    /// ResourceResponse::body; the response comes at once with a BodyStream that gets the body (a download).
+    /// ResourceResponse::body; the response comes at once with a BodyStream that gets the body. (NetworkFetcher sets it
+    /// from `stream`.)
     std::function<bool(const ResourceResponse& head)> streamIf;
 };
 
@@ -123,19 +128,18 @@ private:
 class Loader
 {
 public:
-    /// `share`: a loader whose network thread this one uses as well (the page of a frame uses its parent's).
-    Loader(platform::RunLoop& mainLoop, CookieJar& cookies, Loader* share = nullptr);
+    /// `fetcher`: the network of the page (the http, https and file requests and the WebSockets); null: setFetcher
+    /// before the first load.
+    Loader(platform::RunLoop& mainLoop, std::shared_ptr<ResourceFetcher> fetcher);
+    void setFetcher(std::shared_ptr<ResourceFetcher> fetcher) { fetcher_ = std::move(fetcher); }
+    const std::shared_ptr<ResourceFetcher>& fetcher() const { return fetcher_; }
     ~Loader();
     /// For test runners (the Web Platform Tests): names with a fixed address in place of the resolver, and a PEM file of
-    /// trusted roots in place of the system's. For the networks made after the call.
+    /// trusted roots in place of the system's. For the networks of NetworkFetcher made after the call.
     static void setTestNetwork(std::vector<std::pair<std::string, std::string>> hostAddresses, std::string caFile);
-    /// DNS over HTTPS (WebViewConfiguration::dnsOverHttps): before the first load. Empty `url`: the system resolver.
-    void setDnsOverHttps(std::string url, std::string address);
     Loader(const Loader&) = delete;
     Loader& operator=(const Loader&) = delete;
 
-    /// The HSTS list of the store: a host on it gets https, and a response with https can put its host on it.
-    void setHsts(HstsList* hsts) { hsts_ = hsts; }
     void setUserAgent(std::string userAgent);
     const std::string& userAgent() const { return userAgent_; }
 
@@ -150,12 +154,7 @@ public:
 
     /// The events of a WebSocket, on the main thread. `close` ends it: its code and reason, and whether the closing
     /// handshake took place (false: the connection failed, before or after it opened).
-    struct WebSocketEvents
-    {
-        std::function<void(const std::string& protocol, const std::string& extensions)> open;
-        std::function<void(std::string data, bool binary)> message;
-        std::function<void(int code, const std::string& reason, bool clean)> close;
-    };
+    using WebSocketEvents = ResourceFetcher::WebSocketEvents;
     /// Open a WebSocket to `url` (ws: or wss:) for a document of `origin`, offering `protocols`: an id for the calls
     /// below. cancelAll closes it too.
     /// `firstParty`: as ResourceRequest::firstParty.
@@ -169,43 +168,64 @@ public:
     void addBlob(const std::string& url, std::string type, std::string bytes);
     void removeBlob(const std::string& url);
     void clearBlobs() { blobs_.clear(); }
-    /// Tracker blocking: `list` gives the list for each new request (null: none); `blocked` runs on the main thread with
-    /// the host of each request that the list blocked.
-    void setTrackerBlocking(std::function<std::shared_ptr<const Blocklist>()> list, std::function<void(const std::string& host)> blocked)
-    {
-        trackerList_ = std::move(list);
-        *trackerBlocked_ = std::move(blocked);
-    }
+    /// `blocked` runs on the main thread with the host of each request that the tracker list of the fetcher blocked.
+    void setTrackerBlocked(std::function<void(const std::string& host)> blocked) { *trackerBlocked_ = std::move(blocked); }
     /// The WebSockets of this loader that are open or opening.
     std::size_t webSocketCount() const { return sockets_->size(); }
 
-    struct Network;
-
 private:
-    /// The response of a URL that is not http or https, made in place.
+    /// The response of a data:, blob: or about: URL, made in place.
     ResourceResponse localResponse(const Url& url) const;
-    /// Send an http request on the network thread; `done` runs there.
-    void send(std::uint64_t id, ResourceRequest request, std::function<void(ResourceResponse&&)> done);
 
     platform::RunLoop& main_;
-    CookieJar& cookies_;
-    HstsList* hsts_ = nullptr;
+    std::shared_ptr<ResourceFetcher> fetcher_;
     std::string userAgent_;
-    std::shared_ptr<Network> net_;
-    Loader* share_ = nullptr;
-    std::string dohUrl_, dohAddress_;  ///< DNS over HTTPS, for the network that this loader makes
-    /// The network thread, made at the first use.
-    std::shared_ptr<Network> network();
     std::shared_ptr<bool> alive_;
-    /// The `done` of each load that has not run. Only the main thread touches them (they hold its objects); the network
-    /// thread only knows the id.
+    /// The `done` of each load that has not run. Only the main thread touches them (they hold its objects); the fetcher
+    /// only knows the id.
     std::shared_ptr<std::unordered_map<std::uint64_t, std::function<void(ResourceResponse&&)>>> pending_;
     /// The events of each open WebSocket, as `pending_`.
     std::shared_ptr<std::unordered_map<std::uint64_t, WebSocketEvents>> sockets_;
     std::unordered_map<std::string, std::pair<std::string, std::string>> blobs_;  ///< URL → type, bytes
-    std::function<std::shared_ptr<const Blocklist>()> trackerList_;
     std::shared_ptr<std::function<void(const std::string&)>> trackerBlocked_ = std::make_shared<std::function<void(const std::string&)>>();
 };
+
+/// The engine's own network (ResourceFetcher): a network thread with an HTTP client, the cookies and the HSTS list of a
+/// store, DNS over HTTPS, and the tracker list.
+class NetworkFetcher : public ResourceFetcher
+{
+public:
+    /// `hsts`: null for none. `dohUrl`, `dohAddress`: WebViewConfiguration::dnsOverHttps. `trackers`: the tracker list
+    /// for each new request (null: none), called on the thread of fetch.
+    NetworkFetcher(platform::RunLoop& mainLoop, CookieJar& cookies, HstsList* hsts, std::string dohUrl, std::string dohAddress,
+                   std::function<std::shared_ptr<const Blocklist>()> trackers);
+    ~NetworkFetcher() override;
+
+    void fetch(std::uint64_t id, FetchRequest request, std::function<void(FetchResponse&&)> done) override;
+    void cancel(std::uint64_t id) override;
+    void openWebSocket(std::uint64_t id, const std::string& url, const std::vector<std::string>& protocols, const std::string& origin,
+                       const std::string& firstParty, const std::string& userAgent, WebSocketEvents events) override;
+    void sendWebSocket(std::uint64_t id, std::string data, bool binary) override;
+    void closeWebSocket(std::uint64_t id, int code, std::string reason) override;
+
+    struct Network;
+
+private:
+    /// Send an http request on the network thread; `done` runs there.
+    void send(std::uint64_t id, ResourceRequest request, std::function<void(ResourceResponse&&)> done);
+    /// The network thread, made at the first use.
+    std::shared_ptr<Network> network();
+
+    platform::RunLoop& main_;
+    CookieJar& cookies_;
+    HstsList* hsts_ = nullptr;
+    std::string dohUrl_, dohAddress_;
+    std::function<std::shared_ptr<const Blocklist>()> trackers_;
+    std::shared_ptr<Network> net_;
+};
+
+/// A response that the view shows (not a download). On the network thread too.
+bool canShowResponse(const ResourceResponse& response);
 
 /// X-Content-Type-Options: nosniff. True when the response says that its type is final and the type is not one of a
 /// script (`script`) or of a style sheet: the engine must not use the response as that.

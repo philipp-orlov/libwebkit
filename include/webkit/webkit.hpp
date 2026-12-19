@@ -337,6 +337,86 @@ private:
     std::map<std::string, StorageArea> databases_;
 };
 
+// ----------------------------------------------------------------------------------------------- fetcher ---
+
+class BodyStream;
+
+/// A request that a page sends to the network (http, https, file), with the policies of the page applied: what goes
+/// to a ResourceFetcher.
+struct FetchRequest
+{
+    std::string url;
+    std::string method = "GET";
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string body;
+    std::string referrer;        ///< the address of the page that asks; the fetcher makes the Referer of each hop from it
+    std::string referrerPolicy;  ///< a token of Referrer-Policy ("no-referrer", "origin", ...); empty: the default
+    std::string userAgent;
+    bool credentials = true;     ///< send and store cookies
+    /// The host of the page in the address field when the request starts: cookies and the tracker list know a third
+    /// party by it. Empty: the application started the load.
+    std::string firstParty;
+    bool topLevelNavigation = false;   ///< the request is for the document of the main frame
+    bool sameOriginRedirects = false;  ///< a redirect to another origin ends the load (a request that had a preflight)
+    bool navigation = false;           ///< a navigation of the main frame: a redirect loses its tracking parameters
+    int timeoutMs = 60000;
+    /// The body goes to FetchResponse::stream, not to FetchResponse::body: never, always, or when the view cannot show
+    /// the response (a download).
+    enum class Stream
+    {
+        Never,
+        Always,
+        UnlessShown,
+    } stream = Stream::Never;
+};
+
+struct FetchResponse
+{
+    std::string url;  ///< the last URL after redirects
+    int status = 0;   ///< 0 for a network error, with `error` ("blocked": the tracker list blocked it)
+    std::string statusText;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string mimeType;  ///< lower case, without parameters; empty: the page takes it from the Content-Type header
+    std::string charset;   ///< lower case
+    std::string body;      ///< without its content encoding
+    std::string error;
+    std::string referrer;    ///< the Referer that the last request had
+    std::string tlsVersion;  ///< https: the TLS version of the connection
+    std::string tlsIssuer;   ///< https: the issuer of the server's certificate
+    bool redirected = false;
+    std::shared_ptr<BodyStream> stream;  ///< the body, for FetchRequest::stream
+    std::shared_ptr<void> streamKeep;    ///< what the stream needs, kept while the stream is in use
+};
+
+/// The network of the pages of a view: the http, https and file requests and the WebSockets. The engine has its own
+/// (the cookies, the HSTS list, DNS over HTTPS and the tracker list of the configuration); an application can give
+/// another one, for example one that sends the requests to another process (WebViewConfiguration::resourceFetcher).
+/// The page keeps data:, blob: and about: itself. A fetcher can run its callbacks on any thread.
+class ResourceFetcher
+{
+public:
+    virtual ~ResourceFetcher() = default;
+    /// Start the load `id` (no two loads have the same id). `done` runs once, also for an error, unless cancel(id)
+    /// comes first; it can run inside this call.
+    virtual void fetch(std::uint64_t id, FetchRequest request, std::function<void(FetchResponse&&)> done) = 0;
+    virtual void cancel(std::uint64_t id) = 0;
+
+    struct WebSocketEvents
+    {
+        std::function<void(const std::string& protocol, const std::string& extensions)> open;
+        std::function<void(std::string data, bool binary)> message;
+        /// The last event: the code and the reason, and whether the closing handshake took place.
+        std::function<void(int code, const std::string& reason, bool clean)> close;
+    };
+    /// Open a WebSocket to `url` (ws: or wss:) for a document of `origin`; `firstParty` as in FetchRequest.
+    virtual void openWebSocket(std::uint64_t id, const std::string& url, const std::vector<std::string>& protocols,
+                               const std::string& origin, const std::string& firstParty, const std::string& userAgent,
+                               WebSocketEvents events) = 0;
+    virtual void sendWebSocket(std::uint64_t id, std::string data, bool binary) = 0;
+    /// Start the closing handshake: `close` follows.
+    virtual void closeWebSocket(std::uint64_t id, int code, std::string reason) = 0;
+};
+
 // ------------------------------------------------------------------------------------------- configuration ---
 
 struct WebViewConfiguration
@@ -371,6 +451,9 @@ struct WebViewConfiguration
         std::string url;
         std::string address;
     } dnsOverHttps;
+    /// The network of the pages of the view (ResourceFetcher). Null: the engine's own, with the store, the HSTS list,
+    /// dnsOverHttps and the tracker list of this configuration. With one, those are the fetcher's work.
+    std::shared_ptr<ResourceFetcher> resourceFetcher;
     /// Strict fingerprint protection: a CSS font family of the system takes only a fixed list of fonts that every macOS
     /// has (web fonts still load); canvas pixels that script reads have a pattern of each site; performance.now() and
     /// the time stamps of events have a precision of 1 ms. It can break some sites.

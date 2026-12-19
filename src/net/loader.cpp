@@ -342,13 +342,8 @@ void Loader::setTestNetwork(std::vector<std::pair<std::string, std::string>> hos
     testNetwork() = TestNetwork{std::move(hostAddresses), std::move(caFile)};
 }
 
-void Loader::setDnsOverHttps(std::string url, std::string address)
-{
-    dohUrl_ = std::move(url);
-    dohAddress_ = std::move(address);
-}
 
-struct Loader::Network
+struct NetworkFetcher::Network
 {
     net::IoLoop loop;
     std::unique_ptr<http::Client> client;
@@ -436,8 +431,8 @@ struct Loader::Network
     }
 };
 
-Loader::Loader(platform::RunLoop& mainLoop, CookieJar& cookies, Loader* share)
-    : main_(mainLoop), cookies_(cookies), share_(share), alive_(std::make_shared<bool>(true)),
+Loader::Loader(platform::RunLoop& mainLoop, std::shared_ptr<ResourceFetcher> fetcher)
+    : main_(mainLoop), fetcher_(std::move(fetcher)), alive_(std::make_shared<bool>(true)),
       pending_(std::make_shared<std::unordered_map<std::uint64_t, std::function<void(ResourceResponse&&)>>>()),
       sockets_(std::make_shared<std::unordered_map<std::uint64_t, WebSocketEvents>>())
 {
@@ -451,7 +446,6 @@ Loader::~Loader()
     for (const auto& s : *sockets_)
         closeWebSocket(s.first, 1001, {});
     sockets_->clear();
-    net_.reset();
 }
 
 void Loader::setUserAgent(std::string userAgent) { userAgent_ = std::move(userAgent); }
@@ -478,6 +472,110 @@ struct Exchange
 
 }  // namespace
 
+namespace {
+
+std::string referrerPolicyName(ReferrerPolicy policy)
+{
+    switch (policy) {
+    case ReferrerPolicy::NoReferrer: return "no-referrer";
+    case ReferrerPolicy::SameOrigin: return "same-origin";
+    case ReferrerPolicy::Origin: return "origin";
+    case ReferrerPolicy::StrictOrigin: return "strict-origin";
+    default: return std::string();
+    }
+}
+
+FetchRequest toFetch(ResourceRequest&& rq, const std::string& userAgent)
+{
+    FetchRequest f;
+    f.url = rq.url.href();
+    f.method = std::move(rq.method);
+    f.headers = std::move(rq.headers);
+    f.body = std::move(rq.body);
+    f.referrer = std::move(rq.referrer);
+    f.referrerPolicy = referrerPolicyName(rq.referrerPolicy);
+    f.userAgent = userAgent;
+    f.credentials = rq.credentials;
+    f.firstParty = std::move(rq.firstParty);
+    f.topLevelNavigation = rq.topLevelNavigation;
+    f.sameOriginRedirects = rq.sameOriginRedirects;
+    f.navigation = rq.navigation;
+    f.timeoutMs = rq.timeoutMs;
+    f.stream = rq.stream;
+    return f;
+}
+
+ResourceResponse fromFetch(FetchResponse&& f)
+{
+    ResourceResponse r;
+    r.url = Url::parse(f.url);
+    r.status = f.status;
+    r.statusText = std::move(f.statusText);
+    r.headers = std::move(f.headers);
+    r.mimeType = std::move(f.mimeType);
+    r.charset = std::move(f.charset);
+    if (r.mimeType.empty())
+        splitContentType(r.header("content-type"), r.mimeType, r.charset);
+    r.body = std::move(f.body);
+    r.error = std::move(f.error);
+    r.referrer = std::move(f.referrer);
+    r.tlsVersion = std::move(f.tlsVersion);
+    r.tlsIssuer = std::move(f.tlsIssuer);
+    r.redirected = f.redirected;
+    r.stream = std::move(f.stream);
+    r.streamKeep = std::move(f.streamKeep);
+    return r;
+}
+
+ResourceRequest fromFetch(FetchRequest&& f)
+{
+    ResourceRequest rq;
+    rq.url = Url::parse(f.url);
+    rq.method = std::move(f.method);
+    rq.headers = std::move(f.headers);
+    rq.body = std::move(f.body);
+    rq.referrer = std::move(f.referrer);
+    rq.referrerPolicy = parseReferrerPolicy(f.referrerPolicy, ReferrerPolicy::Default);
+    rq.userAgent = std::move(f.userAgent);
+    rq.credentials = f.credentials;
+    rq.firstParty = std::move(f.firstParty);
+    rq.topLevelNavigation = f.topLevelNavigation;
+    rq.sameOriginRedirects = f.sameOriginRedirects;
+    rq.navigation = f.navigation;
+    rq.timeoutMs = f.timeoutMs;
+    rq.stream = f.stream;
+    if (f.stream == FetchRequest::Stream::Always)
+        rq.streamIf = [](const ResourceResponse&) { return true; };
+    else if (f.stream == FetchRequest::Stream::UnlessShown)
+        rq.streamIf = [](const ResourceResponse& head) { return !canShowResponse(head); };
+    return rq;
+}
+
+FetchResponse toFetch(ResourceResponse&& r)
+{
+    FetchResponse f;
+    f.url = r.url.href();
+    f.status = r.status;
+    f.statusText = std::move(r.statusText);
+    f.headers = std::move(r.headers);
+    f.mimeType = std::move(r.mimeType);
+    f.charset = std::move(r.charset);
+    f.body = std::move(r.body);
+    f.error = std::move(r.error);
+    f.referrer = std::move(r.referrer);
+    f.tlsVersion = std::move(r.tlsVersion);
+    f.tlsIssuer = std::move(r.tlsIssuer);
+    f.redirected = r.redirected;
+    f.stream = std::move(r.stream);
+    f.streamKeep = std::move(r.streamKeep);
+    return f;
+}
+
+/// The URLs that the page answers itself; the others go to the fetcher.
+bool isLocal(const Url& url) { return !url.isHttp() && url.scheme != "file"; }
+
+}  // namespace
+
 std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceResponse&&)> done)
 {
     const std::uint64_t id = newLoadId();
@@ -489,8 +587,8 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
     auto finish = [this, alive, pending, id, blocked = trackerBlocked_](ResourceResponse&& r) {
         if (!*alive)
             return;
-        if (r.stream)
-            r.streamKeep = net_;  // (here, on the main thread: the network thread must not be the last to hold it)
+        if (r.stream && !r.streamKeep)
+            r.streamKeep = fetcher_;  // (here, on the main thread: the network thread must not be the last to hold it)
         auto it = pending->find(id);
         if (it == pending->end())
             return;
@@ -503,10 +601,6 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
         pending->erase(it);
         done(std::move(r));
     };
-    if (!request.trackers && trackerList_)
-        request.trackers = trackerList_();
-    if (request.blocked.empty() && blockedAsTracker(request))
-        request.blocked = "blocked";
     if (!request.blocked.empty()) {
         ResourceResponse r;
         r.url = request.url;
@@ -514,33 +608,30 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
         mainLoop.post([finish, r = std::move(r)]() mutable { finish(std::move(r)); });
         return id;
     }
-    if (!request.url.isHttp()) {
+    if (isLocal(request.url)) {
         mainLoop.post([finish, r = localResponse(request.url)]() mutable { finish(std::move(r)); });
         return id;
     }
-    send(id, std::move(request), [&mainLoop, finish](ResourceResponse&& r) {
-        mainLoop.post([finish, r = std::move(r)]() mutable { finish(std::move(r)); });
+    fetcher_->fetch(id, toFetch(std::move(request), userAgent_), [&mainLoop, finish](FetchResponse&& f) {
+        mainLoop.post([finish, r = fromFetch(std::move(f))]() mutable { finish(std::move(r)); });
     });
     return id;
 }
 
 ResourceResponse Loader::loadNow(ResourceRequest request)
 {
-    if (!request.trackers && trackerList_)
-        request.trackers = trackerList_();
-    if (request.blocked.empty() && blockedAsTracker(request))
-        request.blocked = "blocked";
     if (!request.blocked.empty()) {
         ResourceResponse r;
         r.url = request.url;
         r.error = request.blocked;
         return r;
     }
-    if (!request.url.isHttp())
+    if (isLocal(request.url))
         return localResponse(request.url);
     auto result = std::make_shared<std::promise<ResourceResponse>>();
     std::future<ResourceResponse> done = result->get_future();
-    send(newLoadId(), std::move(request), [result](ResourceResponse&& r) { result->set_value(std::move(r)); });
+    fetcher_->fetch(newLoadId(), toFetch(std::move(request), userAgent_),
+                    [result](FetchResponse&& f) { result->set_value(fromFetch(std::move(f))); });
     return done.get();
 }
 
@@ -570,8 +661,6 @@ ResourceResponse Loader::localResponse(const Url& url) const
                 r.headers.emplace_back("Content-Type", it->second.first);
             r.headers.emplace_back("Content-Length", std::to_string(r.body.size()));
         }
-    } else if (url.scheme == "file") {
-        r = fileUrl(url);
     } else if (url.scheme == "about") {
         r.url = url;
         r.status = 200;
@@ -583,7 +672,47 @@ ResourceResponse Loader::localResponse(const Url& url) const
     return r;
 }
 
-void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(ResourceResponse&&)> done)
+bool canShowResponse(const ResourceResponse& response)
+{
+    const std::string mime = asciiLower(response.mimeType);
+    const std::string disposition = asciiLower(response.header("content-disposition"));
+    return disposition.rfind("attachment", 0) != 0 &&
+           (mime.empty() || mime == "text/html" || mime == "application/xhtml+xml" || mime.rfind("text/", 0) == 0 ||
+            mime.rfind("image/", 0) == 0 || mime == "application/json" || mime == "application/javascript" ||
+            mime == "application/xml" || mime.find("+json") != std::string::npos || mime.find("+xml") != std::string::npos);
+}
+
+// ------------------------------------------------------------------------------------------ network fetcher ---
+
+NetworkFetcher::NetworkFetcher(platform::RunLoop& mainLoop, CookieJar& cookies, HstsList* hsts, std::string dohUrl, std::string dohAddress,
+                               std::function<std::shared_ptr<const Blocklist>()> trackers)
+    : main_(mainLoop), cookies_(cookies), hsts_(hsts), dohUrl_(std::move(dohUrl)), dohAddress_(std::move(dohAddress)),
+      trackers_(std::move(trackers))
+{
+}
+
+NetworkFetcher::~NetworkFetcher() = default;
+
+void NetworkFetcher::fetch(std::uint64_t id, FetchRequest request, std::function<void(FetchResponse&&)> done)
+{
+    ResourceRequest rq = fromFetch(std::move(request));
+    if (trackers_)
+        rq.trackers = trackers_();
+    if (blockedAsTracker(rq) || !rq.url.valid || (!rq.url.isHttp() && rq.url.scheme != "file")) {
+        ResourceResponse r;
+        r.url = rq.url;
+        r.error = rq.url.valid && (rq.url.isHttp() || rq.url.scheme == "file") ? "blocked" : "unsupported URL " + rq.url.href();
+        done(toFetch(std::move(r)));
+        return;
+    }
+    if (rq.url.scheme == "file") {
+        done(toFetch(fileUrl(rq.url)));
+        return;
+    }
+    send(id, std::move(rq), [done = std::move(done)](ResourceResponse&& r) { done(toFetch(std::move(r))); });
+}
+
+void NetworkFetcher::send(std::uint64_t id, ResourceRequest request, std::function<void(ResourceResponse&&)> done)
 {
     network();
     auto ex = std::make_shared<Exchange>();
@@ -594,7 +723,7 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
     platform::RunLoop* mainLoop = &main_;
     CookieJar* cookies = &cookies_;
     HstsList* hsts = hsts_;
-    const std::string userAgent = userAgent_;
+    const std::string userAgent = ex->request.userAgent;
     // One hop: send the request, then follow a redirect or finish.
     auto send = std::make_shared<std::function<void()>>();
     *send = [ex, network, mainLoop, cookies, hsts, userAgent, send]() {
@@ -800,10 +929,10 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
     network->loop.post([send] { (*send)(); });
 }
 
-std::shared_ptr<Loader::Network> Loader::network()
+std::shared_ptr<NetworkFetcher::Network> NetworkFetcher::network()
 {
     if (!net_)
-        net_ = share_ ? share_->network() : std::make_shared<Network>(dohUrl_, dohAddress_);
+        net_ = std::make_shared<Network>(dohUrl_, dohAddress_);
     return net_;
 }
 
@@ -849,6 +978,34 @@ std::uint64_t Loader::openWebSocket(const Url& url, const std::vector<std::strin
         }
     };
     const Post post{main_, alive_, sockets_, id};
+    WebSocketEvents fetcherEvents;
+    fetcherEvents.open = [post](const std::string& protocol, const std::string& extensions) {
+        post([protocol, extensions](WebSocketEvents& e) { e.open(protocol, extensions); }, false);
+    };
+    fetcherEvents.message = [post](std::string data, bool binary) {
+        post([data = std::move(data), binary](WebSocketEvents& e) mutable { e.message(std::move(data), binary); }, false);
+    };
+    fetcherEvents.close = [post](int code, const std::string& reason, bool clean) {
+        post([code, reason, clean](WebSocketEvents& e) { e.close(code, reason, clean); }, true);
+    };
+    fetcher_->openWebSocket(id, url.href(), protocols, origin, firstParty, userAgent_, std::move(fetcherEvents));
+    return id;
+}
+
+void Loader::sendWebSocket(std::uint64_t id, std::string data, bool binary) { fetcher_->sendWebSocket(id, std::move(data), binary); }
+
+void Loader::closeWebSocket(std::uint64_t id, int code, std::string reason) { fetcher_->closeWebSocket(id, code, std::move(reason)); }
+
+void NetworkFetcher::openWebSocket(std::uint64_t id, const std::string& address, const std::vector<std::string>& protocols,
+                                   const std::string& origin, const std::string& firstParty, const std::string& userAgent,
+                                   WebSocketEvents events)
+{
+    const Url url = Url::parse(address);
+    if (!url.valid || (url.scheme != "ws" && url.scheme != "wss")) {
+        events.close(1006, {}, false);
+        return;
+    }
+    auto post = std::make_shared<WebSocketEvents>(std::move(events));
     http::ClientRequest req;
     req.host = url.host.size() > 2 && url.host.front() == '[' ? url.host.substr(1, url.host.size() - 2) : url.host;
     // (HSTS: ws to a host on the list is wss.)
@@ -857,7 +1014,7 @@ std::uint64_t Loader::openWebSocket(const Url& url, const std::vector<std::strin
     req.port = std::uint16_t(secure && url.port < 0 ? 443 : url.effectivePort());
     req.target = url.pathAndQuery();
     req.headers.emplace_back("Origin", origin);
-    req.headers.emplace_back("User-Agent", userAgent_);
+    req.headers.emplace_back("User-Agent", userAgent);
     req.headers.emplace_back("Sec-GPC", "1");
     if (!protocols.empty()) {
         std::string list;
@@ -887,25 +1044,22 @@ std::uint64_t Loader::openWebSocket(const Url& url, const std::vector<std::strin
                 else if (equalsIgnoringCase(x.first, "set-cookie"))
                     cookies->set(cookieUrl, x.second, context);
             }
-            post([protocol, extensions](WebSocketEvents& e) { e.open(protocol, extensions); }, false);
+            post->open(protocol, extensions);
         };
-        h.onMessage = [post](std::string_view data, bool binary) {
-            post([data = std::string(data), binary](WebSocketEvents& e) mutable { e.message(std::move(data), binary); }, false);
-        };
+        h.onMessage = [post](std::string_view data, bool binary) { post->message(std::string(data), binary); };
         h.onClose = [network, id, post](int code, std::string reason) {
             network->sockets.erase(id);
-            post([code, reason](WebSocketEvents& e) { e.close(code, reason, code != 1006); }, true);
+            post->close(code, reason, code != 1006);
         };
         h.onError = [network, id, post](int, std::string) {
             network->sockets.erase(id);
-            post([](WebSocketEvents& e) { e.close(1006, {}, false); }, true);
+            post->close(1006, {}, false);
         };
         network->sockets[id] = network->client->webSocket(std::move(req), std::move(h));
     });
-    return id;
 }
 
-void Loader::sendWebSocket(std::uint64_t id, std::string data, bool binary)
+void NetworkFetcher::sendWebSocket(std::uint64_t id, std::string data, bool binary)
 {
     if (!net_)
         return;
@@ -917,7 +1071,7 @@ void Loader::sendWebSocket(std::uint64_t id, std::string data, bool binary)
     });
 }
 
-void Loader::closeWebSocket(std::uint64_t id, int code, std::string reason)
+void NetworkFetcher::closeWebSocket(std::uint64_t id, int code, std::string reason)
 {
     if (!net_)
         return;
@@ -1052,7 +1206,13 @@ void BodyStream::notify(bool now)
 
 void Loader::cancel(std::uint64_t id)
 {
-    if (pending_->erase(id) == 0 || !net_)
+    if (pending_->erase(id) != 0)
+        fetcher_->cancel(id);
+}
+
+void NetworkFetcher::cancel(std::uint64_t id)
+{
+    if (!net_)
         return;
     Network* network = net_.get();
     network->loop.post([network, id] {

@@ -77,7 +77,7 @@ int main()
     std::vector<std::string> results(9);
     int pending = 0;
     {
-        Loader loader(loop, cookies);
+        Loader loader(loop, std::make_shared<NetworkFetcher>(loop, cookies, nullptr, "", "", nullptr));
         auto get = [&](std::size_t slot, const std::string& url, std::function<void(ResourceResponse&)> then = {}) {
             ++pending;
             ResourceRequest rq;
@@ -156,7 +156,7 @@ int main()
     {
         // The loader gives the party of each request to the cookie jar.
         CookieJar jar;
-        Loader loader(loop, jar);
+        Loader loader(loop, std::make_shared<NetworkFetcher>(loop, jar, nullptr, "", "", nullptr));
         std::string body;
         auto fetch = [&](const std::string& path, const std::string& firstParty, bool navigation = false, const char* method = "GET") {
             ResourceRequest rq;
@@ -187,8 +187,7 @@ int main()
     {
         // HSTS: a host on the list gets https in place of http. A response with http does not put its host on the list.
         HstsList hsts;
-        Loader loader(loop, cookies);
-        loader.setHsts(&hsts);
+        Loader loader(loop, std::make_shared<NetworkFetcher>(loop, cookies, &hsts, "", "", nullptr));
         const std::string local = "http://localhost:" + std::to_string(server.boundPort());
         ResourceResponse got;
         auto fetch = [&](const std::string& url) {
@@ -215,7 +214,7 @@ int main()
     }
     {
         // Each request has the Global Privacy Control signal, and no DNT header.
-        Loader loader(loop, cookies);
+        Loader loader(loop, std::make_shared<NetworkFetcher>(loop, cookies, nullptr, "", "", nullptr));
         std::string body;
         ResourceRequest rq;
         rq.url = Url::parse(base + "/gpc");

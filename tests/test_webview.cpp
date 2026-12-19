@@ -2653,6 +2653,61 @@ int main()
         CHECK_EQ(eval(other, "document.body.textContent"), std::string("\"query y\""));
         CHECK(dohQueries == before + 3);
     }
+    {
+        // A fetcher of the application (P6.4 stage 1): the page gets its http responses and WebSockets from it, and
+        // keeps data: itself.
+        struct MemoryFetcher : ResourceFetcher
+        {
+            std::vector<FetchRequest> requests;
+            std::vector<std::string> sockets;
+            void fetch(std::uint64_t, FetchRequest request, std::function<void(FetchResponse&&)> done) override
+            {
+                FetchResponse r;
+                r.url = request.url;
+                r.status = 200;
+                r.headers = {{"Content-Type", "text/html"}};
+                if (request.url == "http://memory.test/")
+                    r.body = "<p id=p>page</p><script>fetch('/data').then(r => r.text()).then(t => document.title = t);"
+                             "let w = new WebSocket('ws://memory.test/ws'); w.onclose = e => document.body.dataset.ws = e.code;</script>";
+                else
+                    r.body = "from memory";
+                requests.push_back(std::move(request));
+                done(std::move(r));
+            }
+            void cancel(std::uint64_t) override {}
+            void openWebSocket(std::uint64_t, const std::string& url, const std::vector<std::string>&, const std::string& origin,
+                               const std::string&, const std::string&, WebSocketEvents events) override
+            {
+                sockets.push_back(url + " " + origin);
+                events.close(1006, {}, false);
+            }
+            void sendWebSocket(std::uint64_t, std::string, bool) override {}
+            void closeWebSocket(std::uint64_t, int, std::string) override {}
+        };
+        auto fetcher = std::make_shared<MemoryFetcher>();
+        WebViewConfiguration mc;
+        mc.platform = &platform::headlessPlatform();
+        mc.resourceFetcher = fetcher;
+        WebView view(mc);
+        view.setFrame(800, 600);
+        Delegate d;
+        view.navigationDelegate = &d;
+        loadAndWait(view, d, [&] { view.load(URLRequest("http://memory.test/")); });
+        CHECK(runUntil([&] { return eval(view, "document.title + ' ' + document.body.dataset.ws") == "\"from memory 1006\""; }, 3000));
+        CHECK(fetcher->requests.size() == 2);
+        if (fetcher->requests.size() == 2) {
+            CHECK(fetcher->requests[0].topLevelNavigation && fetcher->requests[0].navigation);
+            CHECK(fetcher->requests[1].url == "http://memory.test/data" && fetcher->requests[1].firstParty == "memory.test");
+            CHECK(!fetcher->requests[1].userAgent.empty() && fetcher->requests[1].referrer == "http://memory.test/");
+        }
+        CHECK(fetcher->sockets.size() == 1 && fetcher->sockets[0] == "ws://memory.test/ws http://memory.test");
+        // data: stays in the page.
+        CHECK(runUntil([&] {
+            return eval(view, "fetch('data:text/plain,here').then(r => r.text()).then(t => document.title = t), document.title") ==
+                   "\"here\"";
+        }, 3000));
+        CHECK(fetcher->requests.size() == 2);
+    }
     tlsServer.stop();
     tlsThread.join();
     server.stop();

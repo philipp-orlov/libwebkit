@@ -225,19 +225,23 @@ Page::Page(WebView& view, const WebViewConfiguration& configuration, Page* paren
                     : configuration.platform ? *configuration.platform : platform::defaultPlatform()),
       store_(parent ? parent->store_
                     : configuration.websiteDataStore ? configuration.websiteDataStore : WebsiteDataStore::nonPersistentDataStore()),
-      loader_(platform_.runLoop(), store_->cookieJar(), parent ? &parent->loader_ : nullptr)
+      loader_(platform_.runLoop(), parent ? parent->loader_.fetcher() : configuration.resourceFetcher)
 {
     parent_ = parent;
-    loader_.setHsts(&store_->hstsList());
-    if (!parent)
-        loader_.setDnsOverHttps(config_.dnsOverHttps.url, config_.dnsOverHttps.address);
+    if (!loader_.fetcher()) {
+        // The engine's network. (The frames use the fetcher of the top page, so its list and its exceptions.)
+        std::function<std::shared_ptr<const Blocklist>()> trackers;
+        if (config_.blockTrackers)
+            trackers = [this, alive = alive_] { return *alive && trackerBlockingOn() ? trackers_ : nullptr; };
+        loader_.setFetcher(std::make_shared<NetworkFetcher>(platform_.runLoop(), store_->cookieJar(), &store_->hstsList(),
+                                                            config_.dnsOverHttps.url, config_.dnsOverHttps.address, std::move(trackers)));
+    }
     if (config_.blockTrackers) {
         // The frames use the list of the top page; the bundled list lives as long as the program.
         trackers_ = parent ? parent->trackers_
                     : config_.trackerHosts.empty() ? std::shared_ptr<const Blocklist>(&Blocklist::trackers(), [](const Blocklist*) {})
                                                    : std::make_shared<const Blocklist>(config_.trackerHosts);
-        loader_.setTrackerBlocking([this] { return trackerBlockingOn() ? trackers_ : nullptr; },
-                                   [this](const std::string& host) { trackerBlocked(host); });
+        loader_.setTrackerBlocked([this](const std::string& host) { trackerBlocked(host); });
     }
     frameId_ = registerFrame(this);
     viewFocused_ = !parent;  // (a frame has the focus when its <iframe> has it)
@@ -466,7 +470,7 @@ void Page::downloadLink(const Url& url, const std::string& name, Element* link)
     rq.referrer = doc_->url.isHttp() ? doc_->url.withoutFragment() : std::string();
     rq.referrerPolicy = referrerPolicyOf(link);
     rq.credentials = true;
-    rq.streamIf = [](const ResourceResponse&) { return true; };
+    rq.stream = FetchRequest::Stream::Always;
     auto alive = alive_;
     loader_.load(std::move(rq), [this, alive, name](ResourceResponse&& r) {
         if (!*alive)
@@ -479,17 +483,6 @@ void Page::downloadLink(const Url& url, const std::string& name, Element* link)
         }
         navigationDelegate()->didStartDownload(view_, makeDownload(std::move(r), name, platform_.runLoop()));
     });
-}
-
-// A response that the view shows (not a download). On the network thread too.
-static bool canShowResponse(const ResourceResponse& response)
-{
-    const std::string mime = asciiLower(response.mimeType);
-    const std::string disposition = asciiLower(response.header("content-disposition"));
-    return disposition.rfind("attachment", 0) != 0 &&
-           (mime.empty() || mime == "text/html" || mime == "application/xhtml+xml" || mime.rfind("text/", 0) == 0 ||
-            mime.rfind("image/", 0) == 0 || mime == "application/json" || mime == "application/javascript" ||
-            mime == "application/xml" || mime.find("+json") != std::string::npos || mime.find("+xml") != std::string::npos);
 }
 
 void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType type, bool replace, int historyIndex)
@@ -531,7 +524,7 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
     rq.topLevelNavigation = !parent_;
     rq.navigation = !parent_ && type != NavigationType::FormSubmitted && type != NavigationType::FormResubmitted;
     rq.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-    rq.streamIf = [](const ResourceResponse& head) { return !canShowResponse(head); };  // (a download: not in memory)
+    rq.stream = FetchRequest::Stream::UnlessShown;  // (a download: not in memory)
     // Fetch metadata of a navigation. The site is "none" for a load that the host starts; with no list of public
     // suffixes, another host of the same site counts as cross-site.
     const bool hostStarted = !parent_ && (type == NavigationType::Other || type == NavigationType::Reload || type == NavigationType::BackForward);

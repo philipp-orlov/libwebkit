@@ -27,7 +27,8 @@ class Host final : public ScriptHost, public DocumentClient
 public:
     Ref<Document> doc{new Document()};
     CookieJar jar;
-    Loader net{platform::headlessPlatform().runLoop(), jar};
+    Loader net{platform::headlessPlatform().runLoop(),
+               std::make_shared<NetworkFetcher>(platform::headlessPlatform().runLoop(), jar, nullptr, "", "", nullptr)};
     std::unique_ptr<Bindings> bindings;
     std::vector<std::string> log;
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> stores;
