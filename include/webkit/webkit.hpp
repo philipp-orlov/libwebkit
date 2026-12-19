@@ -384,6 +384,9 @@ struct FetchResponse
     std::string tlsVersion;  ///< https: the TLS version of the connection
     std::string tlsIssuer;   ///< https: the issuer of the server's certificate
     bool redirected = false;
+    /// The fetcher kept the body as a download itself (an application that runs the loads in another process): the page
+    /// ends the load, as for a download, and starts none.
+    bool downloaded = false;
     std::shared_ptr<BodyStream> stream;  ///< the body, for FetchRequest::stream
     std::shared_ptr<void> streamKeep;    ///< what the stream needs, kept while the stream is in use
 };
@@ -466,6 +469,16 @@ struct WebViewConfiguration
     /// The platform to draw and measure with: null for the platform of the build.
     platform::Platform* platform = nullptr;
 };
+
+/// The engine's network as a page makes it: the cookies and the HSTS list of configuration.websiteDataStore, DNS over
+/// HTTPS, and the tracker list of the configuration. For an application that runs the loads of its pages in another
+/// process (the main process of a browser runs them for its content processes). `blockTrackers`: whether the tracker
+/// list applies to a new request now (null: configuration.blockTrackers says it). Its callbacks run on the network threads.
+std::shared_ptr<ResourceFetcher> makeNetworkFetcher(const WebViewConfiguration& configuration, std::function<bool()> blockTrackers = nullptr);
+/// A download of a response with a stream (FetchRequest::stream), as a page makes it for its downloads: the application
+/// keeps the download of a load that it ran for a page. `name`: the name of the download attribute, or empty.
+/// `mainLoop`: the loop of the main thread (onProgress and onFinish run there).
+std::shared_ptr<Download> makeDownload(FetchResponse&& response, const std::string& name, platform::RunLoop& mainLoop);
 
 // ------------------------------------------------------------------------------------- back-forward list ---
 

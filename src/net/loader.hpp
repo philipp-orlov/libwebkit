@@ -79,6 +79,7 @@ struct ResourceResponse
     std::string tlsVersion;  ///< https: the TLS version of the connection
     std::string tlsIssuer;   ///< https: the issuer of the server's certificate
     bool redirected = false;
+    bool downloaded = false;  ///< the fetcher kept the body as a download (FetchResponse::downloaded)
     std::shared_ptr<BodyStream> stream;  ///< the body, when ResourceRequest::streamIf took it
     std::shared_ptr<void> streamKeep;    ///< the network thread of the stream, kept while the stream is in use (main thread)
 
@@ -223,6 +224,9 @@ private:
     std::function<std::shared_ptr<const Blocklist>()> trackers_;
     std::shared_ptr<Network> net_;
 };
+
+/// A FetchResponse as the loader has it.
+ResourceResponse responseFromFetch(FetchResponse&& response);
 
 /// A response that the view shows (not a download). On the network thread too.
 bool canShowResponse(const ResourceResponse& response);

@@ -12,6 +12,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #include <http/base64.hpp>
@@ -2707,6 +2708,71 @@ int main()
                    "\"here\"";
         }, 3000));
         CHECK(fetcher->requests.size() == 2);
+    }
+    {
+        // The engine's network for an application that runs the loads of its pages in another process (P6.4 stage 4a):
+        // the application keeps a streamed body as a download, and the page hears only that its load became one.
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("webkit-test-remote-" + std::to_string(::getpid()));
+        std::filesystem::create_directories(folder);
+        WebViewConfiguration nc;
+        nc.platform = &platform::headlessPlatform();
+        nc.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        std::shared_ptr<ResourceFetcher> network = makeNetworkFetcher(nc);
+        auto got = std::make_shared<std::pair<std::mutex, std::optional<FetchResponse>>>();
+        FetchRequest rq;
+        rq.url = base + "/file.bin";
+        rq.stream = FetchRequest::Stream::UnlessShown;
+        network->fetch(1, rq, [got](FetchResponse&& r) {
+            std::lock_guard<std::mutex> lock(got->first);
+            got->second = std::move(r);
+        });
+        const auto arrived = [&] {
+            std::lock_guard<std::mutex> lock(got->first);
+            return got->second.has_value();
+        };
+        CHECK(runUntil(arrived, 5000));
+        if (arrived()) {
+            FetchResponse r = std::move(*got->second);
+            CHECK(r.status == 200 && r.stream && r.body.empty());
+            std::shared_ptr<Download> download = makeDownload(std::move(r), "", nc.platform->runLoop());
+            bool finished = false;
+            download->onFinish = [&](Download&, const Error* e) { finished = !e; };
+            CHECK(download->setDestination((folder / "remote.bin").string()));
+            CHECK(runUntil([&] { return finished; }, 10000));
+            std::error_code ec;
+            CHECK(std::filesystem::file_size(folder / "remote.bin", ec) == 3145728);
+        }
+        struct KeptFetcher : ResourceFetcher
+        {
+            void fetch(std::uint64_t, FetchRequest request, std::function<void(FetchResponse&&)> done) override
+            {
+                FetchResponse r;
+                r.url = request.url;
+                r.status = 200;
+                r.downloaded = true;
+                done(std::move(r));
+            }
+            void cancel(std::uint64_t) override {}
+            void openWebSocket(std::uint64_t, const std::string&, const std::vector<std::string>&, const std::string&, const std::string&,
+                               const std::string&, WebSocketEvents) override {}
+            void sendWebSocket(std::uint64_t, std::string, bool) override {}
+            void closeWebSocket(std::uint64_t, int, std::string) override {}
+        };
+        struct Ends final : NavigationDelegate
+        {
+            int downloads = 0, code = 0;
+            void didStartDownload(WebView&, std::shared_ptr<Download>) override { ++downloads; }
+            void didFailProvisionalNavigation(WebView&, const Navigation&, const Error& e) override { code = e.code; }
+        } ends;
+        WebViewConfiguration kc;
+        kc.platform = &platform::headlessPlatform();
+        kc.resourceFetcher = std::make_shared<KeptFetcher>();
+        WebView kept(kc);
+        kept.navigationDelegate = &ends;
+        kept.load(URLRequest("http://memory.test/file.zip"));
+        CHECK(runUntil([&] { return ends.code != 0; }, 3000));
+        CHECK(ends.code == ErrorFrameLoadInterrupted && ends.downloads == 0);
+        std::filesystem::remove_all(folder);
     }
     tlsServer.stop();
     tlsThread.join();

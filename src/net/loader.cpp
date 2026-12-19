@@ -522,6 +522,7 @@ ResourceResponse fromFetch(FetchResponse&& f)
     r.tlsVersion = std::move(f.tlsVersion);
     r.tlsIssuer = std::move(f.tlsIssuer);
     r.redirected = f.redirected;
+    r.downloaded = f.downloaded;
     r.stream = std::move(f.stream);
     r.streamKeep = std::move(f.streamKeep);
     return r;
@@ -566,6 +567,7 @@ FetchResponse toFetch(ResourceResponse&& r)
     f.tlsVersion = std::move(r.tlsVersion);
     f.tlsIssuer = std::move(r.tlsIssuer);
     f.redirected = r.redirected;
+    f.downloaded = r.downloaded;
     f.stream = std::move(r.stream);
     f.streamKeep = std::move(r.streamKeep);
     return f;
@@ -1220,6 +1222,32 @@ void NetworkFetcher::cancel(std::uint64_t id)
         if (it != network->active.end())
             network->client->cancel(it->second);
     });
+}
+
+ResourceResponse responseFromFetch(FetchResponse&& response) { return fromFetch(std::move(response)); }
+
+std::shared_ptr<ResourceFetcher> makeNetworkFetcher(const WebViewConfiguration& configuration, std::function<bool()> blockTrackers)
+{
+    // The fetcher refers to the cookie jar and the HSTS list of the store: the store lives as long as it.
+    struct Owned
+    {
+        std::shared_ptr<WebsiteDataStore> store;
+        std::shared_ptr<const Blocklist> list;
+        std::unique_ptr<NetworkFetcher> fetcher;
+    };
+    auto owned = std::make_shared<Owned>();
+    owned->store = configuration.websiteDataStore ? configuration.websiteDataStore : WebsiteDataStore::nonPersistentDataStore();
+    std::function<std::shared_ptr<const Blocklist>()> trackers;
+    if (configuration.blockTrackers || blockTrackers) {
+        owned->list = configuration.trackerHosts.empty() ? std::shared_ptr<const Blocklist>(&Blocklist::trackers(), [](const Blocklist*) {})
+                                                         : std::make_shared<const Blocklist>(configuration.trackerHosts);
+        trackers = [list = owned->list, on = std::move(blockTrackers)] { return !on || on() ? list : nullptr; };
+    }
+    platform::Platform& platform = configuration.platform ? *configuration.platform : platform::defaultPlatform();
+    owned->fetcher = std::make_unique<NetworkFetcher>(platform.runLoop(), owned->store->cookieJar(), &owned->store->hstsList(),
+                                                      configuration.dnsOverHttps.url, configuration.dnsOverHttps.address, std::move(trackers));
+    NetworkFetcher* fetcher = owned->fetcher.get();
+    return std::shared_ptr<ResourceFetcher>(std::move(owned), fetcher);
 }
 
 }  // namespace webkit

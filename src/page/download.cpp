@@ -239,4 +239,9 @@ std::shared_ptr<Download> makeDownload(ResourceResponse&& response, const std::s
     return job;
 }
 
+std::shared_ptr<Download> makeDownload(FetchResponse&& response, const std::string& name, platform::RunLoop& mainLoop)
+{
+    return makeDownload(responseFromFetch(std::move(response)), name, mainLoop);
+}
+
 }  // namespace webkit

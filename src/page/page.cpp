@@ -473,7 +473,7 @@ void Page::downloadLink(const Url& url, const std::string& name, Element* link)
     rq.stream = FetchRequest::Stream::Always;
     auto alive = alive_;
     loader_.load(std::move(rq), [this, alive, name](ResourceResponse&& r) {
-        if (!*alive)
+        if (!*alive || r.downloaded)  // (downloaded: the fetcher keeps the download)
             return;
         if (r.status == 0 || !navigationDelegate()) {
             if (r.stream)
@@ -539,6 +539,11 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
             return;
         provisional_ = 0;
         auto response = std::make_shared<ResourceResponse>(std::move(r));
+        if (response->downloaded) {
+            // (The fetcher keeps the download: the load ends as for a download here.)
+            fail(Error{ErrorFrameLoadInterrupted, "WebKitErrorDomain", "Frame load interrupted", navigation.url}, true);
+            return;
+        }
         if (response->status == 0) {
             const std::string& m = response->error;
             const int code = m.rfind("certificate verify failed", 0) == 0 ? ErrorCertificate
