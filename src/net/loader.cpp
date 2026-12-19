@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <future>
 #include <sstream>
@@ -28,6 +30,14 @@ namespace {
 
 constexpr std::size_t kMaxBody = std::size_t(512) << 20;
 constexpr int kMaxRedirects = 20;
+
+/// With WEBKIT_REQUEST_LOG in the environment: one line on stderr for each request that goes to the network.
+void logRequest(const std::string& method, const Url& url)
+{
+    static const bool logRequests = std::getenv("WEBKIT_REQUEST_LOG") != nullptr;
+    if (logRequests)
+        std::fprintf(stderr, "[request] %s %s\n", method.c_str(), url.href().c_str());
+}
 
 void splitContentType(std::string_view value, std::string& mime, std::string& charset)
 {
@@ -527,6 +537,7 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
             *send = nullptr;
             ex->done(std::move(r));
         };
+        logRequest(rq.method, u);
         network->active[ex->id] = network->client->request(std::move(req), std::move(handlers));
     };
     network->loop.post([send] { (*send)(); });
@@ -602,6 +613,7 @@ std::uint64_t Loader::openWebSocket(const Url& url, const std::vector<std::strin
     network();
     Network* network = net_.get();
     CookieJar* cookies = &cookies_;
+    logRequest("WEBSOCKET", url);
     network->loop.post([network, id, post, cookies, cookieUrl, req = std::move(req)]() mutable {
         http::ClientWebSocketHandlers h;
         h.onOpen = [post, cookies, cookieUrl](http::ClientResponseHead&& head) {
