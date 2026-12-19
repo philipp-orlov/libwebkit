@@ -1759,6 +1759,13 @@ int selectedIndexOf(Element& select)
 {
     // As the bindings have it: the chosen option, else the last with the attribute, else the first enabled one.
     std::vector<Element*> options = selectOptions(select);
+    if (select.hasAttribute(names::multiple)) {
+        // (Each option has its own state: the first selected one.)
+        for (std::size_t i = 0; i < options.size(); ++i)
+            if (optionSelected(*options[i]))
+                return int(i);
+        return -1;
+    }
     if (const ElementRare* r = select.rareIfExists(); r && r->valueDirty)
         return r->selectedIndex < int(options.size()) ? r->selectedIndex : -1;
     int last = -1;
@@ -1802,7 +1809,7 @@ void Page::submitForm(Element& form, Element* submitter)
             std::vector<Element*> options = selectOptions(*e);
             if (e->hasAttribute(names::multiple)) {
                 for (Element* o : options)
-                    if (o->hasAttribute(names::selected))
+                    if (optionSelected(*o))
                         entries.emplace_back(name, optionValue(*o));
             } else if (const int i = selectedIndexOf(*e); i >= 0) {
                 entries.emplace_back(name, optionValue(*options[std::size_t(i)]));

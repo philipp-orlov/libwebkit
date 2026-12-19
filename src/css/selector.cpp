@@ -576,7 +576,7 @@ bool isChecked(const Element& e)
         return e.hasAttribute(names::checked);
     }
     if (e.hasTag(names::option)) {
-        if (e.hasAttribute(names::selected))
+        if (optionSelected(e))
             return true;
     }
     return (e.state() & StateChecked) != 0;

@@ -548,6 +548,7 @@ private:
             platform::Font* font = fontFor(*s, ctx_.platform);
             const float line = std::floor(font ? font->metrics.lineSpacing() : s->fontSize * 1.2f) + 1;
             const ElementRare* r = e.rareIfExists();
+            const bool multiple = e.hasAttribute(names::multiple);
             int index = 0;
             for (Node* n = e.firstChild(); n; n = n->traverseNext(&e)) {
                 const Element* o = toElement(n);
@@ -562,7 +563,7 @@ private:
                 if (group) {
                     rs->fontWeight = 700;
                     rs->font = nullptr;  // (not the font of the list)
-                } else if (r && r->selectedIndex >= 0 ? r->selectedIndex == index : o->hasAttribute(names::selected))
+                } else if (multiple ? optionSelected(*o) : r && r->selectedIndex >= 0 ? r->selectedIndex == index : o->hasAttribute(names::selected))
                     rs->backgroundColor = Color::rgb(212, 212, 212);
                 if (!group)
                     ++index;

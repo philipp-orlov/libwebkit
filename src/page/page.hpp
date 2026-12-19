@@ -290,6 +290,9 @@ private:
     bool scrollBy(Element* from, float dx, float dy);
     void focusNext(bool backwards);
     void chooseOption(Element& select);
+    /// A list box: the option `index` becomes the selected one. In a list for many options: with `toggle` only its
+    /// own state changes, with `extend` all from the option chosen last to it are selected. Sends input and change.
+    void selectInList(Element& select, int index, bool toggle, bool extend);
     void resetForm(Element& form);
     void setActive(Element* element, bool on);
     Element* editableField() const;

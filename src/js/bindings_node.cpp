@@ -2429,6 +2429,13 @@ void Bindings::Impl::installNodes()
         // The selected option: the chosen one, else the last with the attribute, else the first (one-line selects).
         auto selectedIndex = [optionsOf](Element& select) -> int {
             auto options = optionsOf(select);
+            if (select.hasAttribute(names::multiple)) {
+                // (Each option has its own state: the first selected one.)
+                for (std::size_t i = 0; i < options.size(); ++i)
+                    if (optionSelected(*options[i]))
+                        return int(i);
+                return -1;
+            }
             if (const ElementRare* r = select.rareIfExists(); r && r->selectedIndex >= -1 && r->valueDirty)
                 return r->selectedIndex < int(options.size()) ? r->selectedIndex : -1;
             int last = -1;
@@ -2443,8 +2450,13 @@ void Bindings::Impl::installNodes()
                     return int(i);
             return -1;
         };
-        auto setSelectedIndex = [](Element& select, int index) {
+        auto setSelectedIndex = [optionsOf](Element& select, int index) {
             ElementRare& r = select.rare();
+            if (select.hasAttribute(names::multiple)) {
+                auto options = optionsOf(select);
+                for (std::size_t i = 0; i < options.size(); ++i)
+                    setOptionSelected(*options[i], int(i) == index);
+            }
             r.selectedIndex = index;
             r.valueDirty = true;
             select.document().stateChanged(select);
@@ -2499,6 +2511,12 @@ void Bindings::Impl::installNodes()
                 Element& e = elementThis(c);
                 auto options = optionsOf(e);
                 std::vector<Element*> out;
+                if (e.hasAttribute(names::multiple)) {
+                    for (Element* o : options)
+                        if (optionSelected(*o))
+                            out.push_back(o);
+                    return array(out);
+                }
                 const int i = selectedIndex(e);
                 if (i >= 0)
                     out.push_back(options[std::size_t(i)]);
@@ -2587,6 +2605,8 @@ void Bindings::Impl::installNodes()
                 Element* s = selectOf(e);
                 if (!s)
                     return Value(e.hasAttribute(names::selected));
+                if (s->hasAttribute(names::multiple))
+                    return Value(optionSelected(e));
                 auto options = optionsOf(*s);
                 const int i = selectedIndex(*s);
                 return Value(i >= 0 && options[std::size_t(i)] == &e);
@@ -2595,6 +2615,12 @@ void Bindings::Impl::installNodes()
                 Element* s = selectOf(e);
                 if (!s)
                     return Value::undefined();
+                if (s->hasAttribute(names::multiple)) {
+                    setOptionSelected(e, c.arg(0).toBool());
+                    s->rare().valueDirty = true;
+                    s->document().stateChanged(*s);
+                    return Value::undefined();
+                }
                 auto options = optionsOf(*s);
                 const int i = int(std::find(options.begin(), options.end(), &e) - options.begin());
                 if (c.arg(0).toBool())
@@ -2714,6 +2740,10 @@ void Bindings::Impl::installNodes()
                         r->valueDirty = r->checkedDirty = false;
                         r->value = DomString();
                         r->selectedIndex = -1;
+                        if (e->hasTag(names::select))
+                            for (Node* n = e->firstChild(); n; n = n->traverseNext(e))
+                                if (Element* o = toElement(n); o && o->hasTag(names::option) && o->rareIfExists())
+                                    o->rare().checkedDirty = false;
                         e->setState(StateChecked, e->hasAttribute(names::checked));
                         e->document().stateChanged(*e);
                     }

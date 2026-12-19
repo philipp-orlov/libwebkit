@@ -716,22 +716,17 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         Rect rect;
         const LayoutBox* list = focusTarget->box;
         if (list->first && list->first->h > 0 && elementRect(*focusTarget, rect)) {
-            const int row = int(std::floor((cy + pageScrollY - rect.y - list->border[0]) / list->first->h));
+            const ElementRare* scrolled = focusTarget->rareIfExists();
+            const int row = int(std::floor((cy + pageScrollY - rect.y - list->border[0] + (scrolled ? scrolled->scrollTop : 0)) / list->first->h));
             int at = 0, index = 0;
             for (Node* n = focusTarget->firstChild(); n; n = n->traverseNext(focusTarget)) {
                 const Element* o = toElement(n);
                 const bool option = o && o->hasTag(names::option);
                 if (!option && !(o && o->hasTag(names::optgroup)))
                     continue;
-                if (at++ == row && option && index != selectedIndexOf(*focusTarget)) {
-                    Ref<Element> keep(focusTarget);
-                    ElementRare& r = keep->rare();
-                    r.selectedIndex = index;
-                    r.valueDirty = true;
-                    keep->document().stateChanged(*keep);
-                    fireInput(*keep, "", std::string());
-                    if (gen == generation_)
-                        fireChange(*keep);
+                if (at++ == row && option && !o->hasAttribute(names::disabled)) {
+                    // (With the command key: this option more or less. With the shift key: all from the last one to it.)
+                    selectInList(*focusTarget, index, modifiers & ModifierMeta, modifiers & ModifierShift);
                     break;
                 }
                 index += option;
@@ -1040,6 +1035,60 @@ void Page::chooseOption(Element& select)
     });
 }
 
+void Page::selectInList(Element& select, int index, bool toggle, bool extend)
+{
+    Ref<Element> keep(&select);
+    std::vector<Element*> options = selectOptions(select);
+    if (index < 0 || index >= int(options.size()))
+        return;
+    ElementRare& r = select.rare();
+    bool changed = false;
+    if (!select.hasAttribute(names::multiple)) {
+        changed = index != selectedIndexOf(select);
+        r.selectedIndex = index;
+    } else {
+        // (selectedIndex is the option that a range starts from.)
+        const int anchor = extend && r.valueDirty && r.selectedIndex >= 0 ? r.selectedIndex : index;
+        for (int i = 0; i < int(options.size()); ++i) {
+            Element& o = *options[std::size_t(i)];
+            const bool was = optionSelected(o);
+            const bool now = toggle && !extend ? (i == index ? !was : was) : i >= std::min(anchor, index) && i <= std::max(anchor, index);
+            if (now != was)
+                changed = true;
+            setOptionSelected(o, now);
+        }
+        r.selectedIndex = anchor;
+    }
+    r.valueDirty = true;
+    // The row of the option shows.
+    if (const LayoutBox* list = select.box; list && list->first && list->first->h > 0 && list->style->listRows) {
+        int row = 0, at = 0;
+        for (Node* n = select.firstChild(); n; n = n->traverseNext(&select)) {
+            const Element* o = toElement(n);
+            const bool option = o && o->hasTag(names::option);
+            if (!option && !(o && o->hasTag(names::optgroup)))
+                continue;
+            if (option && at++ == index)
+                break;
+            ++row;
+        }
+        const float rowHeight = list->first->h, top = float(row) * rowHeight;
+        const float port = list->h - list->border[0] - list->border[2] + 1;  // (the box ends 1 px before the end of its last row)
+        const float to = std::max(std::min(r.scrollTop, top), top + rowHeight - port);
+        if (to != r.scrollTop) {
+            r.scrollTop = std::max(0.f, to);
+            elementScrolled(select);
+        }
+    }
+    select.document().stateChanged(select);
+    if (!changed)
+        return;
+    const std::uint64_t gen = generation_;
+    fireInput(select, "", std::string());
+    if (gen == generation_)
+        fireChange(select);
+}
+
 void Page::resetForm(Element& form)
 {
     Ref<Event> ev(new Event(names::reset));
@@ -1052,6 +1101,10 @@ void Page::resetForm(Element& form)
             r->checkedDirty = false;
             r->selectedIndex = -1;
             r->caret = r->selectionStart = r->selectionEnd = 0;
+            if (e->hasTag(names::select))
+                for (Element* o : selectOptions(*e))
+                    if (ElementRare* state = o->rareIfExists())
+                        state->checkedDirty = false;
             e->setState(StateChecked, e->hasAttribute(names::checked));
             e->document().stateChanged(*e);
         }
@@ -1358,19 +1411,15 @@ bool Page::keyDown(const KeyEventInfo& key)
                 fireChange(*range);
             handled = true;
         } else if (focused_ && focused_->hasTag(names::select) && (k == "ArrowUp" || k == "ArrowDown")) {
-            Element& select = *focused_;
-            const int count = int(selectOptions(select).size());
-            const int now = selectedIndexOf(select);
+            Ref<Element> select(focused_);
+            const int count = int(selectOptions(*select).size());
+            // (A list for many options goes on from the option that was chosen last.)
+            const bool multiple = select->hasAttribute(names::multiple);
+            const ElementRare* r = select->rareIfExists();
+            const int now = multiple && r && r->valueDirty ? r->selectedIndex : selectedIndexOf(*select);
             const int next = std::clamp(now + (k == "ArrowDown" ? 1 : -1), 0, std::max(0, count - 1));
-            if (count && next != now) {
-                ElementRare& r = select.rare();
-                r.selectedIndex = next;
-                r.valueDirty = true;
-                select.document().stateChanged(select);
-                fireInput(select, "", std::string());
-                if (gen == generation_)
-                    fireChange(select);
-            }
+            if (count && next != now)
+                selectInList(*select, next, false, false);
             handled = true;
         } else if (!field) {
             // The page scrolls.

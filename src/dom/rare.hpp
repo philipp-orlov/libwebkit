@@ -58,4 +58,19 @@ struct ElementRare
     bool parserInserted = false;
 };
 
+/// An <option> of a select with `multiple` is selected: as the user or a script last set it (`checked` holds it),
+/// else by its attribute. (A select for one option keeps the index of its option, ElementRare::selectedIndex.)
+inline bool optionSelected(const Element& option)
+{
+    const ElementRare* r = option.rareIfExists();
+    return r && r->checkedDirty ? r->checked : option.hasAttribute(names::selected);
+}
+
+inline void setOptionSelected(Element& option, bool on)
+{
+    ElementRare& r = option.rare();
+    r.checked = on;
+    r.checkedDirty = true;
+}
+
 }  // namespace webkit

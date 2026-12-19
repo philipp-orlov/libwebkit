@@ -4193,8 +4193,12 @@ struct StyleResolver::Impl
                 }
                 size = std::min(size * 10 + (ch - '0'), 1000L);
             }
-            if (size > 1 || element.hasAttribute(names::multiple))
+            if (size > 1 || element.hasAttribute(names::multiple)) {
                 s.listRows = std::uint16_t(size > 0 ? size : 4);
+                // (The rows scroll in the box; a long row is cut.)
+                s.overflowX = Overflow::Hidden;
+                s.overflowY = Overflow::Auto;
+            }
         }
         if (!pseudo && element.isHtml() && element.hasTag(names::select) && !s.appearanceNone && !s.listRows) {
             const float arrow = s.controlStyled ? std::ceil(5 * s.fontSize / 11 + 16) : s.fontSize < 11 ? 24.f : s.fontSize < 16 ? 23.f : 26.f;

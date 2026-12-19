@@ -1482,6 +1482,57 @@ int main()
         CHECK_EQ(passes("#a { width: calc(10vw + 10px) }", 600), "1 1 \"70 rgb(0, 0, 0)\"");
     }
     {
+        // A list box for many options: a click selects one option, with the command key one more, with the shift key
+        // all up to it; the wheel scrolls the rows, and a click then finds the row that shows.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<body style='margin:0'><form id=f><select id=s name=n multiple size=4 style='margin:0'>"
+                                "<option>a<option selected>b<option>c<option>d<option>e<option>f<option>g<option>h</select></form>"
+                                "<script>var log = []; s.onchange = () => log.push([...s.selectedOptions].map(o => o.value).join(''));</script>",
+                                base + "/listbox");
+        });
+        const float row = float(std::atof(eval(view, "(s.clientHeight + 1) / 4").c_str()));  // (no line under the last row)
+        CHECK(row > 5);
+        const auto click = [&](float rowIndex, int modifiers) {
+            // (At the left: the scroll bar of the list is at the right.)
+            view.mouseDown(6, 2 + row * rowIndex + row / 2, MouseButton::Left, 1, modifiers);
+            view.mouseUp(6, 2 + row * rowIndex + row / 2, MouseButton::Left, 1, modifiers);
+        };
+        const char* state = "[...s.selectedOptions].map(o => o.value).join('') + ' ' + s.selectedIndex + ' ' + s.value + ' ' + log.length";
+        CHECK_EQ(eval(view, state), std::string("\"b 1 b 0\""));
+        click(0, 0);
+        CHECK_EQ(eval(view, state), std::string("\"a 0 a 1\""));
+        click(2, ModifierMeta);
+        CHECK_EQ(eval(view, state), std::string("\"ac 0 a 2\""));
+        click(0, ModifierMeta);
+        CHECK_EQ(eval(view, state), std::string("\"c 2 c 3\""));
+        click(1, 0);
+        click(3, ModifierShift);
+        CHECK_EQ(eval(view, state), std::string("\"bcd 1 b 5\""));
+        CHECK_EQ(eval(view, "s.options[2].selected + ' ' + s.options[0].selected + ' ' + s.querySelectorAll(':checked').length"),
+                 std::string("\"true false 3\""));
+        // The rows scroll under the wheel: the first row that shows is then another option.
+        view.scrollWheel(6, 10, 0, row * 2);
+        CHECK_EQ(eval(view, "s.scrollTop == (s.clientHeight + 1) / 2"), std::string("true"));
+        click(0, 0);
+        CHECK_EQ(eval(view, state), std::string("\"c 2 c 6\""));
+        // The arrow keys go on from there, and the list scrolls with them.
+        KeyEventInfo down;
+        down.key = down.code = "ArrowDown";
+        for (int i = 0; i < 5; ++i)
+            view.keyDown(down);
+        CHECK_EQ(eval(view, state), std::string("\"h 7 h 11\""));
+        CHECK_EQ(eval(view, "s.scrollTop >= s.scrollHeight - s.clientHeight - 1"), std::string("true"));
+        // A script sets the state of each option; a reset of the form gives the attributes back their say.
+        CHECK_EQ(eval(view, "s.options[0].selected = true; s.options[7].selected = false; " + std::string(state)), std::string("\"a 0 a 11\""));
+        CHECK_EQ(eval(view, "f.reset(); " + std::string(state)), std::string("\"b 1 b 11\""));
+    }
+    {
         // The damage: what a view draws again. And a fixed box stays in the viewport for the script and the pointer too.
         WebViewConfiguration cfg;
         cfg.platform = &platform::headlessPlatform();
