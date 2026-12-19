@@ -254,6 +254,7 @@ private:
     {
         Ref<Element> element;
         std::unique_ptr<Page> page;
+        bool loading = false;  ///< its document loads, and the load event of this page waits for it
     };
     void startFrame(Element& iframe);
     bool initialBlank_ = false;  ///< (a frame) the empty document it has until its own comes loads now: no load event
@@ -263,8 +264,11 @@ private:
     void dropFrames(bool all);
     /// Give each frame the size of its element's content box.
     void sizeFrames();
-    /// (A frame) its document loaded or failed: the load event of its element.
+    /// (A frame) its document loaded or failed: the load event of its element. The event of a frame with an empty
+    /// document (no src, about:blank) comes at once, as in Safari; that of another document in a later task.
     void frameDone();
+    /// The load event of the element of a frame; the load event of this page waits for it no more.
+    void frameLoaded(Element& owner);
     /// Start the lazy frames (loading=lazy) that came near the viewport.
     void startLazyFrames();
     bool nearViewport(const Element& element);

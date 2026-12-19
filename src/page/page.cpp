@@ -2840,6 +2840,12 @@ void Page::startFrame(Element& iframe)
         if (bindings_)
             bindings_->framesChanged(frames_.size());
     }
+    // The load event of this page waits for the frame.
+    for (Frame& f : frames_)
+        if (f.page.get() == page && !f.loading && !loadFired_) {
+            f.loading = true;
+            ++pending_;
+        }
     if (iframe.hasAttribute(names::srcdoc)) {
         page->loadHtml(std::string(iframe.attribute(names::srcdoc)), doc_->url);
     } else if (url.valid && url.scheme != "javascript" && url.href() != "about:blank") {
@@ -2861,6 +2867,8 @@ void Page::dropFrames(bool all)
     bool dropped = false;
     for (auto it = frames_.begin(); it != frames_.end();) {
         if (all || !it->element->isConnected() || &it->element->document() != doc_.get()) {
+            if (it->loading && !all)
+                --pending_;
             if (mouseFrame_ == it->page.get())
                 mouseFrame_ = nullptr;
             if (hoverFrame_ == it->page.get())
@@ -2877,8 +2885,10 @@ void Page::dropFrames(bool all)
             bindings_->framesChanged(frames_.size());
         auto alive = alive_;
         platform_.runLoop().post([this, alive] {
-            if (*alive)
-                droppedFrames_.clear();
+            if (!*alive)
+                return;
+            droppedFrames_.clear();
+            checkLoadComplete();  // (a frame that loaded is gone)
         });
     }
 }
@@ -2922,12 +2932,32 @@ void Page::frameDone()
         return;
     Page* parent = parent_;
     Ref<Element> owner(owner_);
+    if (doc_ && doc_->url.href() == "about:blank" && !loading) {
+        parent->frameLoaded(*owner);
+        return;
+    }
     auto alive = parent->alive_;
     const std::uint64_t gen = parent->generation_;
     platform_.runLoop().post([parent, owner, alive, gen] {
         if (*alive && gen == parent->generation_ && parent->frameOf(*owner))
-            parent->fireSimpleEvent(*owner, "load");
+            parent->frameLoaded(*owner);
     });
+}
+
+void Page::frameLoaded(Element& owner)
+{
+    Ref<Element> keep(&owner);
+    const std::uint64_t gen = generation_;
+    fireSimpleEvent(owner, "load");
+    if (gen != generation_)
+        return;
+    for (Frame& f : frames_)
+        if (f.element.get() == keep.get() && f.loading) {
+            f.loading = false;
+            --pending_;
+            checkLoadComplete();
+            return;
+        }
 }
 
 }  // namespace webkit

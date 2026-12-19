@@ -219,7 +219,8 @@ int main()
     });
     server.onGet("/framed", [](http::HttpContext& c) {
         c.text("<body style='margin:0'><iframe id=f src='/inner' style='border:0;width:200px;height:100px'></iframe>"
-               "<script>window.loads = 0; f.onload = () => loads++;</script>",
+               "<script>window.loads = 0; window.order = []; f.onload = () => { loads++; order.push('frame'); };"
+               " addEventListener('load', () => order.push('window'));</script>",
                "text/html");
     });
     server.onGet("/talk", [](http::HttpContext& c) {
@@ -1110,6 +1111,12 @@ int main()
         runUntil([&] { return eval(view, "loads") == "1"; }, 2000);
         runUntil([] { return false; }, 100);
         CHECK_EQ(eval(view, "loads"), std::string("1"));
+        // The load event of the window waits for the frame. A frame with an empty document fires its load event when
+        // it goes into the document.
+        CHECK_EQ(eval(view, "order.join()"), std::string("\"frame,window\""));
+        CHECK_EQ(eval(view, "const q = document.createElement('iframe'); let n = 0; q.onload = () => n++; document.body.append(q);"
+                            " const got = n + ' ' + q.contentDocument.URL; q.remove(); got"),
+                 std::string("\"1 about:blank\""));
         view.mouseDown(10, 10);
         view.mouseUp(10, 10);
         CHECK(runUntil([&] { return painted("clicked 200"); }, 2000));
