@@ -133,7 +133,10 @@ if(APPLE)
         src/platform/mac/media_mac.mm
         src/platform/mac/view_mac.mm)
 elseif(WIN32)
-    list(APPEND WEBKIT_SOURCES src/platform/windows/platform_windows.cpp)
+    list(APPEND WEBKIT_SOURCES
+        src/platform/windows/platform_windows.cpp
+        src/platform/windows/draw_windows.cpp
+        src/platform/windows/canvas_windows.cpp)
 else()
     list(APPEND WEBKIT_SOURCES src/platform/linux/platform_linux.cpp)
 endif()
@@ -152,6 +155,8 @@ if(APPLE)
     target_link_libraries(webkit PUBLIC "-framework Cocoa" "-framework CoreText" "-framework CoreGraphics"
         "-framework ImageIO" "-framework QuartzCore" "-framework IOSurface" "-framework AVFoundation" "-framework CoreMedia"
         "-framework CoreVideo" "-framework VideoToolbox")
+elseif(WIN32)
+    target_link_libraries(webkit PUBLIC d2d1 d3d11 dxgi dxguid dwrite windowscodecs ole32 user32)
 endif()
 
 if(WEBKIT_BUILD_TESTS AND BUILD_TESTING)
