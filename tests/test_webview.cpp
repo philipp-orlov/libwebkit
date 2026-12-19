@@ -254,6 +254,9 @@ int main()
         const auto& h = c.request().headers;
         c.text("res " + std::string(h.get("cookie")) + "|" + std::string(h.get("sec-fetch-dest")) + "|" + std::string(h.get("referer")));
     });
+    // What tracking parameters do: a redirect to an address with one, and the query that a request arrived with.
+    server.onGet("/track-redirect", [](http::HttpContext& c) { c.status(302).header("Location", "/track?a=1&gclid=5&b=2").text(""); });
+    server.onGet("/track", [](http::HttpContext& c) { c.text("query " + std::string(c.request().queryString), "text/html"); });
     std::thread serverThread([&] { server.run(); });
     for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1550,6 +1553,32 @@ int main()
         std::sort(got.begin(), got.end());
         CHECK_EQ(got.size() == 3 ? got[0] + ";" + got[1] + ";" + got[2] : std::string(),
                  std::string("0 network error http://127.0.0.1:1/none;200 text/plain res |image|;text/plain a b"));
+    }
+    {
+        // Tracking parameters: a navigation of the main frame loses them (a load of the application, a link, a redirect).
+        // A form submission and a subresource keep theirs.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track?x=1&utm_source=n&fbclid=abc&y=2#f")); });
+        CHECK_EQ(view.url(), base + "/track?x=1&y=2#f");
+        CHECK_EQ(eval(view, "document.body.textContent"), std::string("\"query x=1&y=2\""));
+        loadAndWait(view, d, [&] { eval(view, "document.body.innerHTML = '<a id=tl href=\"/track?fbclid=1\">x</a>'; tl.click(); 0"); });
+        CHECK_EQ(view.url(), base + "/track");
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track-redirect")); });
+        CHECK_EQ(view.url(), base + "/track?a=1&b=2");
+        loadAndWait(view, d, [&] {
+            eval(view, "document.body.innerHTML = '<form id=tf action=/track><input name=utm_source value=n><input name=q value=1></form>'; tf.submit(); 0");
+        });
+        CHECK_EQ(view.url(), base + "/track?utm_source=n&q=1");
+        eval(view, "window.tr = ''; fetch('/track?gclid=7').then(r => r.text()).then(t => { tr = t }); 0");
+        runUntil([&] { return eval(view, "tr") != "\"\""; }, 2000);
+        CHECK_EQ(eval(view, "tr"), std::string("\"query gclid=7\""));
+        CHECK_EQ(removeTrackingParameters(base + "/p?x=1&utm_source=n"), base + "/p?x=1");
+        CHECK_EQ(removeTrackingParameters("not a url?gclid=1"), std::string("not a url?gclid=1"));
     }
     {
         // countMatches counts what findString finds: the text of the boxes (not of a hidden element), each place where a

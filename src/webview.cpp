@@ -14,12 +14,19 @@
 #endif
 
 #include "net/cookies.hpp"
+#include "net/tracking_params.hpp"
 #include "page/page.hpp"
 #include "webkit/webkit.hpp"
 
 namespace webkit {
 
 const char* version() { return "0.1.0"; }
+
+std::string removeTrackingParameters(const std::string& url)
+{
+    Url parsed = Url::parse(url);
+    return parsed.valid && removeTrackingParameters(parsed) ? parsed.href() : url;
+}
 
 // ------------------------------------------------------------------------------------- back-forward list ---
 

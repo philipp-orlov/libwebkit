@@ -14,6 +14,7 @@
 #include "base/string.hpp"
 #include "dom/selector_query.hpp"
 #include "net/cookies.hpp"
+#include "net/tracking_params.hpp"
 #include "paint/painter.hpp"
 #include "style/resolver.hpp"
 #include "svg/svg.hpp"
@@ -353,6 +354,10 @@ void Page::startNavigation(URLRequest request, NavigationType type, bool replace
         }
         return;
     }
+    // A navigation of the main frame loses the parameters that track a click. A form keeps what its fields say.
+    const bool form = type == NavigationType::FormSubmitted || type == NavigationType::FormResubmitted;
+    if (!parent_ && !form)
+        removeTrackingParameters(url);
     request.url = url.href();
     navigation = Navigation{++ids, request.url};
     NavigationAction action;
@@ -456,6 +461,7 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
     else if ((!doc_ || replaceBlank_) && parent_ && parent_->doc_ && parent_->doc_->url.isHttp())
         rq.referrer = parent_->doc_->url.withoutFragment();  // (the first load of a frame)
     rq.credentials = true;
+    rq.navigation = !parent_ && type != NavigationType::FormSubmitted && type != NavigationType::FormResubmitted;
     rq.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
     // Fetch metadata of a navigation. The site is "none" for a load that the host starts; with no list of public
     // suffixes, another host of the same site counts as cross-site.

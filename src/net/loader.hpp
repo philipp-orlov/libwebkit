@@ -32,6 +32,7 @@ struct ResourceRequest
     std::string body;
     std::string referrer;
     bool credentials = true;  ///< send and store cookies
+    bool navigation = false;  ///< a navigation of the main frame: a redirect loses its tracking parameters
     int timeoutMs = 60000;
 };
 

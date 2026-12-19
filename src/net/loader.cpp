@@ -22,6 +22,7 @@
 
 #include "base/string.hpp"
 #include "net/cookies.hpp"
+#include "net/tracking_params.hpp"
 #include "webkit/platform.hpp"
 
 namespace webkit {
@@ -499,6 +500,8 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
             if ((s == 301 || s == 302 || s == 303 || s == 307 || s == 308) && !location.empty() &&
                 ex->redirects < kMaxRedirects) {
                 Url next = Url::parse(location, &ex->request.url);
+                if (ex->request.navigation)
+                    removeTrackingParameters(next);
                 if (next.valid && next.isHttp()) {
                     ++ex->redirects;
                     if (s == 303 || ((s == 301 || s == 302) && ex->request.method == "POST")) {

@@ -1105,7 +1105,7 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
         add(@"Open Link in New Tab", @selector(openLinkInNewTab:), link);
         add(@"Open Link in New Window", @selector(openLinkInNewWindow:), link);
         [menu addItem:NSMenuItem.separatorItem];
-        add(@"Copy Link", @selector(copyText:), link);
+        add(@"Copy Link", @selector(copyText:), ns(removeTrackingParameters(str(link))));
     }
     if (selection.length) {
         if (menu.numberOfItems)

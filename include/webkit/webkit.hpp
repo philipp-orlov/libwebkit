@@ -533,6 +533,10 @@ private:
     void* nativeView_ = nullptr;
 };
 
+/// `url` without the query parameters whose only purpose is to track a click (fbclid, gclid, utm_..., and others). The
+/// view does this itself for the navigations of its main frame; an application can use it for an address that it copies.
+std::string removeTrackingParameters(const std::string& url);
+
 /// The version of the library ("0.1.0").
 const char* version();
 

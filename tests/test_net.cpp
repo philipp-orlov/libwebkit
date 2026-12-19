@@ -15,6 +15,7 @@
 
 #include "net/cookies.hpp"
 #include "net/loader.hpp"
+#include "net/tracking_params.hpp"
 #include "webkit/platform.hpp"
 
 #include "check.hpp"
@@ -166,6 +167,20 @@ int main()
 #endif
     CHECK_EQ(results[7], "302 text/plain ");  // too many redirects: the last response
     CHECK_EQ(cookies.get(Url::parse(base + "/"), true), "a=1");
+    // The tracking parameters go out of a query; the others keep their order.
+    auto clean = [](const char* text) {
+        Url url = Url::parse(text);
+        removeTrackingParameters(url);
+        return url.href();
+    };
+    CHECK_EQ(clean("https://a.test/p?x=1&utm_source=n&fbclid=abc&y=2"), "https://a.test/p?x=1&y=2");
+    CHECK_EQ(clean("https://a.test/p?utm_source=n&gclid=5#top"), "https://a.test/p#top");
+    CHECK_EQ(clean("https://a.test/p?fbclid=abc&x=1"), "https://a.test/p?x=1");
+    CHECK_EQ(clean("https://a.test/p?x=1&msclkid"), "https://a.test/p?x=1");
+    CHECK_EQ(clean("https://a.test/p?x=utm_source&myfbclid=1&UTM_source=2"), "https://a.test/p?x=utm_source&myfbclid=1&UTM_source=2");
+    CHECK_EQ(clean("https://a.test/p?a=1&&b=2"), "https://a.test/p?a=1&&b=2");
+    CHECK_EQ(clean("https://a.test/p"), "https://a.test/p");
+    CHECK_EQ(clean("file:///tmp/x.html?gclid=1"), "file:///tmp/x.html?gclid=1");
     CHECK_EQ(decodeText("<meta charset=windows-1252>\x93q\x94", "", true), "<meta charset=windows-1252>\xE2\x80\x9Cq\xE2\x80\x9D");
     CHECK_EQ(decodeText(std::string_view("\xFF\xFEh\0i\0", 6), "", false), "hi");
     return check::finish("net");
