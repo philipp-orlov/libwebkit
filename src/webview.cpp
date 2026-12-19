@@ -359,6 +359,14 @@ bool WebView::hasOnlySecureContent() const
     return doc && doc->url.scheme == "https" && !page_->showedInsecureContent();
 }
 
+WebView::TLSInfo WebView::tlsInfo() const
+{
+    Document* doc = page_->currentDocument();
+    if (!doc || doc->url.scheme != "https")
+        return TLSInfo();
+    return TLSInfo{page_->tlsVersion(), page_->tlsIssuer()};
+}
+
 void WebView::evaluateJavaScript(const std::string& source, std::function<void(const std::string&, const Error*)> completion)
 {
     page_->evaluate(source, std::move(completion));

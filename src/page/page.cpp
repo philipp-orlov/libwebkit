@@ -496,7 +496,8 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
         auto response = std::make_shared<ResourceResponse>(std::move(r));
         if (response->status == 0) {
             const std::string& m = response->error;
-            const int code = m.find("resolve") != std::string::npos || m.find("host") != std::string::npos ? ErrorCannotFindHost
+            const int code = m.rfind("certificate verify failed", 0) == 0 ? ErrorCertificate
+                             : m.find("resolve") != std::string::npos || m.find("host") != std::string::npos ? ErrorCannotFindHost
                              : m.find("timed out") != std::string::npos || m.find("timeout") != std::string::npos ? ErrorTimedOut
                                                                                                                    : ErrorNetwork;
             fail(Error{code, "NSURLErrorDomain", m.empty() ? std::string("The network connection was lost.") : m, navigation.url}, true);
@@ -554,6 +555,7 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
                 shownMime = "text/html";
             }
             commitReferrer_ = response->referrer;
+            commitTls_ = {response->tlsVersion, response->tlsIssuer};
             commitCsp_.clear();
             for (const auto& h : response->headers)
                 if (equalsIgnoringCase(h.first, "content-security-policy"))
@@ -669,6 +671,8 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
     doc_->referrer = std::move(commitReferrer_);
     doc_->referrerPolicy = commitReferrerPolicy_;
     commitReferrer_.clear();
+    tls_ = std::move(commitTls_);
+    commitTls_ = {};
     commitReferrerPolicy_ = ReferrerPolicy::Default;
     doc_->contentType = mimeType;
     doc_->page = this;

@@ -46,6 +46,7 @@ struct Delegate final : NavigationDelegate, UIDelegate
     std::vector<std::string> events;
     int finished = 0;
     std::string alerts;
+    std::string lastError;  ///< the description of the last failed navigation
     bool blockEvil = true;
 
     void decidePolicyForNavigationAction(WebView&, const NavigationAction& action,
@@ -64,6 +65,7 @@ struct Delegate final : NavigationDelegate, UIDelegate
     void didFailProvisionalNavigation(WebView&, const Navigation&, const Error& e) override
     {
         events.push_back("fail " + std::to_string(e.code));
+        lastError = e.description;
         ++finished;
     }
     void runJavaScriptAlertPanel(WebView&, const std::string& message, std::function<void()> done) override
@@ -378,6 +380,36 @@ int main()
     for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     const std::string base = "http://127.0.0.1:" + std::to_string(server.boundPort());
+    // A server with https only and a self-signed certificate (for localhost and 127.0.0.1; a key for tests only).
+    http::ServerConfig tlsConfig;
+    tlsConfig.host = "127.0.0.1";
+    tlsConfig.ioThreads = 1;
+    tlsConfig.httpEnabled = false;
+    tlsConfig.tls = http::TlsConfig{};
+    tlsConfig.tls->port = 0;
+    tlsConfig.tls->certificatePem =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBmzCCAUGgAwIBAgIUfSg0+ngwDjkOSR5P2y70jpubqMowCgYIKoZIzj0EAwIw\n"
+        "FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIxOTA4MDAyMFoYDzIxMjYxMTI1\n"
+        "MDgwMDIwWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO\n"
+        "PQMBBwNCAASIFDUPGSzVzqFDuQ9L61Ew24L6dpnQM+nd/cpiAzvKSyHcyZbYeZD0\n"
+        "0VoK+ON20/maEDbBmZerfWfDm5rGrWO4o28wbTAdBgNVHQ4EFgQU4+L0VYhA7ZPY\n"
+        "YvM6NTflgN/OGJgwHwYDVR0jBBgwFoAU4+L0VYhA7ZPYYvM6NTflgN/OGJgwDwYD\n"
+        "VR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwCgYIKoZI\n"
+        "zj0EAwIDSAAwRQIhAJMgXXCqcMuCyrZ3+Pjw/t6zrPHC6Qw3elVx0RcHv4E7AiBk\n"
+        "80zUDwElwwo5WEyeVXt6+7oJVL5sEZKIjYNXLyWznA==\n"
+        "-----END CERTIFICATE-----\n";
+    tlsConfig.tls->privateKeyPem =
+        "-----BEGIN PRIVATE KEY-----\n"
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg1LG+1/MuLRP+SDtA\n"
+        "UDQmMxEmZEcbuOrcV7azMr9b/lmhRANCAASIFDUPGSzVzqFDuQ9L61Ew24L6dpnQ\n"
+        "M+nd/cpiAzvKSyHcyZbYeZD00VoK+ON20/maEDbBmZerfWfDm5rGrWO4\n"
+        "-----END PRIVATE KEY-----\n";
+    http::Server tlsServer(tlsConfig);
+    tlsServer.onGet("/", [](http::HttpContext& c) { c.text("<p>secure</p>", "text/html"); });
+    std::thread tlsThread([&] { tlsServer.run(); });
+    for (int i = 0; i < 500 && tlsServer.boundTlsPort() == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
     const std::filesystem::path dataDir = std::filesystem::temp_directory_path() / ("webkit-test-" + std::to_string(::getpid()));
     {
@@ -1751,6 +1783,21 @@ int main()
         CHECK(csp::directive("frame-ancestors", "frame-ancestors", sources) && sources.empty());
     }
     {
+        // A certificate that the system does not trust: the navigation fails with ErrorCertificate and says why. A page
+        // with no https has no TLS facts.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        loadAndWait(view, d, [&] { view.load(URLRequest("https://127.0.0.1:" + std::to_string(tlsServer.boundTlsPort()) + "/")); });
+        CHECK_EQ(d.events.back(), std::string("fail -1202"));
+        CHECK(d.lastError.find("self-signed") != std::string::npos);
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/ref-policy")); });
+        CHECK(view.tlsInfo().version.empty() && view.tlsInfo().issuer.empty());
+    }
+    {
         // Storage is in parts by the site of the top page: a frame of origin C in a page of A does not see what the
         // frame of C in a page of B wrote. (A: 127.0.0.1, B: 0.0.0.0, C: localhost.)
         WebViewConfiguration cfg;
@@ -2220,6 +2267,8 @@ int main()
             found += view.findString("find") ? 1 : 0;
         CHECK(found == 3);
     }
+    tlsServer.stop();
+    tlsThread.join();
     server.stop();
     serverThread.join();
     {

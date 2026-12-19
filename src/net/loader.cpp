@@ -530,6 +530,8 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
             r.statusText = std::move(head.reason);
             r.headers = std::move(head.headers);
             r.url = ex->request.url;
+            r.tlsVersion = std::move(head.tlsInfo.version);
+            r.tlsIssuer = std::move(head.tlsInfo.issuer);
             ex->encoding.clear();
             for (const auto& h : r.headers) {
                 if (ex->request.credentials && equalsIgnoringCase(h.first, "set-cookie"))

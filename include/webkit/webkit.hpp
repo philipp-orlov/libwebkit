@@ -67,6 +67,7 @@ enum ErrorCode : int
     ErrorTimedOut = -1001,
     ErrorNetwork = -1005,
     ErrorBadURL = -1000,
+    ErrorCertificate = -1202,       ///< as NSURLErrorServerCertificateUntrusted: the description says why
     ErrorCannotShowMIMEType = 100,  ///< as WebKitErrorCannotShowMIMEType
     ErrorFrameLoadInterrupted = 102,
     ErrorJavaScript = 4,            ///< as WKErrorJavaScriptExceptionOccurred
@@ -458,6 +459,13 @@ public:
     bool isLoading() const;
     double estimatedProgress() const;
     bool hasOnlySecureContent() const;
+    /// The connection of the page: the TLS version and the issuer of the server's certificate. Empty without https.
+    struct TLSInfo
+    {
+        std::string version;  ///< "TLSv1.3"
+        std::string issuer;   ///< the organization (or else the common name) of the issuer
+    };
+    TLSInfo tlsInfo() const;
     std::function<void(WebView&)> onChange;
 
     // Script.

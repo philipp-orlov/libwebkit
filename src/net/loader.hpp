@@ -56,6 +56,8 @@ struct ResourceResponse
     std::string body;        ///< without its content encoding
     std::string error;       ///< a network error, when status is 0
     std::string referrer;    ///< the Referer that the last request had
+    std::string tlsVersion;  ///< https: the TLS version of the connection
+    std::string tlsIssuer;   ///< https: the issuer of the server's certificate
     bool redirected = false;
 
     std::string header(std::string_view name) const;

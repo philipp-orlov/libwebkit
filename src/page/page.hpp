@@ -165,6 +165,9 @@ public:
     bool runtimeCodeAllowed() override { return csp_.allowsEval(); }
     bool inlineHandlerAllowed() override { return inlineAllowed("script-src", nullptr, std::string_view(), "an event handler attribute"); }
     std::string firstParty() override;
+    /// The connection of the document (https): the TLS version and the issuer of the server's certificate.
+    const std::string& tlsVersion() const { return tls_.first; }
+    const std::string& tlsIssuer() const { return tls_.second; }
     /// The key of the storage of `origin` in this page: the site of the top page, "^", the origin.
     std::string storageKey(const std::string& origin) const;
     /// True after the document, or a frame of it, got content with http while it has https itself.
@@ -394,6 +397,8 @@ private:
     bool baseRefused_ = false;                          ///< the console has the message about a <base> that is refused
     std::optional<ReferrerPolicy> navigationReferrerPolicy_;  ///< of the navigation that started last (see startNavigation)
     std::string navigationFirstParty_;                        ///< and the host of the page that started it; empty: the application
+    std::pair<std::string, std::string> commitTls_;  ///< what the next committed document gets: TLS version, issuer
+    std::pair<std::string, std::string> tls_;        ///< of the document: TLS version, issuer
     std::string commitReferrer_;                              ///< what the next committed document gets: its referrer
     ReferrerPolicy commitReferrerPolicy_ = ReferrerPolicy::Default;  ///< and its Referrer-Policy header
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
