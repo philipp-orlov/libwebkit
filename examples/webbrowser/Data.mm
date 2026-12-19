@@ -416,7 +416,8 @@ std::string pageHead(const std::string& title, bool dark, const std::string& css
            ";color:" + p.text + "}a{color:" + p.link + ";text-decoration:none}" + css + "</style></head><body>";
 }
 
-/// A tile of the start page: the icon of the site (its touch icon over a letter) and its name.
+/// A tile of the start page: the icon of the site (the icon that the browser has kept, over a letter) and its name.
+/// The page makes no request: a site must not learn that the user opened a new tab.
 std::string tile(NSDictionary* entry)
 {
     static const char* colors[] = {"#ff9f0a", "#30b0c7", "#34c759", "#5856d6", "#ff375f", "#007aff", "#af52de", "#a2845e"};
@@ -426,8 +427,12 @@ std::string tile(NSDictionary* entry)
     NSURL* u = [NSURL URLWithString:entry[@"url"]];
     std::string html = "<a class=tile href=\"" + escapeHtml(str(entry[@"url"])) + "\"><div class=icon style=\"background:" +
                        colors[host.hash % 8] + "\">" + escapeHtml(str(letter));
-    if (u.host.length && [u.scheme isEqualToString:@"https"])
-        html += "<img src=\"https://" + escapeHtml(str(u.host)) + "/apple-touch-icon.png\" onerror=\"this.remove()\">";
+    if (NSImage* icon = [Favicons cachedIconForHost:u.host]) {
+        NSData* png = [[NSBitmapImageRep imageRepWithData:icon.TIFFRepresentation] representationUsingType:NSBitmapImageFileTypePNG
+                                                                                                properties:@{}];
+        if (png.length)
+            html += "<img src=\"data:image/png;base64," + str([png base64EncodedStringWithOptions:0]) + "\">";
+    }
     return html + "</div><div class=label>" + escapeHtml(str(title)) + "</div></a>";
 }
 
