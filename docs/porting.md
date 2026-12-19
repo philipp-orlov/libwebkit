@@ -24,13 +24,16 @@ The headless platform (`src/platform/headless.cpp`) has fixed font metrics: a ch
 2. A `FontBackend`:
    - `font` gives a `Font` for a family list, a size, a weight and a style. The backend keeps the fonts. The display lists point to them, so do not delete a font while a view exists.
    - `Font::measure` gives the advance of UTF-8 text. `Font::offsetForX` gives the byte offset nearest to a position.
+   - `FontDescription::features` is a list with commas: OpenType features (`ss02=1`), variations (`@wght=450`), and `!opsz` (`font-optical-sizing: none`: the optical size does not follow the font size).
+   - A family without an italic face: give the upright face its usual widths, and slant the glyphs when you draw them.
    - `registerFont` adds a web font (`@font-face`) from its file data. After this call, `font` must not give the fonts that it found before for that family.
 3. `decodeImage`: decode PNG, JPEG, GIF and WebP (and SVG if the system can). Return null if the data is not an image.
 4. `render`: draw a `DisplayList` (`include/webkit/display_list.hpp`) into an RGBA `Bitmap`. `WebView::takeSnapshot` uses it.
 5. `genericFamily`: the font family of `serif`, `sans-serif`, `monospace`, `cursive`, `fantasy` and `system-ui`.
 6. `createCanvas` (optional): give the pixels of a `<canvas>` and draw paths, text and images on them (`Canvas` in `platform.hpp`). The default gives null: the 2D context keeps its state but draws nothing. `MacCanvas` in `platform_mac.mm` is an example on Core Graphics.
 7. `createMediaPlayer` and `canPlayMedia` (optional): give a player for the file of a `<video>` or an `<audio>` element (`MediaPlayer` in `platform.hpp`). The player loads the file and plays the sound. The page reads its state and its frame on a timer (`src/page/media.cpp`); the player makes no calls into the engine. The default gives null: the elements have no source that plays. `media_mac.mm` is an example on AVFoundation.
-8. `defaultPlatform()`: return the platform of the port.
+8. `dateFormat` (optional): set this member from the user's region. It gives the formats of date and time fields (`DateFormat` in `platform.hpp`). The default is the format of the United States.
+9. `defaultPlatform()`: return the platform of the port.
 
 ## The view
 
