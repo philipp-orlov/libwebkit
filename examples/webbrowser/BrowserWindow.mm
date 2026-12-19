@@ -1357,18 +1357,9 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
         _findBar.count.stringValue = @"";
         return;
     }
-    NSData* json = [NSJSONSerialization dataWithJSONObject:text options:NSJSONWritingFragmentsAllowed error:nil];
-    const std::string script = "(function (q) { var t = ((document.body && document.body.innerText) || '').toLowerCase(), n = 0, i = 0;"
-                               " q = q.toLowerCase(); while ((i = t.indexOf(q, i)) >= 0) { n++; i += q.length; } return n; })(" +
-                               str([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]) + ")";
-    __weak BrowserWindowController* weakSelf = self;
-    self.tab.webView.evaluateJavaScript(script, [weakSelf, text](const std::string& result, const Error* error) {
-        BrowserWindowController* me = weakSelf;
-        if (!me || error || ![me->_findBar.field.stringValue isEqualToString:text])
-            return;
-        const int n = std::atoi(result.c_str());
-        me->_findBar.count.stringValue = n == 0 ? @"Not found" : (n == 1 ? @"1 match" : [NSString stringWithFormat:@"%d matches", n]);
-    });
+    // (the count of the engine: what Find Next finds, one after the other)
+    const int n = self.tab.webView.countMatches(str(text));
+    _findBar.count.stringValue = n == 0 ? @"Not found" : (n == 1 ? @"1 match" : [NSString stringWithFormat:@"%d matches", n]);
 }
 
 - (void)controlTextDidChange:(NSNotification*)notification

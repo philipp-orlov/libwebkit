@@ -104,6 +104,7 @@ public:
     void selectAll();
     std::string selectedText() const;
     bool find(const std::string& text, bool backwards, bool caseSensitive);
+    int countMatches(const std::string& text, bool caseSensitive);
 
     // ScriptHost
     Document& document() override { return *doc_; }

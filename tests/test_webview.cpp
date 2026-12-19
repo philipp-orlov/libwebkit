@@ -1550,6 +1550,27 @@ int main()
         CHECK_EQ(got.size() == 3 ? got[0] + ";" + got[1] + ";" + got[2] : std::string(),
                  std::string("0 network error http://127.0.0.1:1/none;200 text/plain res |image|;text/plain a b"));
     }
+    {
+        // countMatches counts what findString finds: the text of the boxes (not of a hidden element), each place where a
+        // match starts, without regard to case unless asked.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        view.setFrame(800, 600);
+        Delegate d;
+        view.navigationDelegate = &d;
+        loadAndWait(view, d, [&] { view.loadHTMLString("<p>Find me</p><p style='display:none'>find hidden</p><div>to find, to FIND</div><p>aaa</p>"); });
+        CHECK(view.countMatches("find") == 3);
+        CHECK(view.countMatches("find", true) == 1);
+        CHECK(view.countMatches("aa") == 2);
+        CHECK(view.countMatches("none") == 0);
+        CHECK(view.countMatches("") == 0);
+        int found = 0;
+        for (int i = 0; i < 3; ++i)
+            found += view.findString("find") ? 1 : 0;
+        CHECK(found == 3);
+    }
     server.stop();
     serverThread.join();
     {

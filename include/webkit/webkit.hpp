@@ -514,6 +514,8 @@ public:
     std::string selectedText() const;
     /// Find text in the page (a find bar): scrolls to the match and selects it. False when not found.
     bool findString(const std::string& text, bool backwards = false, bool caseSensitive = false);
+    /// The count of the matches that findString finds in the page, one after the other.
+    int countMatches(const std::string& text, bool caseSensitive = false);
 
 #if defined(__APPLE__)
     /// The NSView (an object of the class WebKitView) that shows this view, made at the first call.

@@ -429,5 +429,6 @@ void WebView::paste() { page_->paste(); }
 void WebView::selectAll() { page_->selectAll(); }
 std::string WebView::selectedText() const { return page_->selectedText(); }
 bool WebView::findString(const std::string& text, bool backwards, bool caseSensitive) { return page_->find(text, backwards, caseSensitive); }
+int WebView::countMatches(const std::string& text, bool caseSensitive) { return page_->countMatches(text, caseSensitive); }
 
 }  // namespace webkit

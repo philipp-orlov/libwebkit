@@ -1570,25 +1570,55 @@ void Page::selectAll()
     }
 }
 
+namespace {
+
+/// Where `text` is in `hay` at `from` or after it, for find and countMatches.
+bool findIn(std::string_view hay, const std::string& text, bool caseSensitive, std::size_t from, std::size_t& at)
+{
+    if (caseSensitive) {
+        at = hay.find(text, from);
+        return at != std::string_view::npos;
+    }
+    const std::string lowerHay = asciiLower(hay), lowerText = asciiLower(text);
+    at = lowerHay.find(lowerText, from);
+    return at != std::string::npos;
+}
+
+/// The text nodes that find and countMatches search, in tree order: those of an element with a box.
+std::vector<Node*> searchedTexts(Document& doc)
+{
+    std::vector<Node*> texts;
+    for (Node* n = doc.firstChild(); n; n = n->traverseNext())
+        if (n->isText())
+            if (const Element* parent = n->parentElement(); parent && parent->box)
+                texts.push_back(n);
+    return texts;
+}
+
+}  // namespace
+
+int Page::countMatches(const std::string& text, bool caseSensitive)
+{
+    if (!doc_ || text.empty())
+        return 0;
+    updateLayout();  // (the search is in the text of the boxes)
+    int count = 0;
+    for (Node* n : searchedTexts(*doc_)) {
+        const std::string_view data = static_cast<CharacterData*>(n)->data();
+        for (std::size_t at = 0; findIn(data, text, caseSensitive, at, at); ++at)
+            ++count;
+    }
+    return count;
+}
+
 bool Page::find(const std::string& text, bool backwards, bool caseSensitive)
 {
     if (!doc_ || text.empty())
         return false;
-    auto matches = [&](std::string_view hay, std::size_t from, std::size_t& at) {
-        if (caseSensitive) {
-            at = hay.find(text, from);
-            return at != std::string_view::npos;
-        }
-        const std::string lowerHay = asciiLower(hay), lowerText = asciiLower(text);
-        at = lowerHay.find(lowerText, from);
-        return at != std::string::npos;
-    };
+    updateLayout();
+    auto matches = [&](std::string_view hay, std::size_t from, std::size_t& at) { return findIn(hay, text, caseSensitive, from, at); };
     // The text nodes in tree order, from after the last match (or before it), around once.
-    std::vector<Node*> texts;
-    for (Node* n = doc_->firstChild(); n; n = n->traverseNext())
-        if (n->isText())
-            if (const Element* parent = n->parentElement(); parent && parent->box)
-                texts.push_back(n);
+    const std::vector<Node*> texts = searchedTexts(*doc_);
     if (texts.empty())
         return false;
     std::size_t start = 0;
