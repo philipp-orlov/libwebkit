@@ -632,6 +632,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         nav.set("cookieEnabled", Value(true));
         nav.set("webdriver", Value(false));
         nav.set("doNotTrack", Value::null());
+        nav.set("globalPrivacyControl", Value(true));  // (as the Sec-GPC header of the loader)
         nav.set("maxTouchPoints", Value(0));
         nav.set("pdfViewerEnabled", Value(false));
         nav.set("hardwareConcurrency", Value(4));

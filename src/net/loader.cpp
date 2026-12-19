@@ -458,6 +458,9 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
             req.headers.emplace_back("Accept-Language", "en-US,en;q=0.9");
         req.headers.emplace_back("User-Agent", userAgent);
         req.headers.emplace_back("Accept-Encoding", acceptEncoding());
+        // Global Privacy Control: the user does not allow the sale or the sharing of their data. (No DNT header: it is
+        // out of use.)
+        req.headers.emplace_back("Sec-GPC", "1");
         if (!rq.referrer.empty())
             req.headers.emplace_back("Referer", rq.referrer);
         if (rq.credentials) {
@@ -599,6 +602,7 @@ std::uint64_t Loader::openWebSocket(const Url& url, const std::vector<std::strin
     req.target = url.pathAndQuery();
     req.headers.emplace_back("Origin", origin);
     req.headers.emplace_back("User-Agent", userAgent_);
+    req.headers.emplace_back("Sec-GPC", "1");
     if (!protocols.empty()) {
         std::string list;
         for (const std::string& p : protocols)

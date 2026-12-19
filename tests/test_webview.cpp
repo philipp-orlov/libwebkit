@@ -1532,6 +1532,7 @@ int main()
         view.navigationDelegate = &d;
         loadAndWait(view, d, [&] { view.load(URLRequest(base + "/res")); });
         CHECK_EQ(eval(view, "document.body.textContent"), std::string("\"res k=v|document|\""));
+        CHECK_EQ(eval(view, "[navigator.globalPrivacyControl, navigator.doNotTrack].join()"), std::string("\"true,\""));
         std::vector<std::string> got;
         URLRequest request(base + "/res");
         request.headers.emplace_back("Sec-Fetch-Dest", "image");

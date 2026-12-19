@@ -42,6 +42,9 @@ int main()
         c.setCookie(a).setCookie(h).text("ok");
     });
     server.onGet("/echo", [](http::HttpContext& c) { c.text(std::string(c.request().headers.get("cookie"))); });
+    server.onGet("/gpc", [](http::HttpContext& c) {
+        c.text(std::string(c.request().headers.get("sec-gpc")) + "|" + std::string(c.request().headers.get("dnt")));
+    });
     server.onGet("/latin", [](http::HttpContext& c) { c.text("caf\xE9", "text/plain; charset=iso-8859-1"); });
 #ifdef WEBKIT_WITH_ZIP
     server.onGet("/gzip", [](http::HttpContext& c) {
@@ -135,6 +138,19 @@ int main()
         CHECK(live == 2);
         loader.cancelAll(0);
         CHECK(live == 0);
+    }
+    {
+        // Each request has the Global Privacy Control signal, and no DNT header.
+        Loader loader(loop, cookies);
+        std::string body;
+        ResourceRequest rq;
+        rq.url = Url::parse(base + "/gpc");
+        loader.load(std::move(rq), [&](ResourceResponse&& r) {
+            body = r.body;
+            loop.stop();
+        });
+        loop.run();
+        CHECK_EQ(body, "1|");
     }
     server.stop();
     serverThread.join();
