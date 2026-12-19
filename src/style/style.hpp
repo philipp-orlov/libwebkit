@@ -357,6 +357,10 @@ struct ComputedStyle
     Cursor cursor = Cursor::Auto;
     bool pointerEventsNone = false;
     bool scrollbarsNone = false;  ///< scrollbar-width: none, or a ::-webkit-scrollbar that has no size: no scroll bars
+    /// A rule for ::-webkit-scrollbar matches: the bars have the look of the page (ElementRare::barStyle and the
+    /// styles of the parts), they always show and they take room. The width of the vertical bar and the height of
+    /// the horizontal bar; -1: the bars of the system.
+    float scrollbarWidth = -1, scrollbarHeight = -1;
     bool nonScalingStroke = false;  ///< vector-effect: non-scaling-stroke
     bool masked = false;  ///< mask-image is not none
     const MaskStyle* mask = nullptr;  ///< the mask layer, when a mask property is set

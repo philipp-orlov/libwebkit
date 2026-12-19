@@ -112,6 +112,10 @@ struct LayoutBox
     float lastBaseline = -1;
     float scrollWidth = 0, scrollHeight = 0;  ///< the extent of the content (scroll containers)
     float stickyX = 0, stickyY = 0;           ///< how far position: sticky moved the box (in x, y)
+    /// The room of the scroll bars that take room (the bars of a page's ::-webkit-scrollbar, the bars of a system
+    /// that always shows them): the width of the vertical bar, the height of the horizontal bar. The room is a part
+    /// of padding[1] and padding[2]; the bars are between the scroll port and the border.
+    float barRight = 0, barBottom = 0;
 
     // A grid container: the used sizes of its tracks, the columns and then the rows.
     const float* gridTracks = nullptr;
@@ -158,6 +162,9 @@ struct LayoutBox
     float contentY() const { return border[0] + padding[0]; }
     float contentWidth() const { return w - border[1] - border[3] - padding[1] - padding[3]; }
     float contentHeight() const { return h - border[0] - border[2] - padding[0] - padding[2]; }
+    /// The scroll port: the padding box without the room of the scroll bars.
+    float portWidth() const { return w - border[1] - border[3] - barRight; }
+    float portHeight() const { return h - border[0] - border[2] - barBottom; }
     float marginBoxWidth() const { return w + margin[1] + margin[3]; }
     float marginBoxHeight() const { return h + margin[0] + margin[2]; }
     bool scrolls() const { return style && style->scrolls() && kind != BoxKind::Inline && kind != BoxKind::Text; }

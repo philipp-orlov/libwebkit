@@ -21,6 +21,9 @@ struct ElementRare
     // Scrolling of an element with overflow other than visible.
     float scrollLeft = 0;
     float scrollTop = 0;
+    /// overflow: auto with scroll bars that take room: the bars the last layout found necessary (1: the vertical bar,
+    /// 2: the horizontal bar). The next layout gives them room from the start.
+    std::uint8_t barRoom = 0;
 
     // Form controls: the value a user typed (input, textarea), the checked state, the selection, the caret.
     DomString value;
@@ -34,6 +37,11 @@ struct ElementRare
     const ComputedStyle* placeholderStyle = nullptr;  ///< the ::placeholder style, when a rule matches
     const ComputedStyle* thumbStyle = nullptr;        ///< the ::-webkit-slider-thumb style, when a rule matches
     const ComputedStyle* trackStyle = nullptr;        ///< the ::-webkit-slider-runnable-track style, when a rule matches
+    /// The styles of ::-webkit-scrollbar, its -thumb, its -track and its -corner, when a rule matches.
+    const ComputedStyle* barStyle = nullptr;
+    const ComputedStyle* barThumbStyle = nullptr;
+    const ComputedStyle* barTrackStyle = nullptr;
+    const ComputedStyle* barCornerStyle = nullptr;
 
     // <template>: the contents, not in the tree.
     Ref<DocumentFragment> templateContent;

@@ -907,7 +907,7 @@ void Bindings::Impl::installNodes()
                      LayoutBox* b = boxOf(e);
                      if (!b || !b->scrolls())
                          return Value::undefined();
-                     const float max = std::max(0.f, b->scrollHeight - (b->h - b->border[0] - b->border[2]));
+                     const float max = std::max(0.f, b->scrollHeight - b->portHeight());
                      e.rare().scrollTop = std::clamp(float(std::isnan(v) ? 0 : v), 0.f, max);
                      host.elementScrolled(e);
                      return Value::undefined();
@@ -930,7 +930,7 @@ void Bindings::Impl::installNodes()
                      LayoutBox* b = boxOf(e);
                      if (!b || !b->scrolls())
                          return Value::undefined();
-                     const float max = std::max(0.f, b->scrollWidth - (b->w - b->border[1] - b->border[3]));
+                     const float max = std::max(0.f, b->scrollWidth - b->portWidth());
                      e.rare().scrollLeft = std::clamp(float(std::isnan(v) ? 0 : v), 0.f, max);
                      host.elementScrolled(e);
                      return Value::undefined();
@@ -975,7 +975,7 @@ void Bindings::Impl::installNodes()
                 Rect ar;
                 if (!box || !box->scrolls() || !box->parent || !elementRect(*a, ar))
                     continue;
-                const float view = box->h - box->border[0] - box->border[2];
+                const float view = box->portHeight();
                 const float max = std::max(0.f, box->scrollHeight - view);
                 if (max <= 0)
                     continue;
@@ -1018,19 +1018,23 @@ void Bindings::Impl::installNodes()
         auto inner = [](LayoutBox* b, int axis) -> float {
             if (!b)
                 return 0;
-            return axis == 0 ? b->w - b->border[1] - b->border[3] : b->h - b->border[0] - b->border[2];
+            return axis == 0 ? b->portWidth() : b->portHeight();
         };
         accessor(p, "clientWidth", [this, elementThis, boxOf, isRoot, inner](CallInfo& c) {
             Element& e = elementThis(c);
-            if (isRoot(e))
-                return Value(double(host.viewportWidth()));
+            if (isRoot(e)) {
+                host.updateLayout();  // (the layout finds the scroll bars)
+                return Value(double(host.portWidth()));
+            }
             LayoutBox* b = boxOf(e);
             return Value(b && b->kind != BoxKind::Inline ? std::floor(double(inner(b, 0))) : 0.0);
         });
         accessor(p, "clientHeight", [this, elementThis, boxOf, isRoot, inner](CallInfo& c) {
             Element& e = elementThis(c);
-            if (isRoot(e))
-                return Value(double(host.viewportHeight()));
+            if (isRoot(e)) {
+                host.updateLayout();
+                return Value(double(host.portHeight()));
+            }
             LayoutBox* b = boxOf(e);
             return Value(b && b->kind != BoxKind::Inline ? std::floor(double(inner(b, 1))) : 0.0);
         });

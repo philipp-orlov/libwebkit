@@ -69,6 +69,9 @@ public:
     virtual float viewportWidth() = 0;
     virtual float viewportHeight() = 0;
     /// The size the page scrolls over, at least the viewport's: after updateLayout.
+    /// The viewport without the room of its scroll bars.
+    virtual float portWidth() { return viewportWidth(); }
+    virtual float portHeight() { return viewportHeight(); }
     virtual float documentWidth() { return viewportWidth(); }
     virtual float documentHeight() { return viewportHeight(); }
     virtual float scrollX() = 0;

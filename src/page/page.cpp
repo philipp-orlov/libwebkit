@@ -1943,8 +1943,21 @@ LayoutBox* Page::updateLayout()
             usesContainerQueries_ = resolver_->usesContainerQueries();
             fullStyleBytes_ = styleArena_.usedBytes();
         }
-        layoutResult = layoutDocument(*doc_, layoutArena_, platform_, viewportWidth(), viewportHeight());
+        layoutResult = layoutDocument(*doc_, layoutArena_, platform_, portWidth(), portHeight());
         ++layoutPasses;
+        // The viewport or a box with overflow: auto got or lost a scroll bar that takes room: the boxes again (at most
+        // three times; after the first, bars are only added, so that the passes end).
+        for (int bars = 0; bars < 3; ++bars) {
+            const bool viewportBars = findViewportBars(bars > 0);
+            if (!viewportBars && !layoutResult.barsChanged)
+                break;
+            layoutArena_.reset();
+            for (Node* n = doc_->firstChild(); n; n = n->traverseNextShadowIncluding())
+                if (Element* e = toElement(n))
+                    e->box = nullptr;
+            layoutResult = layoutDocument(*doc_, layoutArena_, platform_, portWidth(), portHeight(), bars > 0);
+            ++layoutPasses;
+        }
         if (!usesContainerQueries_ || !measureContainers() || pass == 2)
             break;
     }
@@ -2078,7 +2091,7 @@ bool Page::keepBoxes()
         renew(o.after, e.afterStyle);
     }
     // (A transform can change what the page and its scroll containers can scroll to.)
-    updateScrollExtents(layoutResult, viewportWidth(), viewportHeight());
+    updateScrollExtents(layoutResult, portWidth(), portHeight());
     clampScroll();
     return true;
 }
@@ -2107,8 +2120,8 @@ bool Page::measureContainers()
 
 void Page::clampScroll()
 {
-    const float maxX = std::max(0.f, layoutResult.documentWidth - viewportWidth());
-    const float maxY = std::max(0.f, layoutResult.documentHeight - viewportHeight());
+    const float maxX = std::max(0.f, layoutResult.documentWidth - portWidth());
+    const float maxY = std::max(0.f, layoutResult.documentHeight - portHeight());
     pageScrollX = std::clamp(pageScrollX, 0.f, maxX);
     pageScrollY = std::clamp(pageScrollY, 0.f, maxY);
 }
@@ -2140,7 +2153,7 @@ void Page::elementScrolled(Element& element)
 void Page::placeStickyBoxes()
 {
     if (layoutResult.root && layoutResult.hasSticky)
-        placeSticky(layoutResult.root, pageScrollX, pageScrollY, viewportWidth(), viewportHeight());
+        placeSticky(layoutResult.root, pageScrollX, pageScrollY, portWidth(), portHeight());
 }
 
 // ------------------------------------------------------------------------------------------------ scroll bars ---
@@ -2154,8 +2167,51 @@ ScrollThumbs Page::viewportThumbs()
             barX = barX && !e->style->scrollbarsNone && e->style->overflowX != Overflow::Hidden && e->style->overflowX != Overflow::Clip;
             barY = barY && !e->style->scrollbarsNone && e->style->overflowY != Overflow::Hidden && e->style->overflowY != Overflow::Clip;
         }
+    const bool styled = viewportBarOwner() != nullptr;
+    if (styled || barWidth_ > 0 || barHeight_ > 0)
+        return roomScrollbars(portWidth(), portHeight(), barWidth_, barHeight_, layoutResult.documentWidth, layoutResult.documentHeight,
+                              pageScrollX, pageScrollY, !styled);
     return scrollThumbs(viewportWidth(), viewportHeight(), layoutResult.documentWidth, layoutResult.documentHeight, pageScrollX,
                         pageScrollY, barX, barY);
+}
+
+const Element* Page::viewportBarOwner() const
+{
+    // (As in Safari: the body first, then the root.)
+    for (const Element* e : {static_cast<const Element*>(doc_->body()), static_cast<const Element*>(doc_->documentElement())})
+        if (e && e->style && e->style->scrollbarWidth >= 0)
+            return e;
+    return nullptr;
+}
+
+bool Page::findViewportBars(bool onlyAdd)
+{
+    const Element* owner = viewportBarOwner();
+    const float system = platform_.scrollbarsAlwaysShow() ? kSystemScrollbar : 0;
+    const float width = owner ? owner->style->scrollbarWidth : system, height = owner ? owner->style->scrollbarHeight : system;
+    // overflow: hidden on the root or the body takes the bar of its axis away; overflow: scroll on the root always
+    // shows it.
+    bool barX = true, barY = true, alwaysX = false, alwaysY = false;
+    for (const Element* e : {static_cast<const Element*>(doc_->documentElement()), static_cast<const Element*>(doc_->body())})
+        if (e && e->style) {
+            barX = barX && !e->style->scrollbarsNone && e->style->overflowX != Overflow::Hidden && e->style->overflowX != Overflow::Clip;
+            barY = barY && !e->style->scrollbarsNone && e->style->overflowY != Overflow::Hidden && e->style->overflowY != Overflow::Clip;
+        }
+    if (const Element* root = doc_->documentElement(); root && root->style) {
+        alwaysX = root->style->overflowX == Overflow::Scroll;
+        alwaysY = root->style->overflowY == Overflow::Scroll;
+    }
+    float w = barY && (alwaysY || layoutResult.documentHeight > portHeight() + 0.5f) ? width : 0;
+    float h = barX && (alwaysX || layoutResult.documentWidth > portWidth() + 0.5f) ? height : 0;
+    if (onlyAdd) {
+        w = std::max(w, barWidth_);
+        h = std::max(h, barHeight_);
+    }
+    if (w == barWidth_ && h == barHeight_)
+        return false;
+    barWidth_ = w;
+    barHeight_ = h;
+    return true;
 }
 
 void Page::showScrollbars(Element* owner)
@@ -2203,12 +2259,13 @@ bool Page::pressThumb(float cx, float cy, Element* under)
             return 0;
         return along < start ? -1 : along >= start + length ? 1 : 0;
     };
-    if (always || barViewport_) {
+    if (always || barViewport_ || viewportBarOwner()) {
         const ScrollThumbs t = viewportThumbs();
         if (take(t, cx, cy, nullptr))
             return true;
-        const float w = viewportWidth(), h = viewportHeight();
-        const int dy = page(t.vertical, true, cx, cy, w, h), dx = page(t.horizontal, false, cx, cy, w, h);
+        const float w = portWidth(), h = portHeight();
+        const int dy = page(t.vertical, true, cx, cy, viewportWidth(), viewportHeight());
+        const int dx = page(t.horizontal, false, cx, cy, viewportWidth(), viewportHeight());
         if (dx || dy) {
             scrollTo(pageScrollX + float(dx) * std::round(w * 0.9f), pageScrollY + float(dy) * std::round(h * 0.9f));
             showScrollbars(nullptr);
@@ -2217,16 +2274,16 @@ bool Page::pressThumb(float cx, float cy, Element* under)
     }
     for (Element* e = under; e; e = e->parentElement()) {
         Rect r;
-        if (!e->box || !e->box->scrolls() || !(always || e == barOwner_.get()) || !elementRect(*e, r))
+        if (!e->box || !e->box->scrolls() || !(always || e == barOwner_.get() || e->box->style->scrollbarWidth >= 0) || !elementRect(*e, r))
             continue;
         const LayoutBox& b = *e->box;
         const ScrollThumbs t = scrollThumbs(b);
         const float x = cx + pageScrollX - r.x, y = cy + pageScrollY - r.y;
         if (take(t, x, y, e))
             return true;
-        const float w = b.w - b.border[1] - b.border[3], h = b.h - b.border[0] - b.border[2];
-        const int dy = page(t.vertical, true, x, y, b.border[3] + w, b.border[0] + h);
-        const int dx = page(t.horizontal, false, x, y, b.border[3] + w, b.border[0] + h);
+        const float w = b.portWidth(), h = b.portHeight();
+        const int dy = page(t.vertical, true, x, y, b.w - b.border[1], b.h - b.border[2]);
+        const int dx = page(t.horizontal, false, x, y, b.w - b.border[1], b.h - b.border[2]);
         if (!dx && !dy)
             continue;
         ElementRare& rare = e->rare();
@@ -2247,13 +2304,13 @@ bool Page::pressThumb(float cx, float cy, Element* under)
 
 void Page::dragThumb(float cx, float cy)
 {
-    auto to = [&](float at, float travel, float max) { return travel > 0 ? (at - thumbGrab_ - ScrollThumbs::kMargin) / travel * max : 0; };
+    auto to = [&](float at, float travel, float max, float start) { return travel > 0 ? (at - thumbGrab_ - start) / travel * max : 0; };
     if (barViewport_) {
         const ScrollThumbs t = viewportThumbs();
         if (thumbVertical_)
-            scrollTo(pageScrollX, to(cy, t.travelY, layoutResult.documentHeight - viewportHeight()));
+            scrollTo(pageScrollX, to(cy, t.travelY, layoutResult.documentHeight - portHeight(), t.startY));
         else
-            scrollTo(to(cx, t.travelX, layoutResult.documentWidth - viewportWidth()), pageScrollY);
+            scrollTo(to(cx, t.travelX, layoutResult.documentWidth - portWidth(), t.startX), pageScrollY);
         return;
     }
     Ref<Element> e = barOwner_;
@@ -2263,10 +2320,10 @@ void Page::dragThumb(float cx, float cy)
     const LayoutBox& b = *e->box;
     const ScrollThumbs t = scrollThumbs(b);
     ElementRare& r = e->rare();
-    const float maxX = std::max(0.f, b.scrollWidth - (b.w - b.border[1] - b.border[3]));
-    const float maxY = std::max(0.f, b.scrollHeight - (b.h - b.border[0] - b.border[2]));
-    const float x = thumbVertical_ ? r.scrollLeft : std::clamp(to(cx + pageScrollX - rect.x - b.border[3], t.travelX, maxX), 0.f, maxX);
-    const float y = thumbVertical_ ? std::clamp(to(cy + pageScrollY - rect.y - b.border[0], t.travelY, maxY), 0.f, maxY) : r.scrollTop;
+    const float maxX = std::max(0.f, b.scrollWidth - b.portWidth());
+    const float maxY = std::max(0.f, b.scrollHeight - b.portHeight());
+    const float x = thumbVertical_ ? r.scrollLeft : std::clamp(to(cx + pageScrollX - rect.x - b.border[3], t.travelX, maxX, t.startX), 0.f, maxX);
+    const float y = thumbVertical_ ? std::clamp(to(cy + pageScrollY - rect.y - b.border[0], t.travelY, maxY, t.startY), 0.f, maxY) : r.scrollTop;
     if (x == r.scrollLeft && y == r.scrollTop)
         return;
     r.scrollLeft = x;
@@ -2452,8 +2509,10 @@ const DisplayList& Page::paint()
     options.scrollbarsAlways = platform_.scrollbarsAlwaysShow();
     options.scrollbarOwner = barOwner_.get();
     const ScrollThumbs thumbs = viewportThumbs();
-    if (options.scrollbarsAlways || barViewport_)
+    const Element* barOwner = viewportBarOwner();
+    if (options.scrollbarsAlways || barViewport_ || barOwner)
         options.viewportThumbs = &thumbs;
+    options.viewportBarParts = barOwner ? barOwner->rareIfExists() : nullptr;
     paintDocument(layoutResult.root, platform_, options, displayList_);
     if (verifyPending_) {
         // The same paint from new boxes must give the same list.

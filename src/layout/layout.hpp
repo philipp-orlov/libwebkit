@@ -25,7 +25,13 @@ struct LayoutResult
     float documentHeight = 0;
     std::uint32_t boxLayouts = 0;  ///< the layouts of boxes in this pass
     bool hasSticky = false;        ///< a box has position: sticky or fixed (placeSticky has work to do)
+    /// A box with overflow: auto got or lost a scroll bar that takes room (ElementRare::barRoom has the new state):
+    /// lay out again, and let that layout only add bars (layoutDocument's barsOnlyAdd), so that the passes end.
+    bool barsChanged = false;
 };
+
+/// The room of a scroll bar of a system that always shows its bars (macOS: 17 px; Safari has the same).
+constexpr float kSystemScrollbar = 17;
 
 /// The scrollable size of the page and of each scroll container, from the boxes and their transforms. The layout
 /// calls it; call it again when a transform changed and the boxes stayed.
@@ -35,7 +41,8 @@ void updateScrollExtents(LayoutResult& result, float width, float height);
 void placeSticky(LayoutBox* root, float scrollX, float scrollY, float viewportWidth, float viewportHeight);
 
 /// Lay out the document in a viewport of `width` x `height` CSS px.
-LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform& platform, float width, float height);
+LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform& platform, float width, float height,
+                            bool barsOnlyAdd = false);
 
 /// The font of a style (made once and kept in the style).
 platform::Font* fontFor(const ComputedStyle& style, platform::Platform& platform);
@@ -104,6 +111,8 @@ struct LayoutContext
     LayoutBox* root = nullptr;
     std::uint32_t boxLayouts = 0;
     int clampLines = -1;  ///< the lines that -webkit-line-clamp still lets through; -1: no clamp
+    float systemBar = 0;  ///< the room of a scroll bar of the system; 0: the bars are over the content
+    bool barBoxes = false;  ///< a box with overflow: auto can have scroll bars that take room
 };
 
 /// What a box is laid out in.
@@ -152,6 +161,10 @@ void addPositioned(LayoutContext& ctx, LayoutBox* box);
 void layoutReplaced(LayoutContext& ctx, LayoutBox* box, const Space& space);
 float horizontalExtras(const LayoutBox* box);  ///< border + padding, left and right
 float verticalExtras(const LayoutBox* box);
+/// What a width (a height) of the style gets more to be that of the border box: nothing with box-sizing: border-box,
+/// else the borders and the padding. (The room of the scroll bars is in the size of the style.)
+float widthExtras(const LayoutBox* box);
+float heightExtras(const LayoutBox* box);
 
 // block.cpp
 void layoutBlock(LayoutContext& ctx, LayoutBox* box, const Space& space);

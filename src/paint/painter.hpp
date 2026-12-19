@@ -13,6 +13,7 @@
 namespace webkit {
 
 struct ScrollThumbs;
+struct ElementRare;
 
 struct PaintOptions
 {
@@ -30,17 +31,25 @@ struct PaintOptions
     bool transparentCanvas = false;
     /// The scroll bars to draw: those of the viewport (empty: none), and those of every scroll container or of one.
     const ScrollThumbs* viewportThumbs = nullptr;
+    const ElementRare* viewportBarParts = nullptr;  ///< the styles of the viewport's bars, when the page styles them
     bool scrollbarsAlways = false;
     const Element* scrollbarOwner = nullptr;
 };
 
-/// The thumbs of the scroll bars of a scroll port (overlay bars: they take no room). An empty rectangle: no bar.
+/// The scroll bars of a scroll port. The thumbs are over the content, or in bars that take room next to the port
+/// (the bars that a page styles, the bars of a system that always shows them). An empty rectangle: no such part.
 struct ScrollThumbs
 {
     Rect vertical, horizontal;
     float travelX = 0, travelY = 0;  ///< how far each thumb moves from the start of its track
-    static constexpr float kMargin = 2;  ///< between a thumb and the edges of the port
+    static constexpr float kMargin = 2;  ///< between a thumb over the content and the edges of the port
+    float startX = kMargin, startY = kMargin;  ///< where each thumb is at the scroll offset 0, from the start of the port
+    Rect trackV, trackH, corner;  ///< bars that take room: each bar, and the corner between two bars
 };
+/// Bars that take room (barW, barH; 0: no bar) around a port of w x h. `system`: the look of the system's bars (a
+/// thumb narrower than its bar); else the thumb fills the bar.
+ScrollThumbs roomScrollbars(float w, float h, float barW, float barH, float contentW, float contentH, float scrollX, float scrollY,
+                            bool system);
 /// The thumbs of a port of w x h over content of contentW x contentH scrolled to (scrollX, scrollY), relative to the
 /// port. barX, barY: the axis may have a bar.
 ScrollThumbs scrollThumbs(float w, float h, float contentW, float contentH, float scrollX, float scrollY, bool barX, bool barY);

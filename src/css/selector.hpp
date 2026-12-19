@@ -96,6 +96,9 @@ enum class Pseudo : std::uint8_t
     FirstLetter,
     Backdrop,
     Scrollbar,  ///< ::-webkit-scrollbar
+    ScrollbarThumb,   ///< ::-webkit-scrollbar-thumb
+    ScrollbarTrack,   ///< ::-webkit-scrollbar-track
+    ScrollbarCorner,  ///< ::-webkit-scrollbar-corner
     SliderThumb,  ///< ::-webkit-slider-thumb
     SliderTrack,  ///< ::-webkit-slider-runnable-track
     SearchCancel,      ///< ::-webkit-search-cancel-button

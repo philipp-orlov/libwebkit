@@ -80,7 +80,7 @@ float minimumWidth(const LayoutBox* b)
 {
     const ComputedStyle& s = *b->style;
     if (s.minWidth.isSpecified() && !(s.width.isSpecified() && !s.width.hasPercent()))
-        return s.minWidth.isFixed() ? s.minWidth.px + (s.boxSizing == BoxSizing::ContentBox ? horizontalExtras(b) : 0) : 0;
+        return s.minWidth.isFixed() ? s.minWidth.px + widthExtras(b) : 0;
     if (s.overflowX == Overflow::Visible || s.overflowX == Overflow::Clip || (s.width.isSpecified() && !s.width.hasPercent()))
         return b->minContent;
     return 0;

@@ -3142,6 +3142,7 @@ struct StyleResolver::Impl
     // Per element; kept to reuse their memory.
     std::vector<const RuleRef*> matched;
     std::vector<const RuleRef*> before, after, placeholder, scrollbar, thumb, track, cancel, decoration, spin;
+    std::vector<const RuleRef*> barThumb, barTrack, barCorner;
     std::vector<Applied> applied;
     std::vector<const RuleRef*> importantRules;
     std::size_t normalEnd = 0;  ///< where the important declarations start in `applied`
@@ -3458,6 +3459,9 @@ struct StyleResolver::Impl
         scrollbar.clear();
         thumb.clear();
         cancel.clear();
+        barThumb.clear();
+        barTrack.clear();
+        barCorner.clear();
         decoration.clear();
         spin.clear();
         track.clear();
@@ -3483,6 +3487,9 @@ struct StyleResolver::Impl
                 case css::Pseudo::After: into = &after; break;
                 case css::Pseudo::Placeholder: into = &placeholder; break;
                 case css::Pseudo::Scrollbar: into = &scrollbar; break;
+                case css::Pseudo::ScrollbarThumb: into = &barThumb; break;
+                case css::Pseudo::ScrollbarTrack: into = &barTrack; break;
+                case css::Pseudo::ScrollbarCorner: into = &barCorner; break;
                 case css::Pseudo::SliderThumb: into = &thumb; break;
                 case css::Pseudo::SliderTrack: into = &track; break;
                 case css::Pseudo::SearchCancel: into = &cancel; break;
@@ -4371,8 +4378,10 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
         m.rootFontSize = style->fontSize;
     element.style = style;
     element.beforeStyle = element.afterStyle = nullptr;
-    if (ElementRare* r = element.rareIfExists())
+    if (ElementRare* r = element.rareIfExists()) {
         r->placeholderStyle = r->thumbStyle = r->trackStyle = nullptr;
+        r->barStyle = r->barThumbStyle = r->barTrackStyle = r->barCornerStyle = nullptr;
+    }
     if (style->display == Display::None)
         return style;
     auto pseudo = [&](std::vector<const RuleRef*>& rules) -> const ComputedStyle* {
@@ -4388,13 +4397,28 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
     };
     std::vector<const RuleRef*> before = m.before, after = m.after;
     if (!m.scrollbar.empty()) {
-        // ::-webkit-scrollbar with display: none or no width: the element has no scroll bars (other styles of the
-        // bars are not used).
+        // ::-webkit-scrollbar with display: none or no width: the element has no scroll bars. Else the bars have the
+        // look of the page: the sizes of this style (auto: 17px, as in Safari), and the styles of the parts.
         std::vector<const RuleRef*> rules = m.scrollbar;
         m.sortRules(rules);
         const ComputedStyle* bar = m.compute(element, style, rules, nullptr, nullptr, true);
-        if (bar->display == Display::None || (bar->width.isFixed() && bar->width.px == 0))
+        if (bar->display == Display::None || (bar->width.isFixed() && bar->width.px == 0)) {
             style->scrollbarsNone = true;
+        } else {
+            style->scrollbarWidth = bar->width.isFixed() ? std::max(0.f, bar->width.px) : 17;
+            style->scrollbarHeight = bar->height.isFixed() ? std::max(0.f, bar->height.px) : 17;
+            ElementRare& rare = element.rare();
+            rare.barStyle = bar;
+            const auto part = [&](std::vector<const RuleRef*> partRules) -> const ComputedStyle* {
+                if (partRules.empty())
+                    return nullptr;
+                m.sortRules(partRules);
+                return m.compute(element, style, partRules, nullptr, nullptr, true);
+            };
+            rare.barThumbStyle = part(m.barThumb);
+            rare.barTrackStyle = part(m.barTrack);
+            rare.barCornerStyle = part(m.barCorner);
+        }
     }
     element.beforeStyle = pseudo(before);
     element.afterStyle = pseudo(after);

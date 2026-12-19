@@ -114,8 +114,11 @@ public:
     const css::MediaEnvironment& media() override;
     float viewportWidth() override { return viewWidth / zoom; }
     float viewportHeight() override { return viewHeight / zoom; }
-    float documentWidth() override { return std::max(viewportWidth(), layoutResult.documentWidth); }
-    float documentHeight() override { return std::max(viewportHeight(), layoutResult.documentHeight); }
+    /// The viewport without the room of its scroll bars: what the page is laid out in.
+    float portWidth() override { return viewportWidth() - barWidth_; }
+    float portHeight() override { return viewportHeight() - barHeight_; }
+    float documentWidth() override { return std::max(portWidth(), layoutResult.documentWidth); }
+    float documentHeight() override { return std::max(portHeight(), layoutResult.documentHeight); }
     float scrollX() override { return pageScrollX; }
     float scrollY() override { return pageScrollY; }
     void scrollTo(float x, float y) override;
@@ -426,6 +429,12 @@ private:
     void dragThumb(float cx, float cy);
     Ref<Element> barOwner_;      ///< the scroll container whose bars show
     bool barViewport_ = false;   ///< the viewport's bars show
+    /// The room of the viewport's scroll bars that take room (the bars a page styles with ::-webkit-scrollbar on its
+    /// root or its body, the bars of a system that always shows them): the vertical bar's width, the horizontal
+    /// bar's height; 0: no such bar. The layout finds them (findViewportBars).
+    float barWidth_ = 0, barHeight_ = 0;
+    const Element* viewportBarOwner() const;  ///< the element whose ::-webkit-scrollbar styles the viewport's bars, or null
+    bool findViewportBars(bool onlyAdd);      ///< after a layout; true: the room changed, lay out again
     std::uint64_t barTimer_ = 0;
     bool thumbPressed_ = false;  ///< a thumb of barOwner_ (or of the viewport) follows the pointer
     bool thumbVertical_ = false;

@@ -422,8 +422,8 @@ bool Page::scrollBy(Element* from, float dx, float dy)
         if (!b || !b->scrolls() || e == doc_->documentElement() || e == doc_->body())
             continue;
         ElementRare& r = e->rare();
-        const float maxX = std::max(0.f, b->scrollWidth - b->contentWidth() - b->padding[1] - b->padding[3]);
-        const float maxY = std::max(0.f, b->scrollHeight - b->contentHeight() - b->padding[0] - b->padding[2]);
+        const float maxX = std::max(0.f, b->scrollWidth - b->portWidth());
+        const float maxY = std::max(0.f, b->scrollHeight - b->portHeight());
         const float x = std::clamp(r.scrollLeft + dx, 0.f, maxX);
         const float y = std::clamp(r.scrollTop + dy, 0.f, maxY);
         if (x == r.scrollLeft && y == r.scrollTop)
@@ -1073,7 +1073,7 @@ void Page::selectInList(Element& select, int index, bool toggle, bool extend)
             ++row;
         }
         const float rowHeight = list->first->h, top = float(row) * rowHeight;
-        const float port = list->h - list->border[0] - list->border[2] + 1;  // (the box ends 1 px before the end of its last row)
+        const float port = list->portHeight() + 1;  // (the box ends 1 px before the end of its last row)
         const float to = std::max(std::min(r.scrollTop, top), top + rowHeight - port);
         if (to != r.scrollTop) {
             r.scrollTop = std::max(0.f, to);

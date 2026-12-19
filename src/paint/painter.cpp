@@ -63,6 +63,7 @@ struct Bar
     ScrollThumbs thumbs;
     float x, y;  ///< the box
     bool dark;
+    const ElementRare* parts;  ///< the styles of the bars of a page (::-webkit-scrollbar); null: the system's look
     std::uint32_t clipBegin = 0, clipCount = 0;  ///< the overflow clips around the bars, in Painter::clipPool_
 };
 
@@ -107,7 +108,7 @@ public:
                             std::max(options_.viewportHeight, root->y + root->h + root->margin[2]), nullptr);
         paintContext(root, -options_.scrollX, -options_.scrollY);
         if (options_.viewportThumbs)
-            scrollbars(*options_.viewportThumbs, 0, 0, root->style->dark);
+            scrollbars(*options_.viewportThumbs, 0, 0, root->style->dark, options_.viewportBarParts);
     }
 
 private:
@@ -370,9 +371,11 @@ private:
         }
         if (b->element && b->element == options_.focused && options_.caretVisible)
             caret(b, bx, by);
-        if (clip && b->scrolls() && b->element && (options_.scrollbarsAlways || b->element == options_.scrollbarOwner)) {
+        if (clip && b->scrolls() && b->element &&
+            (options_.scrollbarsAlways || b->element == options_.scrollbarOwner || s.scrollbarWidth >= 0)) {
             // After the positioned descendants, which the context paints later: the bars are over them.
-            Bar bar{scrollThumbs(*b), bx, by, s.dark, std::uint32_t(clipPool_.size()), 0};
+            Bar bar{scrollThumbs(*b), bx, by, s.dark, s.scrollbarWidth >= 0 ? b->element->rareIfExists() : nullptr,
+                    std::uint32_t(clipPool_.size()), 0};
             for (std::size_t i = clipBase_; i < clips_.size(); ++i, ++bar.clipCount)
                 clipPool_.push_back(clips_[i].item);
             if (bars_)
@@ -392,7 +395,7 @@ private:
     {
         for (std::uint32_t i = 0; i < bar.clipCount; ++i)
             out_.items.push_back(clipPool_[bar.clipBegin + i]);
-        scrollbars(bar.thumbs, bar.x, bar.y, bar.dark);
+        scrollbars(bar.thumbs, bar.x, bar.y, bar.dark, bar.parts);
         for (std::uint32_t i = 0; i < bar.clipCount; ++i) {
             DisplayItem restore;
             restore.kind = DisplayItem::Kind::Restore;
@@ -400,9 +403,37 @@ private:
         }
     }
 
-    // The thumbs of the scroll bars of a port at (x, y).
-    void scrollbars(const ScrollThumbs& thumbs, float x, float y, bool dark)
+    // The scroll bars of a port at (x, y). `parts`: the styles of the bars of a page.
+    void scrollbars(const ScrollThumbs& thumbs, float x, float y, bool dark, const ElementRare* parts)
     {
+        if (parts) {
+            // Each bar has the box of ::-webkit-scrollbar and, over it, that of its track; then the thumbs.
+            for (const Rect* r : {&thumbs.trackV, &thumbs.trackH}) {
+                barPart(parts->barStyle, *r, x, y);
+                barPart(parts->barTrackStyle, *r, x, y);
+            }
+            barPart(parts->barCornerStyle, thumbs.corner, x, y);
+            barPart(parts->barThumbStyle, thumbs.vertical, x, y);
+            barPart(parts->barThumbStyle, thumbs.horizontal, x, y);
+            return;
+        }
+        // The bars of the system that take room: a light lane with a line at the side of the content.
+        const bool room = thumbs.trackV.w > 0 || thumbs.trackH.w > 0;
+        for (const Rect* r : {&thumbs.trackV, &thumbs.trackH, &thumbs.corner}) {
+            if (r->w <= 0 || r->h <= 0)
+                continue;
+            DisplayItem lane;
+            lane.kind = DisplayItem::Kind::Rect;
+            lane.x = x + r->x, lane.y = y + r->y, lane.w = r->w, lane.h = r->h;
+            lane.color = dark ? RGBA{43, 43, 43, 255} : RGBA{250, 250, 250, 255};
+            out_.items.push_back(lane);
+            if (r == &thumbs.corner)
+                continue;
+            DisplayItem line = lane;
+            (r == &thumbs.trackV ? line.w : line.h) = 1;
+            line.color = dark ? RGBA{61, 61, 61, 255} : RGBA{232, 232, 232, 255};
+            out_.items.push_back(line);
+        }
         for (const Rect* r : {&thumbs.vertical, &thumbs.horizontal}) {
             if (r->w <= 0)
                 continue;
@@ -414,28 +445,47 @@ private:
             item.h = r->h;
             for (float& v : item.radii)
                 v = std::min(r->w, r->h) / 2;
-            item.color = dark ? RGBA{255, 255, 255, 128} : RGBA{0, 0, 0, 128};
+            if (room)
+                item.color = dark ? RGBA{107, 107, 107, 255} : RGBA{193, 193, 193, 255};
+            else
+                item.color = dark ? RGBA{255, 255, 255, 128} : RGBA{0, 0, 0, 128};
             out_.items.push_back(item);
         }
+    }
+
+    // A part of a scroll bar with the look of the page: the backgrounds, the shadows and the borders of its style.
+    void barPart(const ComputedStyle* ps, const Rect& r, float x, float y)
+    {
+        if (!ps || r.w <= 0 || r.h <= 0)
+            return;
+        float radius[4], border[4];
+        for (int i = 0; i < 4; ++i)
+            border[i] = ps->usedBorder(i);
+        radii(*ps, r.w, r.h, radius);
+        boxDecorations(*ps, x + r.x, y + r.y, r.w, r.h, radius, border, true, true, false);
     }
 
     // ------------------------------------------------------------------------- backgrounds and borders ---
 
     void radii(const LayoutBox* b, float* out) const
     {
-        const ComputedStyle& s = *b->style;
+        radii(*b->style, b->w, b->h, out);
+    }
+
+    void radii(const ComputedStyle& s, float w, float h, float* out) const
+    {
         for (int i = 0; i < 4; ++i)
-            out[i] = std::max(0.f, s.radius[i].resolve(std::min(b->w, b->h), 0));
+            out[i] = std::max(0.f, s.radius[i].resolve(std::min(w, h), 0));
         // Radii that do not fit scale down together.
         float f = 1;
         auto fit = [&](float a, float c, float len) {
             if (a + c > len && a + c > 0)
                 f = std::min(f, len / (a + c));
         };
-        fit(out[0], out[1], b->w);
-        fit(out[3], out[2], b->w);
-        fit(out[0], out[3], b->h);
-        fit(out[1], out[2], b->h);
+        fit(out[0], out[1], w);
+        fit(out[3], out[2], w);
+        fit(out[0], out[3], h);
+        fit(out[1], out[2], h);
         for (int i = 0; i < 4; ++i)
             out[i] *= f;
     }
@@ -660,6 +710,12 @@ private:
                     item.y += border[0];
                     item.w -= border[1] + border[3];
                     item.h -= border[0] + border[2];
+                } else if ((r[0] > 0 || r[1] > 0 || r[2] > 0 || r[3] > 0) && opaqueBorders(s, border)) {
+                    // Round corners under borders that hide the background: the background ends half a px inside
+                    // the box, so that its color does not show at the outer edge of the borders.
+                    item.x += 0.5f, item.y += 0.5f, item.w -= 1, item.h -= 1;
+                    for (float& v : item.radii)
+                        v = std::max(0.f, v - 0.5f);
                 }
                 out_.items.push_back(item);
             }
@@ -686,6 +742,15 @@ private:
             }
             out_.items.push_back(item);
         }
+    }
+
+    // Each side has a solid border of 1 px or more with no transparency.
+    static bool opaqueBorders(const ComputedStyle& s, const float* border)
+    {
+        for (int i = 0; i < 4; ++i)
+            if (border[i] < 1 || s.borderStyle[i] != BorderStyle::Solid || s.borderColor[i].a != 255)
+                return false;
+        return true;
     }
 
     void borders(const ComputedStyle& s, float x, float y, float w, float h, const float* r, const float* border,
@@ -1458,6 +1523,37 @@ ScrollThumbs scrollThumbs(float w, float h, float contentW, float contentH, floa
     return t;
 }
 
+ScrollThumbs roomScrollbars(float w, float h, float barW, float barH, float contentW, float contentH, float scrollX, float scrollY,
+                            bool system)
+{
+    // (The thumb of the system: 2 px from the ends of its bar, a quarter of the bar's width from each side.)
+    const float end = system ? 2 : 0;
+    ScrollThumbs t;
+    if (barW > 0) {
+        t.trackV = Rect{w, 0, barW, h};
+        const float track = h - 2 * end, side = system ? std::round(barW / 4) : 0;
+        if (contentH > h + 0.5f && track > 0) {
+            const float length = std::min(track, std::max(system ? 24 : barW, track * h / contentH));
+            t.travelY = track - length;
+            t.startY = end;
+            t.vertical = Rect{w + side, end + t.travelY * std::clamp(scrollY / (contentH - h), 0.f, 1.f), barW - 2 * side, length};
+        }
+    }
+    if (barH > 0) {
+        t.trackH = Rect{0, h, w, barH};
+        const float track = w - 2 * end, side = system ? std::round(barH / 4) : 0;
+        if (contentW > w + 0.5f && track > 0) {
+            const float length = std::min(track, std::max(system ? 24 : barH, track * w / contentW));
+            t.travelX = track - length;
+            t.startX = end;
+            t.horizontal = Rect{end + t.travelX * std::clamp(scrollX / (contentW - w), 0.f, 1.f), h + side, length, barH - 2 * side};
+        }
+    }
+    if (barW > 0 && barH > 0)
+        t.corner = Rect{w, h, barW, barH};
+    return t;
+}
+
 ScrollThumbs scrollThumbs(const LayoutBox& b)
 {
     if (b.style->scrollbarsNone)
@@ -1468,9 +1564,13 @@ ScrollThumbs scrollThumbs(const LayoutBox& b)
         sx = r->scrollLeft;
         sy = r->scrollTop;
     }
-    ScrollThumbs t = scrollThumbs(b.w - b.border[1] - b.border[3], b.h - b.border[0] - b.border[2], b.scrollWidth, b.scrollHeight,
-                                  sx, sy, bar(b.style->overflowX), bar(b.style->overflowY));
-    for (Rect* r : {&t.vertical, &t.horizontal}) {
+    // (A styled bar that has no room draws nothing.)
+    const bool styled = b.style->scrollbarWidth >= 0;
+    ScrollThumbs t = styled || b.barRight > 0 || b.barBottom > 0
+                         ? roomScrollbars(b.portWidth(), b.portHeight(), b.barRight, b.barBottom, b.scrollWidth, b.scrollHeight, sx, sy, !styled)
+                         : scrollThumbs(b.portWidth(), b.portHeight(), b.scrollWidth, b.scrollHeight, sx, sy, bar(b.style->overflowX),
+                                        bar(b.style->overflowY));
+    for (Rect* r : {&t.vertical, &t.horizontal, &t.trackV, &t.trackH, &t.corner}) {
         r->x += b.border[3];
         r->y += b.border[0];
     }

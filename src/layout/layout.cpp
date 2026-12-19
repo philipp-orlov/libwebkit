@@ -179,10 +179,13 @@ void FloatContext::place(bool isLeft, float w, float h, float top, float left, f
 
 float horizontalExtras(const LayoutBox* b) { return b->border[1] + b->border[3] + b->padding[1] + b->padding[3]; }
 float verticalExtras(const LayoutBox* b) { return b->border[0] + b->border[2] + b->padding[0] + b->padding[2]; }
+float widthExtras(const LayoutBox* b) { return b->style->boxSizing == BoxSizing::BorderBox ? 0 : horizontalExtras(b) - b->barRight; }
+float heightExtras(const LayoutBox* b) { return b->style->boxSizing == BoxSizing::BorderBox ? 0 : verticalExtras(b) - b->barBottom; }
 
-void resolveBoxModel(LayoutContext&, LayoutBox* b, float cw)
+void resolveBoxModel(LayoutContext& ctx, LayoutBox* b, float cw)
 {
     const ComputedStyle& s = *b->style;
+    b->barRight = b->barBottom = 0;
     if (b->kind == BoxKind::Text || b->anonymous) {
         for (int i = 0; i < 4; ++i)
             b->margin[i] = b->border[i] = b->padding[i] = 0;
@@ -193,6 +196,23 @@ void resolveBoxModel(LayoutContext&, LayoutBox* b, float cw)
         b->margin[i] = cellish || b->kind == BoxKind::TableCell ? 0 : s.margin[i].resolve(cw, 0);
         b->border[i] = cellish ? 0 : s.usedBorder(i);
         b->padding[i] = cellish ? 0 : std::max(0.f, s.padding[i].resolve(cw, 0));
+    }
+    // Scroll bars that take room (the viewport has those of the root). overflow: scroll always has them; overflow:
+    // auto has those that the layout before found necessary.
+    if (b->parent && b->element && b->scrolls() && !s.scrollbarsNone) {
+        const float bw = s.scrollbarWidth >= 0 ? s.scrollbarWidth : ctx.systemBar;
+        const float bh = s.scrollbarHeight >= 0 ? s.scrollbarHeight : ctx.systemBar;
+        if (bw > 0 || bh > 0) {
+            const ElementRare* rare = b->element->rareIfExists();
+            const std::uint8_t found = rare ? rare->barRoom : 0;
+            ctx.barBoxes = ctx.barBoxes || s.overflowX == Overflow::Auto || s.overflowY == Overflow::Auto;
+            if (s.overflowY == Overflow::Scroll || (s.overflowY == Overflow::Auto && (found & 1)))
+                b->barRight = bw;
+            if (s.overflowX == Overflow::Scroll || (s.overflowX == Overflow::Auto && (found & 2)))
+                b->barBottom = bh;
+            b->padding[1] += b->barRight;
+            b->padding[2] += b->barBottom;
+        }
     }
 }
 
@@ -302,7 +322,7 @@ static float minWidthOf(LayoutContext& ctx, LayoutBox* b, float cw)
     if (!l.isSpecified())
         return 0;
     float v = l.resolve(cw, 0);
-    return b->style->boxSizing == BoxSizing::BorderBox ? v : v + horizontalExtras(b);
+    return v + widthExtras(b);
 }
 
 static float maxWidthOf(LayoutContext& ctx, LayoutBox* b, float cw)
@@ -313,7 +333,7 @@ static float maxWidthOf(LayoutContext& ctx, LayoutBox* b, float cw)
     if (!l.isSpecified())
         return 1e9f;
     float v = l.resolve(cw, 0);
-    return b->style->boxSizing == BoxSizing::BorderBox ? v : v + horizontalExtras(b);
+    return v + widthExtras(b);
 }
 
 void computeWidth(LayoutContext& ctx, LayoutBox* b, const Space& space)
@@ -330,8 +350,7 @@ void computeWidth(LayoutContext& ctx, LayoutBox* b, const Space& space)
     float w;
     if (wl.isSpecified() && !b->anonymous) {
         w = wl.resolve(space.width, 0);
-        if (s.boxSizing == BoxSizing::ContentBox)
-            w += extras;
+        w += widthExtras(b);
     } else if (wl.kind == Length::MinContent && !b->anonymous) {
         intrinsicWidths(ctx, b);
         w = b->minContent;
@@ -388,16 +407,14 @@ float specifiedHeight(const LayoutBox* b, float ch)
     if (b->anonymous || !hl.isSpecified() || (hl.hasPercent() && ch < 0))
         return -1;
     float h = hl.resolve(ch, 0);
-    if (b->style->boxSizing == BoxSizing::ContentBox)
-        h += verticalExtras(b);
-    return h;
+    return h + heightExtras(b);
 }
 
 float clampHeight(const LayoutBox* b, float h, float ch)
 {
     if (!b->anonymous) {
         const ComputedStyle& s = *b->style;
-        const float extras = s.boxSizing == BoxSizing::ContentBox ? verticalExtras(b) : 0;
+        const float extras = heightExtras(b);
         if (s.maxHeight.isSpecified() && !(s.maxHeight.hasPercent() && ch < 0))
             h = std::min(h, s.maxHeight.resolve(ch, 0) + extras);
         if (s.minHeight.isSpecified() && !(s.minHeight.hasPercent() && ch < 0))
@@ -543,7 +560,7 @@ void intrinsicWidths(LayoutContext& ctx, LayoutBox* b)
     float mn = 0, mx = 0;
     if (!b->anonymous && s.width.kind == Length::Fixed && b->kind != BoxKind::TableCell) {
         // (A border box is not narrower than its padding and borders.)
-        mn = mx = s.boxSizing == BoxSizing::ContentBox ? s.width.px + extras : std::max(s.width.px, extras);
+        mn = mx = s.boxSizing == BoxSizing::ContentBox ? s.width.px + widthExtras(b) : std::max(s.width.px, extras);
     } else switch (b->kind) {
     case BoxKind::Replaced: {
         // The max-content width: percentages act as auto (CSS Sizing 3, 5.2.2).
@@ -561,7 +578,7 @@ void intrinsicWidths(LayoutContext& ctx, LayoutBox* b)
     }
     if (!b->anonymous && b->kind != BoxKind::TableCell) {
         // min-width and max-width of the style (fixed values).
-        const auto outer = [&](float px) { return s.boxSizing == BoxSizing::ContentBox ? px + extras : std::max(px, extras); };
+        const auto outer = [&](float px) { return s.boxSizing == BoxSizing::ContentBox ? px + widthExtras(b) : std::max(px, extras); };
         if (s.maxWidth.kind == Length::Fixed) {
             mn = std::min(mn, outer(s.maxWidth.px));
             mx = std::min(mx, outer(s.maxWidth.px));
@@ -680,8 +697,8 @@ void layoutPositionedChildren(LayoutContext& ctx, LayoutBox* cb)
         } else {
             cbX = cb->border[3];
             cbY = cb->border[0];
-            cbW = cb->w - cb->border[1] - cb->border[3];
-            cbH = cb->h - cb->border[0] - cb->border[2];
+            cbW = cb->portWidth();
+            cbH = cb->portHeight();
         }
         // The parent's offset in cb's frame.
         float px = 0, py = 0;
@@ -815,7 +832,7 @@ void relativeOffsets(LayoutBox* b, float cbWidth, float cbHeight)
 // The extent of a box's content in its own frame; scroll containers keep it and report their own box.
 void extents(LayoutBox* b, float& right, float& bottom)
 {
-    float r = b->w, bt = b->h;
+    float r = b->w - b->barRight, bt = b->h - b->barBottom;
     for (std::uint32_t i = 0; i < b->fragmentCount; ++i) {
         r = std::max(r, b->fragments[i].x + b->fragments[i].w);
         bt = std::max(bt, b->fragments[i].y + b->fragments[i].h);
@@ -843,8 +860,8 @@ void extents(LayoutBox* b, float& right, float& bottom)
     }
     if (b->scrolls() || (b->style && b->style->overflowX == Overflow::Clip)) {
         // (The extent is in the padding box: content past the border box counts from the padding edge.)
-        b->scrollWidth = r > b->w ? r - b->border[3] : b->w - b->border[1] - b->border[3];
-        b->scrollHeight = bt > b->h ? bt - b->border[0] : b->h - b->border[0] - b->border[2];
+        b->scrollWidth = r > b->w - b->barRight ? r - b->border[3] : b->portWidth();
+        b->scrollHeight = bt > b->h - b->barBottom ? bt - b->border[0] : b->portHeight();
         right = b->w;
         bottom = b->h;
         return;
@@ -853,12 +870,41 @@ void extents(LayoutBox* b, float& right, float& bottom)
     bottom = bt;
 }
 
+// Finds the scroll bars that the boxes with overflow: auto have to get or to lose, and keeps the new state in
+// ElementRare::barRoom. True: a state changed.
+bool findBars(const LayoutContext& ctx, const LayoutBox* b, bool onlyAdd)
+{
+    bool changed = false;
+    for (; b; b = b->next) {
+        if (b->first && findBars(ctx, b->first, onlyAdd))
+            changed = true;
+        if (!b->parent || !b->element || b->anonymous || !b->scrolls() || b->style->scrollbarsNone)
+            continue;
+        const ComputedStyle& s = *b->style;
+        const float bw = s.scrollbarWidth >= 0 ? s.scrollbarWidth : ctx.systemBar;
+        const float bh = s.scrollbarHeight >= 0 ? s.scrollbarHeight : ctx.systemBar;
+        const ElementRare* rare = b->element->rareIfExists();
+        const std::uint8_t found = rare ? rare->barRoom : 0;
+        std::uint8_t now = onlyAdd ? found : 0;
+        if (s.overflowY == Overflow::Auto && bw > 0 && b->scrollHeight > b->portHeight() + 0.5f)
+            now |= 1;
+        if (s.overflowX == Overflow::Auto && bh > 0 && b->scrollWidth > b->portWidth() + 0.5f)
+            now |= 2;
+        if (now != found) {
+            b->element->rare().barRoom = now;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 }  // namespace
 
-LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform& platform, float width, float height)
+LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform& platform, float width, float height, bool barsOnlyAdd)
 {
     LayoutResult result;
     LayoutContext ctx{arena, platform, doc, width, height};
+    ctx.systemBar = platform.scrollbarsAlwaysShow() ? kSystemScrollbar : 0;
     LayoutBox* root = buildBoxTree(ctx, doc);
     if (!root)
         return result;
@@ -878,6 +924,7 @@ LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform
     result.boxLayouts = ctx.boxLayouts;
     result.hasSticky = anySticky(root);
     updateScrollExtents(result, width, height);
+    result.barsChanged = ctx.barBoxes && findBars(ctx, root, barsOnlyAdd);
     return result;
 }
 

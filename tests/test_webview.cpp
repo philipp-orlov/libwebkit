@@ -457,9 +457,63 @@ int main()
             CHECK(bars() == 0);
             eval(view, "nb.textContent = '#sb::-webkit-scrollbar { width: 0; height: 0 }'; 0");
             CHECK(bars() == 0);
+            // A ::-webkit-scrollbar with a size: the bar has the look of the page (nothing without styles for its
+            // parts) and takes room from the content.
             eval(view, "nb.textContent = '#sb::-webkit-scrollbar { width: 9px }'; 0");
-            CHECK(bars() == 1);
+            CHECK(bars() == 0);
+            CHECK_EQ(eval(view, "[sb.clientWidth, sb.offsetWidth, sb.firstChild.offsetWidth, sb.scrollHeight].join()"), std::string("\"91,100,91,400\""));
+            eval(view, "nb.textContent = '#sb::-webkit-scrollbar { width: 9px; height: 5px; background: rgb(9,9,9) }"
+                       " #sb::-webkit-scrollbar-thumb { background: rgb(7,8,9); border-radius: 4px }"
+                       " #sb::-webkit-scrollbar-thumb:hover { background: rgb(7,7,7) }'; sb.firstChild.firstChild.style.width = '50px'; sb.scrollTop = 150; 0");
+            {
+                // The bar is 9 x 100 at the right edge; the thumb is a quarter of it (100 of 400), at the middle.
+                struct { float x, y; } at{std::stof(eval(view, "sb.getBoundingClientRect().left")), std::stof(eval(view, "sb.getBoundingClientRect().top"))};
+                int lanes = 0, thumbs = 0;
+                for (const DisplayItem& item : view.displayList().items) {
+                    if (item.kind != DisplayItem::Kind::Rect)
+                        continue;
+                    if (item.color.r == 9 && item.color.g == 9 && item.w == 9 && item.h == 100 && item.x == at.x + 91)
+                        ++lanes;
+                    if (item.color.r == 7 && item.color.g == 8 && item.w == 9 && item.h == 25 && item.radii[0] == 4 &&
+                        std::fabs(item.y - (at.y + 37.5f)) < 0.01f)
+                        ++thumbs;
+                }
+                CHECK(lanes == 1);
+                CHECK(thumbs == 1);
+                // A press on the thumb and a move of 25 px: 100 px of scroll. A press in the bar after the thumb: a page.
+                view.mouseDown(at.x + 95, at.y + 50);
+                view.mouseMove(at.x + 95, at.y + 75);
+                view.mouseUp(at.x + 95, at.y + 75);
+                CHECK_EQ(eval(view, "sb.scrollTop"), std::string("250"));
+                view.mouseDown(at.x + 95, at.y + 2);
+                view.mouseUp(at.x + 95, at.y + 2);
+                CHECK_EQ(eval(view, "sb.scrollTop"), std::string("160"));
+            }
+            // overflow: auto gets the horizontal bar when the content is wider than the port, and loses it after.
+            CHECK_EQ(eval(view, "sb.firstChild.style.width = '200px'; [sb.clientWidth, sb.clientHeight, sb.scrollWidth].join()"), std::string("\"91,95,200\""));
+            CHECK_EQ(eval(view, "sb.firstChild.style.width = ''; [sb.clientWidth, sb.clientHeight, sb.scrollWidth].join()"), std::string("\"91,100,91\""));
+            // overflow: scroll has both bars also with nothing to scroll; box-sizing: border-box keeps the box.
+            // (Content of 100 px that needs no vertical bar any more needs no horizontal bar.)
+            CHECK_EQ(eval(view, "sb.firstChild.firstChild.style.width = '100px'; [sb.clientWidth, sb.clientHeight].join()"), std::string("\"91,95\""));
+            CHECK_EQ(eval(view, "sb.firstChild.style.height = '10px'; sb.firstChild.firstChild.style.height = '10px'; [sb.clientWidth, sb.clientHeight].join()"), std::string("\"100,100\""));
+            CHECK_EQ(eval(view, "sb.style.overflow = 'scroll'; sb.style.boxSizing = 'border-box'; sb.style.padding = '10px';"
+                                "[sb.clientWidth, sb.clientHeight, sb.offsetWidth, sb.firstChild.offsetWidth].join()"), std::string("\"91,95,100,71\""));
             eval(view, "nb.remove(); 0");
+            // The bars of the viewport have the styles of the root (or the body): the bar takes room from the page
+            // when the page is higher than the view. A fixed box ends at the bar.
+            eval(view, "document.head.insertAdjacentHTML('beforeend', '<style id=vb>html::-webkit-scrollbar { width: 12px }"
+                       " html::-webkit-scrollbar-thumb { background: rgb(5,6,7) }</style>');"
+                       "document.body.insertAdjacentHTML('beforeend', '<div id=tall style=\"height:5000px\"></div>"
+                       "<div id=fx style=\"position:fixed;right:0;top:0;width:10px;height:10px\"></div>'); 0");
+            const char* room = "[innerWidth - document.documentElement.clientWidth, innerWidth - document.documentElement.offsetWidth,"
+                               " innerWidth - fx.getBoundingClientRect().right].join()";
+            CHECK_EQ(eval(view, room), std::string("\"12,12,12\""));
+            int thumbs = 0;
+            for (const DisplayItem& item : view.displayList().items)
+                thumbs += item.kind == DisplayItem::Kind::Rect && item.color.r == 5 && item.color.g == 6 && item.w == 12;
+            CHECK(thumbs == 1);
+            CHECK_EQ(eval(view, std::string("tall.remove(); ") + room), std::string("\"0,0,0\""));
+            eval(view, "vb.remove(); fx.remove(); 0");
         }
         // The container query units take the size of the nearest query container; without one, the viewport's.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<div style=\"container-type:inline-size;width:300px\"><p id=cq1 style=\"font-size:10cqw;width:50cqi;margin:0\">a</p>"

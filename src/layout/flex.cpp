@@ -108,7 +108,7 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
         const ComputedStyle& cs = *c->style;
         const float hx = horizontalExtras(c), vx = verticalExtras(c);
         const float mainExtras = row ? hx : vx;
-        const bool contentBox = cs.boxSizing == BoxSizing::ContentBox;
+        const float styleExtras = row ? widthExtras(c) : heightExtras(c);  // (0 with box-sizing: border-box)
         it.marginMainStart = row ? c->margin[3] : c->margin[0];
         it.marginMainEnd = row ? c->margin[1] : c->margin[2];
         it.autoMainStart = !c->anonymous && (row ? cs.margin[3].isAuto() : cs.margin[0].isAuto());
@@ -132,9 +132,9 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
         };
         float measured = -1;
         if (!c->anonymous && basis.isSpecified() && !(basis.hasPercent() && mainSize < 0)) {
-            base = basis.resolve(std::max(0.f, mainSize), 0) + (contentBox ? mainExtras : 0);
+            base = basis.resolve(std::max(0.f, mainSize), 0) + styleExtras;
         } else if (!c->anonymous && !cs.flexBasisContent && mainProp.isSpecified() && !(mainProp.hasPercent() && mainSize < 0)) {
-            base = mainProp.resolve(std::max(0.f, mainSize), 0) + (contentBox ? mainExtras : 0);
+            base = mainProp.resolve(std::max(0.f, mainSize), 0) + styleExtras;
         }
         if (base < 0) {
             if (row) {
@@ -157,9 +157,9 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
         const Length& maxL = row ? cs.maxWidth : cs.maxHeight;
         const bool minSet = !c->anonymous && minL.isSpecified() && !(minL.hasPercent() && mainSize < 0);
         if (minSet)
-            it.minMain = minL.resolve(std::max(0.f, mainSize), 0) + (contentBox ? mainExtras : 0);
+            it.minMain = minL.resolve(std::max(0.f, mainSize), 0) + styleExtras;
         if (!c->anonymous && maxL.isSpecified() && !(maxL.hasPercent() && mainSize < 0))
-            it.maxMain = maxL.resolve(std::max(0.f, mainSize), 0) + (contentBox ? mainExtras : 0);
+            it.maxMain = maxL.resolve(std::max(0.f, mainSize), 0) + styleExtras;
         if (!minSet && row && minL.isAuto() && !cs.scrolls()) {
             // min-width: auto of a flex item: the min-content width of its content, but no more than its specified
             // width or its max-width.
@@ -168,7 +168,7 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             if (c->kind == BoxKind::Replaced && !c->anonymous && !cs.width.isSpecified() && cs.height.isSpecified())
                 it.minMain = std::min(it.minMain, base);
             if (!c->anonymous && cs.width.isSpecified() && !(cs.width.hasPercent() && mainSize < 0))
-                it.minMain = std::min(it.minMain, cs.width.resolve(std::max(0.f, mainSize), 0) + (contentBox ? mainExtras : 0));
+                it.minMain = std::min(it.minMain, cs.width.resolve(std::max(0.f, mainSize), 0) + styleExtras);
             it.minMain = std::min(it.minMain, it.maxMain);
         } else if (!minSet && !row && minL.isAuto() && !cs.scrolls() && c->kind != BoxKind::Replaced) {
             // min-height: auto of an item in a column: the height of its content, but no more than its specified
@@ -176,7 +176,7 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             if (mainSize >= 0) {
                 it.minMain = measured >= 0 ? measured : contentMain();
                 if (!c->anonymous && cs.height.isSpecified() && !cs.height.hasPercent())
-                    it.minMain = std::min(it.minMain, cs.height.resolve(0, 0) + (contentBox ? mainExtras : 0));
+                    it.minMain = std::min(it.minMain, cs.height.resolve(0, 0) + styleExtras);
                 it.minMain = std::min(it.minMain, it.maxMain);
             }
         }
