@@ -14,6 +14,7 @@
 #include "base/string.hpp"
 #include "dom/selector_query.hpp"
 #include "net/cookies.hpp"
+#include "net/blocklist.hpp"
 #include "net/mixed_content.hpp"
 #include "net/public_suffix.hpp"
 #include "net/tracking_params.hpp"
@@ -224,6 +225,14 @@ Page::Page(WebView& view, const WebViewConfiguration& configuration, Page* paren
 {
     parent_ = parent;
     loader_.setHsts(&store_->hstsList());
+    if (config_.blockTrackers) {
+        // The frames use the list of the top page; the bundled list lives as long as the program.
+        trackers_ = parent ? parent->trackers_
+                    : config_.trackerHosts.empty() ? std::shared_ptr<const Blocklist>(&Blocklist::trackers(), [](const Blocklist*) {})
+                                                   : std::make_shared<const Blocklist>(config_.trackerHosts);
+        loader_.setTrackerBlocking([this] { return trackerBlockingOn() ? trackers_ : nullptr; },
+                                   [this](const std::string& host) { trackerBlocked(host); });
+    }
     frameId_ = registerFrame(this);
     viewFocused_ = !parent;  // (a frame has the focus when its <iframe> has it)
     if (!config_.userContentController)
@@ -657,6 +666,8 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
     doc_ = Ref<Document>(new Document());
     doc_->url = url;
     insecureContent_ = false;
+    if (!parent_)
+        blockedTrackers_.clear();
     // The Content-Security-Policy: of the response; a document with a local address (about:, blob:, data:) in a frame
     // has that of its parent.
     csp_ = csp::PolicyList();
@@ -1867,6 +1878,29 @@ const css::MediaEnvironment& Page::media()
     media_.devicePixelRatio = deviceScale * zoom;
     media_.reducedMotion = false;
     return media_;
+}
+
+bool Page::trackerBlockingOn() const
+{
+    const Page* top = this;
+    while (top->parent_)
+        top = top->parent_;
+    if (!config_.trackerBlockingExceptions || !top->doc_ || top->doc_->url.host.empty())
+        return true;
+    return !config_.trackerBlockingExceptions->count(registrableDomain(top->doc_->url.host));
+}
+
+void Page::trackerBlocked(const std::string& host)
+{
+    Page* top = this;
+    while (top->parent_)
+        top = top->parent_;
+    auto it = std::find_if(top->blockedTrackers_.begin(), top->blockedTrackers_.end(), [&](const auto& b) { return b.first == host; });
+    if (it == top->blockedTrackers_.end())
+        top->blockedTrackers_.emplace_back(host, 1);
+    else
+        ++it->second;
+    top->changed();
 }
 
 std::string Page::storageKey(const std::string& origin) const

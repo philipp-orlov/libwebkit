@@ -19,6 +19,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -314,6 +315,14 @@ struct WebViewConfiguration
     bool javaScriptEnabled = true;
     bool javaScriptCanOpenWindowsAutomatically = false;
     float minimumFontSize = 0;
+    /// Block the requests of third parties to the hosts of a list of trackers (never a top-level navigation). A blocked
+    /// request fails with the error "blocked" and sends nothing; WebView::blockedTrackers tells the hosts.
+    bool blockTrackers = false;
+    /// The list: one host for each line ('#' starts a comment). Empty: the bundled list (EasyPrivacy).
+    std::string trackerHosts;
+    /// The sites (registrable domains, "example.com") of the top pages that have no blocking. The views share the set:
+    /// a change applies to the next document.
+    std::shared_ptr<std::set<std::string>> trackerBlockingExceptions;
     /// The platform to draw and measure with: null for the platform of the build.
     platform::Platform* platform = nullptr;
 };
@@ -459,6 +468,8 @@ public:
     bool isLoading() const;
     double estimatedProgress() const;
     bool hasOnlySecureContent() const;
+    /// The hosts of the trackers that the page and its frames asked for and did not get, with the count of requests.
+    std::vector<std::pair<std::string, int>> blockedTrackers() const;
     /// The connection of the page: the TLS version and the issuer of the server's certificate. Empty without https.
     struct TLSInfo
     {
@@ -551,6 +562,9 @@ private:
 /// `url` without the query parameters whose only purpose is to track a click (fbclid, gclid, utm_..., and others). The
 /// view does this itself for the navigations of its main frame; an application can use it for an address that it copies.
 std::string removeTrackingParameters(const std::string& url);
+/// The site of a host: its registrable domain by the Public Suffix List ("www.example.co.uk" gives "example.co.uk"), as
+/// WebViewConfiguration::trackerBlockingExceptions has it.
+std::string siteOfHost(const std::string& host);
 
 /// The version of the library ("0.1.0").
 const char* version();

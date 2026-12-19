@@ -31,6 +31,8 @@ std::string removeTrackingParameters(const std::string& url)
     return parsed.valid && removeTrackingParameters(parsed) ? parsed.href() : url;
 }
 
+std::string siteOfHost(const std::string& host) { return registrableDomain(host); }
+
 // ------------------------------------------------------------------------------------- back-forward list ---
 
 const BackForwardListItem* BackForwardList::itemAtIndex(int index) const
@@ -358,6 +360,8 @@ bool WebView::hasOnlySecureContent() const
     Document* doc = page_->currentDocument();
     return doc && doc->url.scheme == "https" && !page_->showedInsecureContent();
 }
+
+std::vector<std::pair<std::string, int>> WebView::blockedTrackers() const { return page_->blockedTrackers(); }
 
 WebView::TLSInfo WebView::tlsInfo() const
 {

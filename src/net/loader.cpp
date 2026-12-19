@@ -24,8 +24,10 @@
 #endif
 
 #include "base/string.hpp"
+#include "net/blocklist.hpp"
 #include "net/cookies.hpp"
 #include "net/hsts.hpp"
+#include "net/public_suffix.hpp"
 #include "net/tracking_params.hpp"
 #include "webkit/platform.hpp"
 
@@ -35,6 +37,14 @@ namespace {
 
 constexpr std::size_t kMaxBody = std::size_t(512) << 20;
 constexpr int kMaxRedirects = 20;
+
+/// Tracker blocking: the request goes from a third party to a host of its list, and is no top-level navigation.
+bool blockedAsTracker(const ResourceRequest& rq)
+{
+    if (!rq.trackers || rq.topLevelNavigation || !rq.url.isHttp() || !rq.trackers->blocks(rq.url.host))
+        return false;
+    return rq.firstParty.empty() || registrableDomain(rq.firstParty) != registrableDomain(rq.url.host);
+}
 
 /// With WEBKIT_REQUEST_LOG in the environment: one line on stderr for each request that goes to the network.
 void logRequest(const std::string& method, const Url& url)
@@ -381,16 +391,25 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
     pending->emplace(id, std::move(done));
     platform::RunLoop& mainLoop = main_;
     // `finish` runs on the main loop: it drops canceled loads.
-    auto finish = [alive, pending, id](ResourceResponse&& r) {
+    auto finish = [alive, pending, id, blocked = trackerBlocked_](ResourceResponse&& r) {
         if (!*alive)
             return;
         auto it = pending->find(id);
         if (it == pending->end())
             return;
+        if (r.status == 0 && r.error == "blocked") {
+            logRequest("BLOCKED", r.url);
+            if (*blocked)
+                (*blocked)(r.url.host);
+        }
         std::function<void(ResourceResponse&&)> done = std::move(it->second);
         pending->erase(it);
         done(std::move(r));
     };
+    if (!request.trackers && trackerList_)
+        request.trackers = trackerList_();
+    if (request.blocked.empty() && blockedAsTracker(request))
+        request.blocked = "blocked";
     if (!request.blocked.empty()) {
         ResourceResponse r;
         r.url = request.url;
@@ -410,6 +429,10 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
 
 ResourceResponse Loader::loadNow(ResourceRequest request)
 {
+    if (!request.trackers && trackerList_)
+        request.trackers = trackerList_();
+    if (request.blocked.empty() && blockedAsTracker(request))
+        request.blocked = "blocked";
     if (!request.blocked.empty()) {
         ResourceResponse r;
         r.url = request.url;
@@ -482,6 +505,17 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
             to.scheme = "https";
             if (to.port == 80)
                 to.port = -1;
+        }
+        if (ex->redirects > 0 && blockedAsTracker(ex->request)) {
+            // A redirect to a tracker.
+            ResourceResponse& r = ex->response;
+            r.url = ex->request.url;
+            r.status = 0;
+            r.error = "blocked";
+            r.body.clear();
+            network->loop.post([send] { *send = nullptr; });  // (not here: this function is *send)
+            ex->done(std::move(r));
+            return;
         }
         const ResourceRequest& rq = ex->request;
         const Url& u = rq.url;

@@ -1796,6 +1796,46 @@ int main()
         CHECK(csp::directive("frame-ancestors", "frame-ancestors", sources) && sources.empty());
     }
     {
+        // Tracker blocking: a request of a third party to a host of the list fails with "blocked" and sends nothing. A
+        // request of the first party and a top-level navigation go. A site of the exceptions has no blocking.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        cfg.blockTrackers = true;
+        cfg.trackerHosts = "localhost\n";
+        cfg.trackerBlockingExceptions = std::make_shared<std::set<std::string>>();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        const std::string tracker = "http://localhost:" + std::to_string(server.boundPort());
+        auto logged = [&](const std::string& key) {
+            std::lock_guard<std::mutex> lock(refMutex);
+            return refLog.count(key) != 0;
+        };
+        auto tryLoads = [&](const std::string& key) {
+            eval(view, "window.ev = []; const i = new Image(); i.onload = () => ev.push('img load'); i.onerror = () => ev.push('img error');"
+                       "i.src = '" + tracker + "/mixed.js?" + key + "-img';"
+                       "fetch('" + tracker + "/cors-open?" + key + "-fetch').then(() => ev.push('fetch load'), (e) => ev.push('fetch ' + e.name)); 0");
+            runUntil([&] { return eval(view, "ev.length") == "2"; }, 4000);
+            return eval(view, "ev.sort().join()");
+        };
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/csp")); });
+        CHECK_EQ(tryLoads("trk1"), std::string("\"fetch TypeError,img error\""));
+        CHECK(!logged("trk1-img") && !logged("trk1-fetch"));
+        const auto blocked = view.blockedTrackers();
+        CHECK(blocked.size() == 1 && blocked[0].first == "localhost" && blocked[0].second == 2);
+        // The first party: the page of the tracker's own site loads from it; a top-level navigation goes.
+        loadAndWait(view, d, [&] { view.load(URLRequest(tracker + "/csp")); });
+        CHECK(view.url().rfind(tracker, 0) == 0);
+        CHECK(tryLoads("trk2") != "\"fetch TypeError,img error\"" && logged("trk2-img"));
+        CHECK(view.blockedTrackers().empty());
+        // An exception for the site of the page.
+        cfg.trackerBlockingExceptions->insert("127.0.0.1");
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/csp")); });
+        tryLoads("trk3");
+        CHECK(logged("trk3-img") && view.blockedTrackers().empty());
+    }
+    {
         // The request headers: the same order for each request, one User-Agent for each Mac (no OS version, no CPU), and
         // navigator agrees with it. No client hints.
         WebViewConfiguration cfg;

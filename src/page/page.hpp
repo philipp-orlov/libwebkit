@@ -172,6 +172,8 @@ public:
     std::string storageKey(const std::string& origin) const;
     /// True after the document, or a frame of it, got content with http while it has https itself.
     bool showedInsecureContent() const { return insecureContent_; }
+    /// Tracker blocking: the hosts that the page and its frames did not get, with the count of requests.
+    const std::vector<std::pair<std::string, int>>& blockedTrackers() const { return blockedTrackers_; }
     void alert(const std::string& message) override;
     bool confirm(const std::string& message) override;
     bool prompt(const std::string& message, const std::string& defaultText, std::string& result) override;
@@ -391,6 +393,11 @@ private:
     std::uint64_t generation_ = 0;  ///< changes with each document: late callbacks of an older one do nothing
     std::uint64_t provisional_ = 0;
     bool insecureContent_ = false;  ///< see showedInsecureContent
+    std::shared_ptr<const Blocklist> trackers_;                     ///< the list of trackers to block; null: no blocking
+    std::vector<std::pair<std::string, int>> blockedTrackers_;      ///< see blockedTrackers (of the top page)
+    /// The site of the top page is not one of the exceptions of the configuration.
+    bool trackerBlockingOn() const;
+    void trackerBlocked(const std::string& host);
     csp::PolicyList csp_;                               ///< the Content-Security-Policy of the document
     std::vector<std::string> commitCsp_;                ///< what the next committed document gets: its policy headers
     std::unordered_set<std::string> cspApprovedScripts_;  ///< the URLs of the <script> elements that the policy allowed

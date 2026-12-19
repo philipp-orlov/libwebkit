@@ -18,6 +18,8 @@
 
 namespace webkit {
 
+class Blocklist;
+
 namespace platform {
 class RunLoop;
 }
@@ -42,6 +44,9 @@ struct ResourceRequest
     bool sameOriginRedirects = false; ///< a redirect to another origin ends the load (a request that had a preflight)
     std::string blocked;      ///< not empty: a policy does not allow the request. The loader sends nothing; this is the error
     bool navigation = false;  ///< a navigation of the main frame: a redirect loses its tracking parameters
+    /// Not null: the request, and each redirect of it, fails with the error "blocked" when it goes from a third party
+    /// (to firstParty) to a host of this list, unless it is a top-level navigation.
+    std::shared_ptr<const Blocklist> trackers;
     int timeoutMs = 60000;
 };
 
@@ -108,6 +113,13 @@ public:
     void addBlob(const std::string& url, std::string type, std::string bytes);
     void removeBlob(const std::string& url);
     void clearBlobs() { blobs_.clear(); }
+    /// Tracker blocking: `list` gives the list for each new request (null: none); `blocked` runs on the main thread with
+    /// the host of each request that the list blocked.
+    void setTrackerBlocking(std::function<std::shared_ptr<const Blocklist>()> list, std::function<void(const std::string& host)> blocked)
+    {
+        trackerList_ = std::move(list);
+        *trackerBlocked_ = std::move(blocked);
+    }
     /// The WebSockets of this loader that are open or opening.
     std::size_t webSocketCount() const { return sockets_->size(); }
 
@@ -134,6 +146,8 @@ private:
     /// The events of each open WebSocket, as `pending_`.
     std::shared_ptr<std::unordered_map<std::uint64_t, WebSocketEvents>> sockets_;
     std::unordered_map<std::string, std::pair<std::string, std::string>> blobs_;  ///< URL → type, bytes
+    std::function<std::shared_ptr<const Blocklist>()> trackerList_;
+    std::shared_ptr<std::function<void(const std::string&)>> trackerBlocked_ = std::make_shared<std::function<void(const std::string&)>>();
 };
 
 /// X-Content-Type-Options: nosniff. True when the response says that its type is final and the type is not one of a

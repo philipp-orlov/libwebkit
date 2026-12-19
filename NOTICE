@@ -6,3 +6,8 @@ Licensed under the Apache License, Version 2.0.
 
 src/net/public_suffixes.cpp is made from the Public Suffix List (https://publicsuffix.org/), which is subject to the
 terms of the Mozilla Public License, v. 2.0 (https://mozilla.org/MPL/2.0/).
+
+src/net/tracker_hosts.cpp is made from EasyPrivacy (https://easylist.to/), by the EasyList authors. EasyPrivacy is dual
+licensed under the GNU General Public License version 3 or later and the Creative Commons Attribution-ShareAlike 3.0
+Unported license or later (https://creativecommons.org/licenses/by-sa/3.0/). libwebkit uses it under CC BY-SA 3.0. The
+list of hosts in that file stays under that license.

@@ -14,6 +14,7 @@
 #include <zip/zip.hpp>
 #endif
 
+#include "net/blocklist.hpp"
 #include "net/cookies.hpp"
 #include "net/hsts.hpp"
 #include "net/loader.hpp"
@@ -240,6 +241,18 @@ int main()
     CHECK_EQ(results[7], "302 text/plain ");  // too many redirects: the last response
     CHECK_EQ(cookies.get(Url::parse(base + "/"), true), "a=1");
     // The site of a host, by the Public Suffix List.
+    {
+        // A list of tracker hosts: one host for each line, '#' starts a comment; a host and each host under it.
+        const Blocklist list("# trackers\ntrack.example\n\n  pixel.test  # the pixel\n");
+        CHECK(list.size() == 2);
+        CHECK(list.blocks("track.example") && list.blocks("a.b.track.example") && list.blocks("pixel.test"));
+        CHECK(!list.blocks("example") && !list.blocks("nottrack.example") && !list.blocks("track.example.com") && !list.blocks(""));
+        // The bundled list (EasyPrivacy).
+        const Blocklist& bundled = Blocklist::trackers();
+        CHECK(bundled.size() > 10000);
+        CHECK(bundled.blocks("www.google-analytics.com") && bundled.blocks("googletagmanager.com"));
+        CHECK(!bundled.blocks("example.com") && !bundled.blocks("wikipedia.org") && !bundled.blocks("github.com"));
+    }
     CHECK_EQ(registrableDomain("www.example.com"), "example.com");
     CHECK_EQ(registrableDomain("example.com"), "example.com");
     CHECK_EQ(registrableDomain("a.b.example.co.uk"), "example.co.uk");

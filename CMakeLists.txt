@@ -110,6 +110,8 @@ set(WEBKIT_SOURCES
     src/net/hsts.cpp
     src/net/public_suffix.cpp
     src/net/public_suffixes.cpp
+    src/net/blocklist.cpp
+    src/net/tracker_hosts.cpp
     src/js/bindings.cpp
     src/js/bindings_canvas.cpp
     src/js/bindings_crypto.cpp
