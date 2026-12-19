@@ -456,5 +456,38 @@ int main()
         CHECK_EQ(pixel(canvasShot, 240, 152), "0,0,0");      // the stroke of strokeRect
         CHECK_EQ(pixel(canvasShot, 280, 152), "255,255,255");
     }
+
+    // The keys of a text field as on Windows: Control moves and deletes by words, Control+Home goes to the start.
+    WebView fieldView(cfg);
+    Done fieldDone;
+    fieldView.navigationDelegate = &fieldDone;
+    fieldView.setFrame(300, 100);
+    fieldView.loadHTMLString("<input id=f value='one two three'>", "about:blank");
+    runUntil(win.runLoop(), [&] { return fieldDone.finished; });
+    const auto evalField = [&](const std::string& source) {
+        std::string out;
+        bool got = false;
+        fieldView.evaluateJavaScript(source, [&](const std::string& result, const Error*) {
+            out = result;
+            got = true;
+        });
+        runUntil(win.runLoop(), [&] { return got; });
+        return out;
+    };
+    evalField("f.focus(); f.setSelectionRange(13, 13); 0");
+    const auto key = [&](const char* name, int modifiers) {
+        KeyEventInfo info;
+        info.key = info.code = name;
+        info.modifiers = modifiers;
+        fieldView.keyDown(info);
+    };
+    key("ArrowLeft", ModifierControl);
+    CHECK_EQ(evalField("f.selectionStart"), "8");
+    key("Backspace", ModifierControl);
+    CHECK_EQ(evalField("f.value + ' ' + f.selectionStart"), "\"one three 4\"");
+    key("ArrowRight", ModifierControl | ModifierShift);
+    CHECK_EQ(evalField("f.selectionStart + ',' + f.selectionEnd"), "\"4,9\"");
+    key("Home", ModifierControl);
+    CHECK_EQ(evalField("f.selectionStart + ',' + f.selectionEnd"), "\"0,0\"");
     return check::finish("windows");
 }

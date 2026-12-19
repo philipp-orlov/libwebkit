@@ -1237,6 +1237,17 @@ bool Page::editKey(Element& field, const KeyEventInfo& key)
     const bool alt = key.modifiers & ModifierAlt;
     const bool control = key.modifiers & ModifierControl;
     const bool command = meta || (control && !meta);  // (Command on the Mac, Control elsewhere)
+#ifdef _WIN32
+    // Windows: Control moves and deletes by words, and with Home and End goes to the start and end of the text.
+    const bool wordKey = control && !alt;
+    const bool lineKey = false;
+    const bool textKey = control && !alt;
+#else
+    // The Mac: Option moves and deletes by words, and Command goes to the start and end of the line or the text.
+    const bool wordKey = alt;
+    const bool lineKey = meta;
+    const bool textKey = meta;
+#endif
     const std::uint32_t size = std::uint32_t(value.size());
     std::uint32_t caret = std::min(r.caret, size);
     const std::uint32_t anchor = caret == r.selectionStart ? std::min(r.selectionEnd, size) : std::min(r.selectionStart, size);
@@ -1284,29 +1295,29 @@ bool Page::editKey(Element& field, const KeyEventInfo& key)
     if (k == "Backspace") {
         if (hasSelection)
             return erase(r.selectionStart, r.selectionEnd, "deleteContentBackward");
-        const std::size_t from = meta ? lineStart(value, caret) : alt ? previousWord(value, caret) : previousBoundary(value, caret);
-        return erase(from, caret, alt ? "deleteWordBackward" : "deleteContentBackward");
+        const std::size_t from = lineKey ? lineStart(value, caret) : wordKey ? previousWord(value, caret) : previousBoundary(value, caret);
+        return erase(from, caret, wordKey ? "deleteWordBackward" : "deleteContentBackward");
     }
     if (k == "Delete") {
         if (hasSelection)
             return erase(r.selectionStart, r.selectionEnd, "deleteContentForward");
-        const std::size_t to = alt ? nextWord(value, caret) : nextBoundary(value, caret);
+        const std::size_t to = wordKey ? nextWord(value, caret) : nextBoundary(value, caret);
         return erase(caret, to, "deleteContentForward");
     }
     if (k == "ArrowLeft") {
         if (hasSelection && !shift)
             return moveTo(r.selectionStart);
-        return moveTo(meta ? lineStart(value, caret) : alt ? previousWord(value, caret) : previousBoundary(value, caret));
+        return moveTo(lineKey ? lineStart(value, caret) : wordKey ? previousWord(value, caret) : previousBoundary(value, caret));
     }
     if (k == "ArrowRight") {
         if (hasSelection && !shift)
             return moveTo(r.selectionEnd);
-        return moveTo(meta ? lineEnd(value, caret) : alt ? nextWord(value, caret) : nextBoundary(value, caret));
+        return moveTo(lineKey ? lineEnd(value, caret) : wordKey ? nextWord(value, caret) : nextBoundary(value, caret));
     }
-    if (k == "Home" || (k == "ArrowUp" && (meta || !field.hasTag(names::textarea))))
-        return moveTo(meta || !field.hasTag(names::textarea) ? 0 : lineStart(value, caret));
-    if (k == "End" || (k == "ArrowDown" && (meta || !field.hasTag(names::textarea))))
-        return moveTo(meta || !field.hasTag(names::textarea) ? size : lineEnd(value, caret));
+    if (k == "Home" || (k == "ArrowUp" && (lineKey || !field.hasTag(names::textarea))))
+        return moveTo(textKey || lineKey || !field.hasTag(names::textarea) ? 0 : lineStart(value, caret));
+    if (k == "End" || (k == "ArrowDown" && (lineKey || !field.hasTag(names::textarea))))
+        return moveTo(textKey || lineKey || !field.hasTag(names::textarea) ? size : lineEnd(value, caret));
     if (k == "ArrowUp" || k == "ArrowDown") {
         // (a textarea: the same column of the line above or below)
         const std::size_t start = lineStart(value, caret);
