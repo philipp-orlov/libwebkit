@@ -36,6 +36,11 @@ std::vector<Element*> formControls(Element& form);
 std::vector<Element*> selectOptions(Element& select);
 /// The index of the selected option of a single select (-1: none).
 int selectedIndexOf(Element& select);
+// Form controls (input.cpp).
+bool isTextField(const Element& e);
+std::string fieldValue(const Element& e);
+bool isDisabled(const Element& e);
+bool isFocusable(const Element& e);
 
 class Page final : public ScriptHost, public DocumentClient
 {
@@ -108,6 +113,10 @@ public:
     std::string selectedText() const;
     bool find(const std::string& text, bool backwards, bool caseSensitive);
     int countMatches(const std::string& text, bool caseSensitive);
+    // Accessibility (accessibility.cpp).
+    AccessibilityNode accessibilityTree();
+    bool accessibilityPress(std::uint64_t id);
+    bool accessibilityFocus(std::uint64_t id);
 
     // ScriptHost
     Document& document() override { return *doc_; }
@@ -508,6 +517,13 @@ private:
     bool scrollEventPending_ = false;
     bool resizeEventPending_ = false;
     double lastFrame_ = 0;
+
+    // Accessibility: the elements of the last tree by their ids (an element keeps its id: ElementRare).
+    struct AccessibilityBuilder;
+    friend struct AccessibilityBuilder;
+    std::unordered_map<std::uint64_t, Ref<Element>> accessibilityElements_;
+    std::uint64_t nextAccessibilityId_ = 1;
+    Element* accessibilityElement(std::uint64_t id);
 
     // Input state.
     Ref<Element> focused_;

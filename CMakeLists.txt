@@ -135,6 +135,7 @@ set(WEBKIT_SOURCES
     src/page/csp.cpp
     src/page/page.cpp
     src/page/download.cpp
+    src/page/accessibility.cpp
     src/page/input.cpp
     src/page/animations.cpp
     src/page/media.cpp

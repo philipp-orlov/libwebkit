@@ -2895,6 +2895,60 @@ int main()
         addDamage(line, DamageRect{55, 0, 50, 20});
         CHECK(line.rects.size() == 1);
     }
+    {
+        // The accessibility tree (P7.7 stage 1): headings, links, buttons, fields, images with alt, and the text between
+        // them, in document order; nothing that does not show; names from aria-label, label, alt, and the text.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<title>AX</title><style>body { margin: 0 }</style><h1>Big   title</h1><p>Some <b>bold</b> text.</p>"
+                                "<h3 aria-label='Named'>x</h3><a id=l href='#go'>A <img src='x.png' alt='logo'> link</a>"
+                                "<button onclick='window.pressed = 1'>Press</button><label for=f>Your name</label><input id=f value=Bob>"
+                                "<label><input type=checkbox checked> Agree</label><input type=password value=secret placeholder=Code>"
+                                "<select><option>One<option selected>Two</select><img alt='A cat' src='c.png'><img alt='' src='d.png'>"
+                                "<div aria-hidden=true>hidden one</div><div style='display:none'><a href='#'>gone</a></div>"
+                                "<div role=button aria-label='Fake'>?</div><h2 aria-level=5 role=heading>Five</h2><p>End</p>",
+                                base + "/ax");
+        });
+        const AccessibilityNode tree = view.accessibilityTree();
+        std::string s = tree.name + ":";
+        for (const AccessibilityNode& n : tree.children) {
+            s += " " + std::string(accessibilityRoleName(n.role)) + "(" + n.name;
+            if (!n.value.empty())
+                s += "=" + n.value;
+            if (n.level)
+                s += "/" + std::to_string(n.level);
+            if (n.checked)
+                s += "/on";
+            s += ")";
+        }
+        CHECK_EQ(s, std::string("AX: heading(Big title/1) text(Some bold text.) heading(Named/3) link(A logo link) button(Press)"
+                                " text(Your name) textfield(Your name=Bob) checkbox(Agree/on) text(Agree) textfield(Code)"
+                                " popup(=Two) image(A cat) button(Fake) heading(Five/5) text(End)"));
+        CHECK(tree.w == 800 && tree.h == 600);
+        if (tree.children.size() > 4) {
+            const AccessibilityNode& h1 = tree.children[0];
+            CHECK(h1.x == 0 && h1.y > 0 && h1.y < 40 && h1.w == 800 && h1.h > 20);  // (in the coordinates of the view)
+            // Press: the same as a click by the user. A link goes to its address; a button runs its click listeners.
+            CHECK(view.accessibilityPress(tree.children[4].id));
+            CHECK_EQ(eval(view, "window.pressed"), std::string("1"));
+            CHECK(view.accessibilityPress(tree.children[3].id));
+            runUntil([&] { return view.url().find("#go") != std::string::npos; }, 2000);
+            CHECK_EQ(eval(view, "location.hash"), std::string("\"#go\""));
+            CHECK(view.accessibilityFocus(tree.children[6].id));
+            CHECK_EQ(eval(view, "document.activeElement.id"), std::string("\"f\""));
+            CHECK(view.accessibilityTree().children[6].focused);
+            CHECK(view.accessibilityTree().children[4].id == tree.children[4].id);  // (an element keeps its id)
+            CHECK(!view.accessibilityPress(987654));  // (no such element)
+            // After a scroll the boxes move up in the view.
+            eval(view, "document.body.style.height = '3000px'; scrollTo(0, 10); 0");
+            CHECK(view.accessibilityTree().children[0].y == h1.y - 10);
+        }
+    }
     // (Each update that kept the boxes was compared with a new layout: verifyPaintOnly.)
     CHECK(Page::paintOnlyMismatches == 0);
     // (Each style pass for a part of the tree was compared with a pass for the document: verifyRestyle.)

@@ -68,6 +68,7 @@ struct ElementRare
     std::string editedSheet, editedFrom;
     std::shared_ptr<ImageResource> image;
     float imageDensity = 1;  ///< image pixels per CSS px (the x descriptor of the srcset candidate)
+    std::uint64_t accessibilityId = 0;  ///< its item in the accessibility tree (0: none yet)
 
     // <script>
     bool scriptStarted = false;

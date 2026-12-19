@@ -16,6 +16,8 @@ namespace {
 
 constexpr float kLineScroll = 40;
 
+}  // namespace
+
 bool isTextField(const Element& e)
 {
     if (e.hasTag(names::textarea))
@@ -44,12 +46,16 @@ bool isDisabled(const Element& e)
            e.hasTag(names::option) || e.hasTag(names::fieldset);
 }
 
+namespace {
+
 bool isRange(const Element& e)
 {
     return e.hasTag(names::input) && equalsIgnoringCase(e.attribute(names::type), "range") && !isDisabled(e);
 }
 
 constexpr float kRangeThumb = 24;  // the width of the thumb that the painter draws
+
+}  // namespace
 
 bool isFocusable(const Element& e)
 {
@@ -66,6 +72,8 @@ bool isFocusable(const Element& e)
         return true;
     return e.hasAttribute(names::contenteditable) && !equalsIgnoringCase(e.attribute(names::contenteditable), "false");
 }
+
+namespace {
 
 int tabIndexOf(const Element& e)
 {

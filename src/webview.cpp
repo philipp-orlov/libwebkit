@@ -531,5 +531,8 @@ void WebView::selectAll() { page_->selectAll(); }
 std::string WebView::selectedText() const { return page_->selectedText(); }
 bool WebView::findString(const std::string& text, bool backwards, bool caseSensitive) { return page_->find(text, backwards, caseSensitive); }
 int WebView::countMatches(const std::string& text, bool caseSensitive) { return page_->countMatches(text, caseSensitive); }
+AccessibilityNode WebView::accessibilityTree() { return page_->accessibilityTree(); }
+bool WebView::accessibilityPress(std::uint64_t id) { return page_->accessibilityPress(id); }
+bool WebView::accessibilityFocus(std::uint64_t id) { return page_->accessibilityFocus(id); }
 
 }  // namespace webkit

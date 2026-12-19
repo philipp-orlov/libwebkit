@@ -478,6 +478,35 @@ private:
     std::string clipboard_;
 };
 
+/// One item of the accessibility tree of a page (for a screen reader such as VoiceOver).
+struct AccessibilityNode
+{
+    enum class Role : std::uint8_t
+    {
+        Page,         ///< the root: the page, its title as the name
+        Heading,      ///< level: 1 to 6
+        Link,
+        Button,
+        TextField,    ///< value: the text (empty for a password)
+        CheckBox,     ///< checked
+        RadioButton,  ///< checked
+        PopUpButton,  ///< a <select>; value: the text of the selected option
+        Image,        ///< an image with a text alternative (alt)
+        Text,         ///< the text of a block between the other items
+    };
+    Role role = Role::Text;
+    std::string name;
+    std::string value;
+    int level = 0;
+    bool focused = false, checked = false, disabled = false;
+    float x = 0, y = 0, w = 0, h = 0;  ///< in view coordinates (as the input functions take them)
+    std::uint64_t id = 0;              ///< for accessibilityPress and accessibilityFocus; 0 for text. An element
+                                       ///< keeps its id while it is in the page.
+    std::vector<AccessibilityNode> children;
+};
+/// "page", "heading", "link", "button", "textfield", "checkbox", "radio", "popup", "image", "text".
+const char* accessibilityRoleName(AccessibilityNode::Role role);
+
 class WebView
 {
 public:
@@ -584,6 +613,16 @@ public:
     bool findString(const std::string& text, bool backwards = false, bool caseSensitive = false);
     /// The count of the matches that findString finds in the page, one after the other.
     int countMatches(const std::string& text, bool caseSensitive = false);
+
+    // Accessibility (stage 1: the main frame).
+    /// The page and, as its children in document order, its headings, links, buttons, form fields, images with a text
+    /// alternative, and the text between them. Nothing that does not show (display: none, aria-hidden).
+    AccessibilityNode accessibilityTree();
+    /// The action of an item of the last tree, as a click of the user (a link goes to its address). False when the
+    /// item is gone.
+    bool accessibilityPress(std::uint64_t id);
+    /// The focus to an item of the last tree (a form field). False when the item is gone or cannot have the focus.
+    bool accessibilityFocus(std::uint64_t id);
 
 #if defined(__APPLE__) || defined(_WIN32)
     /// The NSView (an object of the class WebKitView) that shows this view, made at the first call. On Windows: the

@@ -197,6 +197,55 @@ KeyEventInfo keyInfo(NSEvent* event)
 @property(nonatomic, assign) WebView* webView;
 @end
 
+/// One item of the page for VoiceOver and the other assistive applications, from the engine's accessibility tree.
+@interface WebKitAccessibilityItem : NSAccessibilityElement
+@property(nonatomic, weak) WebKitView* owner;
+@property(nonatomic) std::uint64_t itemID;
+@property(nonatomic) NSRect viewRect;  ///< in the coordinates of the view (flipped)
+@property(nonatomic) BOOL hasFocus;
+@end
+
+@implementation WebKitAccessibilityItem
+
+- (NSRect)accessibilityFrame
+{
+    WebKitView* owner = self.owner;
+    if (!owner.window)
+        return NSZeroRect;
+    return [owner.window convertRectToScreen:[owner convertRect:self.viewRect toView:nil]];
+}
+
+- (id)accessibilityParent { return self.owner; }
+
+- (BOOL)isAccessibilitySelectorAllowed:(SEL)selector
+{
+    if (selector == @selector(accessibilityPerformPress))
+        return self.itemID != 0 && [@[ NSAccessibilityLinkRole, NSAccessibilityButtonRole, NSAccessibilityCheckBoxRole, NSAccessibilityRadioButtonRole,
+                                        NSAccessibilityPopUpButtonRole ] containsObject:self.accessibilityRole];
+    if (selector == @selector(setAccessibilityFocused:))
+        return self.itemID != 0;
+    return [super isAccessibilitySelectorAllowed:selector];
+}
+
+- (BOOL)accessibilityPerformPress
+{
+    WebKitView* owner = self.owner;
+    return owner.webView && self.itemID && owner.webView->accessibilityPress(self.itemID);
+}
+
+- (BOOL)isAccessibilityFocused { return self.hasFocus; }
+
+- (void)setAccessibilityFocused:(BOOL)focused
+{
+    WebKitView* owner = self.owner;
+    if (focused && owner.webView && self.itemID && owner.webView->accessibilityFocus(self.itemID)) {
+        [owner.window makeFirstResponder:owner];
+        self.hasFocus = YES;
+    }
+}
+
+@end
+
 @implementation WebKitView {
     ViewHost _host;
     NSTrackingArea* _tracking;
@@ -213,6 +262,11 @@ KeyEventInfo keyInfo(NSEvent* event)
     bool _checkDamage, _logDamage;
     std::uint64_t _fullFrames, _partFrames, _badFrames;
     double _drawMs;
+    // Accessibility: the items of the last tree (an element keeps its item), and when it was made.
+    NSMutableDictionary<NSNumber*, WebKitAccessibilityItem*>* _axItems;
+    NSArray* _axChildren;
+    NSString* _axTitle;
+    double _axTime;
 }
 
 - (instancetype)initWithWebView:(WebView*)webView
@@ -541,6 +595,97 @@ KeyEventInfo keyInfo(NSEvent* event)
                                             userInfo:nil];
     [self addTrackingArea:_tracking];
     [super updateTrackingAreas];
+}
+
+// ------------------------------------------------------------------------------------------ accessibility ---
+
+- (BOOL)isAccessibilityElement { return YES; }
+- (NSAccessibilityRole)accessibilityRole { return NSAccessibilityGroupRole; }
+- (NSString*)accessibilityRoleDescription { return @"web page"; }
+
+/// The items of the page; made again when the last ones are older than 0.3 s (the page changes under them).
+- (NSArray*)accessibilityChildren
+{
+    const double now = CFAbsoluteTimeGetCurrent();
+    if (_axChildren && now - _axTime < 0.3)
+        return _axChildren;
+    _axTime = now;
+    NSMutableArray* children = [NSMutableArray array];
+    NSMutableDictionary<NSNumber*, WebKitAccessibilityItem*>* items = [NSMutableDictionary dictionary];
+    if (_webView) {
+        const AccessibilityNode tree = _webView->accessibilityTree();
+        _axTitle = [NSString stringWithUTF8String:tree.name.c_str()];
+        for (const AccessibilityNode& n : tree.children) {
+            WebKitAccessibilityItem* item = n.id ? _axItems[@(n.id)] : nil;
+            if (!item) {
+                item = [[WebKitAccessibilityItem alloc] init];
+                item.owner = self;
+                item.itemID = n.id;
+            }
+            if (n.id)
+                items[@(n.id)] = item;
+            NSString* name = [NSString stringWithUTF8String:n.name.c_str()] ?: @"";
+            NSString* value = [NSString stringWithUTF8String:n.value.c_str()] ?: @"";
+            item.viewRect = NSMakeRect(n.x, n.y, n.w, n.h);
+            item.hasFocus = n.focused;
+            item.accessibilityEnabled = !n.disabled;
+            item.accessibilityLabel = name;
+            item.accessibilityValue = nil;
+            using R = AccessibilityNode::Role;
+            switch (n.role) {
+            case R::Heading:
+                item.accessibilityRole = @"AXHeading";
+                item.accessibilityValue = @(n.level);
+                break;
+            case R::Link: item.accessibilityRole = NSAccessibilityLinkRole; break;
+            case R::Button: item.accessibilityRole = NSAccessibilityButtonRole; break;
+            case R::TextField:
+                item.accessibilityRole = NSAccessibilityTextFieldRole;
+                item.accessibilityValue = value;
+                break;
+            case R::CheckBox:
+            case R::RadioButton:
+                item.accessibilityRole = n.role == R::CheckBox ? NSAccessibilityCheckBoxRole : NSAccessibilityRadioButtonRole;
+                item.accessibilityValue = @(n.checked ? 1 : 0);
+                break;
+            case R::PopUpButton:
+                item.accessibilityRole = NSAccessibilityPopUpButtonRole;
+                item.accessibilityValue = value;
+                break;
+            case R::Image: item.accessibilityRole = NSAccessibilityImageRole; break;
+            default:
+                item.accessibilityRole = NSAccessibilityStaticTextRole;
+                item.accessibilityValue = name;
+                break;
+            }
+            [children addObject:item];
+        }
+    }
+    _axItems = items;
+    _axChildren = children;
+    return children;
+}
+
+- (NSString*)accessibilityLabel
+{
+    [self accessibilityChildren];
+    return _axTitle;
+}
+
+- (id)accessibilityHitTest:(NSPoint)point
+{
+    for (WebKitAccessibilityItem* item in [self accessibilityChildren].reverseObjectEnumerator)
+        if (NSPointInRect(point, item.accessibilityFrame))
+            return item;
+    return self;
+}
+
+- (id)accessibilityFocusedUIElement
+{
+    for (WebKitAccessibilityItem* item in [self accessibilityChildren])
+        if (item.hasFocus)
+            return item;
+    return self;
 }
 
 - (NSPoint)pointOf:(NSEvent*)event { return [self convertPoint:event.locationInWindow fromView:nil]; }
