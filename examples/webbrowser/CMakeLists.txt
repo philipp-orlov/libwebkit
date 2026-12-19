@@ -4,6 +4,12 @@
 # Motor.app: a browser on libwebkit (macOS).
 
 add_executable(webbrowser MACOSX_BUNDLE main.mm BrowserWindow.mm AddressField.mm TabBar.mm Data.mm)
+# The icon of the application: Motor.icns, made from the owner's 1024 x 1024 picture (sips and iconutil). The bundle has
+# no icon until the file is there.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Motor.icns")
+    target_sources(webbrowser PRIVATE Motor.icns)
+    set_source_files_properties(Motor.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+endif()
 target_link_libraries(webbrowser PRIVATE webkit::webkit "-framework Cocoa" "-framework QuartzCore")
 target_compile_options(webbrowser PRIVATE -fobjc-arc ${WEBKIT_WARNINGS})
 set_target_properties(webbrowser PROPERTIES
