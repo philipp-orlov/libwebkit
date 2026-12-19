@@ -657,6 +657,47 @@ struct AccessibilityNode
 /// "page", "heading", "link", "button", "textfield", "checkbox", "radio", "popup", "image", "text".
 const char* accessibilityRoleName(AccessibilityNode::Role role);
 
+/// The page of a native view of the engine: where the view sends its size and its input, and where its picture comes
+/// from. The view of a WebView (nativeView()) has the WebView as its page; a page that another process draws (the
+/// content processes of Motor) gets a view from makeNativeView(). The calls come on the main thread.
+class ViewPage
+{
+public:
+    virtual ~ViewPage() = default;
+    virtual void setFrame(float width, float height) = 0;
+    virtual void setDeviceScale(float scale) = 0;
+    virtual void setPrefersDarkColorScheme(bool dark) = 0;
+    virtual void setFocused(bool focused) = 0;
+    virtual void mouseMove(float x, float y, int modifiers) = 0;
+    virtual void mouseDown(float x, float y, MouseButton button, int clickCount, int modifiers) = 0;
+    virtual void mouseUp(float x, float y, MouseButton button, int clickCount, int modifiers) = 0;
+    virtual void mouseExit() = 0;
+    virtual void scrollWheel(float x, float y, float deltaX, float deltaY, int modifiers) = 0;
+    virtual void keyDown(const KeyEventInfo& key) = 0;
+    virtual void keyUp(const KeyEventInfo& key) = 0;
+    virtual void copy() = 0;
+    virtual void cut() = 0;
+    virtual void paste() = 0;
+    virtual void selectAll() = 0;
+    virtual AccessibilityNode accessibilityTree() = 0;
+    virtual bool accessibilityPress(std::uint64_t id) = 0;
+    virtual bool accessibilityFocus(std::uint64_t id) = 0;
+    /// The picture of a page that another process draws: the pixels of the last frame go to `copy` (B, G, R, A
+    /// premultiplied; rows from the top, of `stride` bytes; `width` x `height` device pixels). False: no frame yet.
+    virtual bool frame(const std::function<void(const std::uint8_t* pixels, std::size_t stride, std::size_t width, std::size_t height)>& copy) = 0;
+};
+
+#if defined(__APPLE__)
+/// A native view (an NSView of the class WebKitView) for a page that is not a WebView of this process, `width` x
+/// `height` points. After releaseNativeView the view calls the page no more.
+void* makeNativeView(ViewPage& page, float width, float height);
+void releaseNativeView(void* view);
+/// What the page of such a view asks of it: draw the next frame, show a cursor, show a tool tip (empty: none).
+void viewNeedsDisplay(void* view);
+void setViewCursor(void* view, CursorType cursor);
+void setViewToolTip(void* view, const std::string& text);
+#endif
+
 class WebView
 {
 public:

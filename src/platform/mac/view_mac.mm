@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// WebKitView: the NSView of a WebView. It draws the view's display list with Core Graphics and gives the view the
-// mouse, the wheel and the keys. The view keeps its picture in surfaces that its layer shows: for a new frame it
+// WebKitView: the NSView of a WebView, or of a page that another process draws (makeNativeView, ViewPage). For a
+// WebView it draws the view's display list with Core Graphics; for another page it shows the pixels of the page's last
+// frame. It gives the page the mouse, the wheel and the keys. The view keeps its picture in surfaces that its layer shows: for a new frame it
 // moves the last picture by the scroll and draws only the damage (WebView::takeDamage). Its own WebViewHost passes what it does not do itself to the host the application
 // set before nativeView() (setNeedsDisplay, the cursor and the clipboard are the view's).
 
@@ -15,6 +16,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -57,6 +59,54 @@ struct ViewHost final : WebViewHost
         return s ? std::string(s.UTF8String) : std::string();
     }
 };
+
+/// The page of the view of a WebView: the WebView itself.
+struct WebViewPage final : ViewPage
+{
+    explicit WebViewPage(WebView& v) : view(v) {}
+    WebView& view;
+
+    void setFrame(float width, float height) override { view.setFrame(width, height); }
+    void setDeviceScale(float scale) override { view.setDeviceScale(scale); }
+    void setPrefersDarkColorScheme(bool dark) override { view.setPrefersDarkColorScheme(dark); }
+    void setFocused(bool focused) override { view.setFocused(focused); }
+    void mouseMove(float x, float y, int modifiers) override { view.mouseMove(x, y, modifiers); }
+    void mouseDown(float x, float y, MouseButton button, int clickCount, int modifiers) override { view.mouseDown(x, y, button, clickCount, modifiers); }
+    void mouseUp(float x, float y, MouseButton button, int clickCount, int modifiers) override { view.mouseUp(x, y, button, clickCount, modifiers); }
+    void mouseExit() override { view.mouseExit(); }
+    void scrollWheel(float x, float y, float deltaX, float deltaY, int modifiers) override { view.scrollWheel(x, y, deltaX, deltaY, modifiers); }
+    void keyDown(const KeyEventInfo& key) override { view.keyDown(key); }
+    void keyUp(const KeyEventInfo& key) override { view.keyUp(key); }
+    void copy() override { view.copy(); }
+    void cut() override { view.cut(); }
+    void paste() override { view.paste(); }
+    void selectAll() override { view.selectAll(); }
+    AccessibilityNode accessibilityTree() override { return view.accessibilityTree(); }
+    bool accessibilityPress(std::uint64_t id) override { return view.accessibilityPress(id); }
+    bool accessibilityFocus(std::uint64_t id) override { return view.accessibilityFocus(id); }
+    bool frame(const std::function<void(const std::uint8_t*, std::size_t, std::size_t, std::size_t)>&) override { return false; }
+};
+
+void showCursor(CursorType cursor)
+{
+    NSCursor* c = NSCursor.arrowCursor;
+    switch (cursor) {
+    case CursorType::Pointer: c = NSCursor.pointingHandCursor; break;
+    case CursorType::IBeam: c = NSCursor.IBeamCursor; break;
+    case CursorType::Move: c = NSCursor.openHandCursor; break;
+    case CursorType::NotAllowed: c = NSCursor.operationNotAllowedCursor; break;
+    case CursorType::Crosshair: c = NSCursor.crosshairCursor; break;
+    case CursorType::Grab: c = NSCursor.openHandCursor; break;
+    case CursorType::Grabbing: c = NSCursor.closedHandCursor; break;
+    case CursorType::ResizeEW: c = NSCursor.resizeLeftRightCursor; break;
+    case CursorType::ResizeNS: c = NSCursor.resizeUpDownCursor; break;
+    default: break;
+    }
+    if (cursor == CursorType::None)
+        [NSCursor setHiddenUntilMouseMoves:YES];
+    else
+        [c set];
+}
 
 /// A picture of the view, in device pixels (BGRA, rows from the top).
 struct Surface
@@ -194,7 +244,8 @@ KeyEventInfo keyInfo(NSEvent* event)
 }  // namespace
 
 @interface WebKitView : NSView
-@property(nonatomic, assign) WebView* webView;
+@property(nonatomic, assign) WebView* webView;  ///< null for the page of another process (and after detach)
+- (ViewPage*)page;                              ///< where the input goes; null after detach
 @end
 
 /// One item of the page for VoiceOver and the other assistive applications, from the engine's accessibility tree.
@@ -230,7 +281,7 @@ KeyEventInfo keyInfo(NSEvent* event)
 - (BOOL)accessibilityPerformPress
 {
     WebKitView* owner = self.owner;
-    return owner.webView && self.itemID && owner.webView->accessibilityPress(self.itemID);
+    return owner.page && self.itemID && owner.page->accessibilityPress(self.itemID);
 }
 
 - (BOOL)isAccessibilityFocused { return self.hasFocus; }
@@ -238,7 +289,7 @@ KeyEventInfo keyInfo(NSEvent* event)
 - (void)setAccessibilityFocused:(BOOL)focused
 {
     WebKitView* owner = self.owner;
-    if (focused && owner.webView && self.itemID && owner.webView->accessibilityFocus(self.itemID)) {
+    if (focused && owner.page && self.itemID && owner.page->accessibilityFocus(self.itemID)) {
         [owner.window makeFirstResponder:owner];
         self.hasFocus = YES;
     }
@@ -248,6 +299,8 @@ KeyEventInfo keyInfo(NSEvent* event)
 
 @implementation WebKitView {
     ViewHost _host;
+    ViewPage* _page;
+    std::unique_ptr<WebViewPage> _own;  // (the page of a WebView)
     NSTrackingArea* _tracking;
     // The pictures: the layer shows one, the next frame goes into another one (the window server can still read the
     // one it shows).
@@ -274,6 +327,8 @@ KeyEventInfo keyInfo(NSEvent* event)
     self = [super initWithFrame:NSMakeRect(0, 0, webView->width(), webView->height())];
     if (self) {
         _webView = webView;
+        _own = std::make_unique<WebViewPage>(*webView);
+        _page = _own.get();
         _host.view = self;
         _host.next = webView->host;
         webView->host = &_host;
@@ -287,6 +342,22 @@ KeyEventInfo keyInfo(NSEvent* event)
     }
     return self;
 }
+
+- (instancetype)initWithPage:(ViewPage*)page width:(float)width height:(float)height
+{
+    self = [super initWithFrame:NSMakeRect(0, 0, width, height)];
+    if (self) {
+        _page = page;
+        self.wantsLayer = YES;
+        self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
+        _front = -1;
+        _fullDrawMs = 1e9;
+        _copyMs = 1;
+    }
+    return self;
+}
+
+- (ViewPage*)page { return _page; }
 
 - (void)dropSurfaces
 {
@@ -308,6 +379,8 @@ KeyEventInfo keyInfo(NSEvent* event)
     if (_webView && _webView->host == &_host)
         _webView->host = _host.next;
     _webView = nullptr;
+    _page = nullptr;
+    _own.reset();
 }
 
 - (BOOL)wantsUpdateLayer { return YES; }
@@ -346,14 +419,11 @@ KeyEventInfo keyInfo(NSEvent* event)
     return oldest;
 }
 
-- (void)updateLayer
+/// The size of the surfaces for the bounds of the view; a new size drops them.
+- (CGFloat)fitSurfacesWithZoom:(CGFloat)zoom
 {
-    if (!_webView)
-        return;
-    const DisplayList& list = _webView->displayList();
-    Damage damage = _webView->takeDamage();
     const CGFloat backing = self.window ? self.window.backingScaleFactor : 1;
-    const CGFloat pixelsPerPx = backing * _webView->pageZoom();
+    const CGFloat pixelsPerPx = backing * zoom;
     const std::size_t width = std::size_t(std::max<CGFloat>(1, std::round(self.bounds.size.width * backing)));
     const std::size_t height = std::size_t(std::max<CGFloat>(1, std::round(self.bounds.size.height * backing)));
     if (width != _pixelWidth || height != _pixelHeight || pixelsPerPx != _pixelsPerPx) {
@@ -362,6 +432,54 @@ KeyEventInfo keyInfo(NSEvent* event)
         _pixelHeight = height;
         _pixelsPerPx = pixelsPerPx;
     }
+    return backing;
+}
+
+/// The picture of a page that another process draws: the pixels of its last frame, copied into a surface.
+- (void)updateLayerFromPage
+{
+    const CGFloat backing = [self fitSurfacesWithZoom:1];
+    const int back = [self backSurface];
+    if (back < 0)
+        return;
+    Surface& to = _surfaces[std::size_t(back)];
+    IOSurfaceLock(to.surface, 0, nullptr);
+    auto* dst = static_cast<std::uint8_t*>(IOSurfaceGetBaseAddress(to.surface));
+    const std::size_t stride = IOSurfaceGetBytesPerRow(to.surface);
+    const bool drawn = _page->frame([&](const std::uint8_t* pixels, std::size_t pixelStride, std::size_t width, std::size_t height) {
+        // (The frame can be of another size for a moment, while the page takes a new size: white around it.)
+        const std::size_t w = std::min(width, _pixelWidth), h = std::min(height, _pixelHeight);
+        for (std::size_t y = 0; y < _pixelHeight; ++y) {
+            std::uint8_t* row = dst + y * stride;
+            if (y < h)
+                std::memcpy(row, pixels + y * pixelStride, w * 4);
+            if (y >= h || w < _pixelWidth)
+                std::memset(row + (y < h ? w * 4 : 0), 0xff, (_pixelWidth - (y < h ? w : 0)) * 4);
+        }
+    });
+    if (!drawn)
+        for (std::size_t y = 0; y < _pixelHeight; ++y)
+            std::memset(dst + y * stride, 0xff, _pixelWidth * 4);
+    IOSurfaceUnlock(to.surface, 0, nullptr);
+    to.frame = ++_frame;
+    _front = back;
+    CALayer* layer = self.layer;
+    layer.contentsGravity = kCAGravityTopLeft;
+    layer.contentsScale = backing;
+    layer.contents = (__bridge id)to.surface;
+}
+
+- (void)updateLayer
+{
+    if (!_webView) {
+        if (_page)
+            [self updateLayerFromPage];
+        return;
+    }
+    const DisplayList& list = _webView->displayList();
+    Damage damage = _webView->takeDamage();
+    const CGFloat backing = [self fitSurfacesWithZoom:_webView->pageZoom()];
+    const CGFloat pixelsPerPx = _pixelsPerPx;
     const int back = [self backSurface];
     if (back < 0)
         return;
@@ -525,38 +643,38 @@ KeyEventInfo keyInfo(NSEvent* event)
 
 - (BOOL)becomeFirstResponder
 {
-    if (_webView)
-        _webView->setFocused(true);
+    if (_page)
+        _page->setFocused(true);
     return YES;
 }
 
 - (BOOL)resignFirstResponder
 {
-    if (_webView)
-        _webView->setFocused(false);
+    if (_page)
+        _page->setFocused(false);
     return YES;
 }
 
 - (void)setFrameSize:(NSSize)size
 {
     [super setFrameSize:size];
-    if (_webView)
-        _webView->setFrame(float(size.width), float(size.height));
+    if (_page)
+        _page->setFrame(float(size.width), float(size.height));
 }
 
 - (void)viewDidChangeBackingProperties
 {
     [super viewDidChangeBackingProperties];
-    if (_webView)
-        _webView->setDeviceScale(float(self.window ? self.window.backingScaleFactor : 1));
+    if (_page)
+        _page->setDeviceScale(float(self.window ? self.window.backingScaleFactor : 1));
 }
 
 - (void)viewDidChangeEffectiveAppearance
 {
     [super viewDidChangeEffectiveAppearance];
-    if (_webView) {
+    if (_page) {
         NSAppearanceName match = [self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
-        _webView->setPrefersDarkColorScheme([match isEqualToString:NSAppearanceNameDarkAqua]);
+        _page->setPrefersDarkColorScheme([match isEqualToString:NSAppearanceNameDarkAqua]);
     }
 }
 
@@ -574,6 +692,26 @@ KeyEventInfo keyInfo(NSEvent* event)
     if (!_webView) {
         CGContextSetRGBFillColor(context, 1, 1, 1, 1);
         CGContextFillRect(context, NSRectToCGRect(self.bounds));
+        if (_page) {
+            // The frame of the page of another process, as an image over the white.
+            _page->frame([&](const std::uint8_t* pixels, std::size_t stride, std::size_t width, std::size_t height) {
+                CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                CGDataProviderRef data = CGDataProviderCreateWithData(nullptr, pixels, stride * height, nullptr);
+                CGImageRef image = CGImageCreate(width, height, 8, 32, stride, space, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host,
+                                                 data, nullptr, false, kCGRenderingIntentDefault);
+                if (image) {
+                    const CGFloat scale = self.window ? self.window.backingScaleFactor : 1;
+                    CGContextSaveGState(context);
+                    CGContextTranslateCTM(context, 0, CGFloat(height) / scale);
+                    CGContextScaleCTM(context, 1, -1);  // (the view is flipped)
+                    CGContextDrawImage(context, CGRectMake(0, 0, CGFloat(width) / scale, CGFloat(height) / scale), image);
+                    CGContextRestoreGState(context);
+                    CGImageRelease(image);
+                }
+                CGDataProviderRelease(data);
+                CGColorSpaceRelease(space);
+            });
+        }
         return;
     }
     const DisplayList& list = _webView->displayList();
@@ -612,8 +750,8 @@ KeyEventInfo keyInfo(NSEvent* event)
     _axTime = now;
     NSMutableArray* children = [NSMutableArray array];
     NSMutableDictionary<NSNumber*, WebKitAccessibilityItem*>* items = [NSMutableDictionary dictionary];
-    if (_webView) {
-        const AccessibilityNode tree = _webView->accessibilityTree();
+    if (_page) {
+        const AccessibilityNode tree = _page->accessibilityTree();
         _axTitle = [NSString stringWithUTF8String:tree.name.c_str()];
         for (const AccessibilityNode& n : tree.children) {
             WebKitAccessibilityItem* item = n.id ? _axItems[@(n.id)] : nil;
@@ -693,8 +831,8 @@ KeyEventInfo keyInfo(NSEvent* event)
 - (void)mouseMoved:(NSEvent*)event
 {
     const NSPoint p = [self pointOf:event];
-    if (_webView)
-        _webView->mouseMove(float(p.x), float(p.y), modifiersOf(event));
+    if (_page)
+        _page->mouseMove(float(p.x), float(p.y), modifiersOf(event));
 }
 
 - (void)mouseDragged:(NSEvent*)event { [self mouseMoved:event]; }
@@ -703,21 +841,21 @@ KeyEventInfo keyInfo(NSEvent* event)
 
 - (void)mouseExited:(NSEvent*)event
 {
-    if (_webView)
-        _webView->mouseExit();
+    if (_page)
+        _page->mouseExit();
 }
 
 - (void)press:(NSEvent*)event button:(MouseButton)button down:(BOOL)down
 {
-    if (!_webView)
+    if (!_page)
         return;
     if (down && self.window.firstResponder != self)
         [self.window makeFirstResponder:self];
     const NSPoint p = [self pointOf:event];
     if (down)
-        _webView->mouseDown(float(p.x), float(p.y), button, int(event.clickCount), modifiersOf(event));
+        _page->mouseDown(float(p.x), float(p.y), button, int(event.clickCount), modifiersOf(event));
     else
-        _webView->mouseUp(float(p.x), float(p.y), button, int(event.clickCount), modifiersOf(event));
+        _page->mouseUp(float(p.x), float(p.y), button, int(event.clickCount), modifiersOf(event));
 }
 
 - (void)mouseDown:(NSEvent*)event { [self press:event button:MouseButton::Left down:YES]; }
@@ -734,7 +872,7 @@ KeyEventInfo keyInfo(NSEvent* event)
 
 - (void)scrollWheel:(NSEvent*)event
 {
-    if (!_webView)
+    if (!_page)
         return;
     const NSPoint p = [self pointOf:event];
     CGFloat dx = -event.scrollingDeltaX, dy = -event.scrollingDeltaY;
@@ -742,19 +880,19 @@ KeyEventInfo keyInfo(NSEvent* event)
         dx *= 16;
         dy *= 16;
     }
-    _webView->scrollWheel(float(p.x), float(p.y), float(dx), float(dy), modifiersOf(event));
+    _page->scrollWheel(float(p.x), float(p.y), float(dx), float(dy), modifiersOf(event));
 }
 
 - (void)keyDown:(NSEvent*)event
 {
-    if (_webView)
-        _webView->keyDown(keyInfo(event));
+    if (_page)
+        _page->keyDown(keyInfo(event));
 }
 
 - (void)keyUp:(NSEvent*)event
 {
-    if (_webView)
-        _webView->keyUp(keyInfo(event));
+    if (_page)
+        _page->keyUp(keyInfo(event));
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent*)event
@@ -765,26 +903,26 @@ KeyEventInfo keyInfo(NSEvent* event)
 
 - (void)copy:(id)sender
 {
-    if (_webView)
-        _webView->copy();
+    if (_page)
+        _page->copy();
 }
 
 - (void)cut:(id)sender
 {
-    if (_webView)
-        _webView->cut();
+    if (_page)
+        _page->cut();
 }
 
 - (void)paste:(id)sender
 {
-    if (_webView)
-        _webView->paste();
+    if (_page)
+        _page->paste();
 }
 
 - (void)selectAll:(id)sender
 {
-    if (_webView)
-        _webView->selectAll();
+    if (_page)
+        _page->selectAll();
 }
 
 @end
@@ -800,23 +938,7 @@ void ViewHost::setNeedsDisplay(WebView& v)
 
 void ViewHost::setCursor(WebView& v, CursorType cursor)
 {
-    NSCursor* c = NSCursor.arrowCursor;
-    switch (cursor) {
-    case CursorType::Pointer: c = NSCursor.pointingHandCursor; break;
-    case CursorType::IBeam: c = NSCursor.IBeamCursor; break;
-    case CursorType::Move: c = NSCursor.openHandCursor; break;
-    case CursorType::NotAllowed: c = NSCursor.operationNotAllowedCursor; break;
-    case CursorType::Crosshair: c = NSCursor.crosshairCursor; break;
-    case CursorType::Grab: c = NSCursor.openHandCursor; break;
-    case CursorType::Grabbing: c = NSCursor.closedHandCursor; break;
-    case CursorType::ResizeEW: c = NSCursor.resizeLeftRightCursor; break;
-    case CursorType::ResizeNS: c = NSCursor.resizeUpDownCursor; break;
-    default: break;
-    }
-    if (cursor == CursorType::None)
-        [NSCursor setHiddenUntilMouseMoves:YES];
-    else
-        [c set];
+    showCursor(cursor);
     if (next)
         next->setCursor(v, cursor);
 }
@@ -877,6 +999,33 @@ bool WebView::exportPDF(const std::string& path, float pageWidth, float pageHeig
     setFrame(viewW, viewH);
     scrollTo(sx, sy);
     return true;
+}
+
+void* makeNativeView(ViewPage& page, float width, float height)
+{
+    WebKitView* view = [[WebKitView alloc] initWithPage:&page width:width height:height];
+    return (__bridge_retained void*)view;
+}
+
+void releaseNativeView(void* view)
+{
+    if (!view)
+        return;
+    WebKitView* v = (__bridge_transfer WebKitView*)view;
+    [v detach];
+}
+
+void viewNeedsDisplay(void* view) { [(__bridge WebKitView*)view setNeedsDisplay:YES]; }
+
+void setViewCursor(void* view, CursorType cursor)
+{
+    (void)view;
+    showCursor(cursor);
+}
+
+void setViewToolTip(void* view, const std::string& text)
+{
+    ((__bridge WebKitView*)view).toolTip = text.empty() ? nil : [NSString stringWithUTF8String:text.c_str()];
 }
 
 void WebView::releaseNativeView()
