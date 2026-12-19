@@ -70,8 +70,8 @@ std::string urlForInput(std::string text)
     if (search)
         text.erase(0, 2);
     if (!search) {
-        if (text.find("://") != std::string::npos || text.rfind("about:", 0) == 0 || text.rfind("data:", 0) == 0 ||
-            text.rfind("javascript:", 0) == 0 || text.rfind("file:", 0) == 0)
+        // (No javascript: and no data: URL: a person can be asked to paste one, and its script would run in the open page.)
+        if (text.find("://") != std::string::npos || text.rfind("about:", 0) == 0 || text.rfind("file:", 0) == 0)
             return text;
         if (text[0] == '/' || text[0] == '~')
             return "file://" + str([ns(text) stringByExpandingTildeInPath]);
