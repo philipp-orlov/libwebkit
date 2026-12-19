@@ -320,6 +320,8 @@ struct Bindings::Impl
     void installWindow(const std::vector<std::string>& messageHandlers);
     void installTimers();
     void installCanvas();
+    /// Strict fingerprint protection: the site whose pattern canvas pixels get (the site of the top page).
+    std::string canvasNoiseSite();
     void installWorkers();
     void installCrypto();
     /// The prelude's function for the messages from other frames (json, buffers, origin, source frame).

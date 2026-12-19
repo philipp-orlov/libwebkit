@@ -1670,7 +1670,10 @@ void Bindings::Impl::installEvents()
     accessor(p, "composed", [ev](CallInfo& c) { return Value(ev(c).composed); });
     accessor(p, "isTrusted", [ev](CallInfo& c) { return Value(ev(c).isTrusted); });
     accessor(p, "defaultPrevented", [ev](CallInfo& c) { return Value(ev(c).defaultPrevented); });
-    accessor(p, "timeStamp", [ev](CallInfo& c) { return Value(ev(c).timeStamp); });
+    accessor(p, "timeStamp", [this, ev](CallInfo& c) {
+        const double t = ev(c).timeStamp;
+        return Value(host.strictFingerprintProtection() ? std::floor(t) : t);  // (a precision of 1 ms)
+    });
     accessor(p, "cancelBubble", [ev](CallInfo& c) { return Value(ev(c).stopped); },
              [ev](CallInfo& c) {
                  if (c.arg(0).toBool())

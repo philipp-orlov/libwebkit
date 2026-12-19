@@ -170,6 +170,7 @@ struct Bindings::Impl::Worker final : ScriptHost
     Loader& loader() override { return owner.host.loader(); }
     CookieJar& cookies() override { return owner.host.cookies(); }
     std::string firstParty() override { return owner.host.firstParty(); }
+    bool strictFingerprintProtection() override { return owner.host.strictFingerprintProtection(); }
     LayoutBox* updateLayout() override { return nullptr; }
     void updateStyle() override {}
     const css::MediaEnvironment& media() override { return owner.host.media(); }

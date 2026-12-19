@@ -165,6 +165,7 @@ public:
     bool runtimeCodeAllowed() override { return csp_.allowsEval(); }
     bool inlineHandlerAllowed() override { return inlineAllowed("script-src", nullptr, std::string_view(), "an event handler attribute"); }
     std::string firstParty() override;
+    bool strictFingerprintProtection() override { return config_.strictFingerprintProtection; }
     /// The connection of the document (https): the TLS version and the issuer of the server's certificate.
     const std::string& tlsVersion() const { return tls_.first; }
     const std::string& tlsIssuer() const { return tls_.second; }

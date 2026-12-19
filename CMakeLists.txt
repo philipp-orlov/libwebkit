@@ -111,6 +111,7 @@ set(WEBKIT_SOURCES
     src/net/public_suffix.cpp
     src/net/public_suffixes.cpp
     src/net/blocklist.cpp
+    src/page/fingerprint.cpp
     src/net/tracker_hosts.cpp
     src/js/bindings.cpp
     src/js/bindings_canvas.cpp

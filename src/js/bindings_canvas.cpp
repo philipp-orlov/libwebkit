@@ -18,6 +18,8 @@
 #include "css/values.hpp"
 #include "dom/rare.hpp"
 #include "js/bindings_internal.hpp"
+#include "net/public_suffix.hpp"
+#include "page/fingerprint.hpp"
 #include "page/image_resource.hpp"
 #include "svg/svg.hpp"
 #include "webkit/platform.hpp"
@@ -640,6 +642,12 @@ void Bindings::updateCanvases()
         r.image->image = cx->canvas ? cx->canvas->snapshot() : nullptr;
     }
     d.dirtyCanvases.clear();
+}
+
+std::string Bindings::Impl::canvasNoiseSite()
+{
+    const std::string top = host.firstParty();
+    return top.empty() ? host.document().url.origin() : registrableDomain(top);
 }
 
 void Bindings::Impl::installCanvas()
@@ -1493,7 +1501,7 @@ void Bindings::Impl::installCanvas()
         checkedSize(w, h, "createImageData");
         return newImageData(int(std::abs(w)), int(std::abs(h)), nullptr);
     }, 1);
-    method(p, "getImageData", [self, need, newImageData, checkedSize](CallInfo& c) {
+    method(p, "getImageData", [this, self, need, newImageData, checkedSize](CallInfo& c) {
         need(c, 4, "getImageData");
         Canvas2D& cx = self(c);
         double x = std::trunc(c.arg(0).toDouble()), y = std::trunc(c.arg(1).toDouble());
@@ -1506,6 +1514,8 @@ void Bindings::Impl::installCanvas()
         std::vector<std::uint8_t> pixels(std::size_t(w) * std::size_t(h) * 4);
         if (cx.canvas && std::isfinite(x) && std::isfinite(y) && std::abs(x) < 1e9 && std::abs(y) < 1e9)
             cx.canvas->read(int(x), int(y), int(w), int(h), pixels.data());
+        if (host.strictFingerprintProtection() && std::abs(x) < 1e9 && std::abs(y) < 1e9)
+            addCanvasNoise(pixels.data(), int(x), int(y), int(w), int(h), canvasNoiseSite());
         return newImageData(int(w), int(h), &pixels);
     }, 4);
     method(p, "putImageData", [this, self, need](CallInfo& c) {
@@ -1612,6 +1622,8 @@ void Bindings::Impl::installCanvas()
         std::vector<std::uint8_t> pixels(std::size_t(w) * std::size_t(h) * 4);
         if (cx && cx->canvas && cx->width == w && cx->height == h)
             cx->canvas->read(0, 0, int(w), int(h), pixels.data());
+        if (host.strictFingerprintProtection())
+            addCanvasNoise(pixels.data(), 0, 0, int(w), int(h), canvasNoiseSite());
         const std::string png = encodePng(int(w), int(h), pixels);
         return str(png.empty() ? std::string("data:,") : "data:image/png;base64," + base64(png));
     }, 0);

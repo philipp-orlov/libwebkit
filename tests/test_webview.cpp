@@ -1796,6 +1796,32 @@ int main()
         CHECK(csp::directive("frame-ancestors", "frame-ancestors", sources) && sources.empty());
     }
     {
+        // Strict fingerprint protection: canvas pixels that script reads have a pattern of each site (the same for one
+        // site in one run), and time has a precision of 1 ms. Off: the same pixels for each site.
+        auto run = [&](bool strict, const std::string& site) {
+            WebViewConfiguration cfg;
+            cfg.platform = &platform::headlessPlatform();
+            cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+            cfg.strictFingerprintProtection = strict;
+            WebView view(cfg);
+            Delegate d;
+            view.navigationDelegate = &d;
+            loadAndWait(view, d, [&] { view.load(URLRequest(site + "/csp")); });
+            return eval(view, "const c = document.createElement('canvas'); c.width = 16; c.height = 8; const x = c.getContext('2d');"
+                              "x.fillStyle = 'rgb(100, 150, 200)'; x.fillRect(0, 0, 16, 8);"
+                              "const d = x.getImageData(0, 0, 16, 8).data; let sum = 0; for (const v of d) sum = (sum * 31 + v) % 1000003;"
+                              "let times = 0; for (let i = 0; i < 20; ++i) times += performance.now() % 1 === 0 ? 1 : 0;"
+                              "const e = new Event('x'); [c.toDataURL().length > 20 ? c.toDataURL().slice(-40) : 'none', sum, times === 20, e.timeStamp % 1 === 0].join('|')");
+        };
+        const std::string other = "http://localhost:" + std::to_string(server.boundPort());
+        const std::string a1 = run(true, base), a2 = run(true, base), b = run(true, other), offA = run(false, base), offB = run(false, other);
+        CHECK_EQ(a1, a2);                 // one site, one run: one pattern
+        CHECK(a1 != b);                   // two sites: two patterns
+        CHECK(a1 != offA);                // the pattern changes the pixels
+        CHECK_EQ(offA, offB);             // no protection: the same pixels
+        CHECK(a1.find("|true|true") != std::string::npos);
+    }
+    {
         // Interfaces that identify the device do not exist; those that remain tell little.
         WebViewConfiguration cfg;
         cfg.platform = &platform::headlessPlatform();

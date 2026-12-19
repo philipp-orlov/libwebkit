@@ -607,7 +607,11 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
     {
         Value perf = ctx.object();
         const double origin = monotonicMilliseconds();
-        method(perf, "now", [origin](CallInfo&) { return Value(monotonicMilliseconds() - origin); });
+        const bool coarse = host.strictFingerprintProtection();  // (then a precision of 1 ms)
+        method(perf, "now", [origin, coarse](CallInfo&) {
+            const double now = monotonicMilliseconds() - origin;
+            return Value(coarse ? std::floor(now) : now);
+        });
         perf.set("timeOrigin", Value(double(std::time(nullptr)) * 1000));
         g.defineProperty("performance", perf, script::PropertyFlags::Hidden);
     }

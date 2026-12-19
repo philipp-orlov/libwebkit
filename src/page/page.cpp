@@ -15,6 +15,7 @@
 #include "dom/selector_query.hpp"
 #include "net/cookies.hpp"
 #include "net/blocklist.hpp"
+#include "page/fingerprint.hpp"
 #include "net/mixed_content.hpp"
 #include "net/public_suffix.hpp"
 #include "net/tracking_params.hpp"
@@ -218,7 +219,9 @@ std::uint64_t registerFrame(Page* page)
 Page::Page(WebView& view, const WebViewConfiguration& configuration, Page* parent, Element* owner)
     : view_(view),
       config_(configuration),
-      platform_(configuration.platform ? *configuration.platform : platform::defaultPlatform()),
+      platform_(configuration.strictFingerprintProtection
+                    ? strictPlatform(configuration.platform ? *configuration.platform : platform::defaultPlatform())
+                    : configuration.platform ? *configuration.platform : platform::defaultPlatform()),
       store_(parent ? parent->store_
                     : configuration.websiteDataStore ? configuration.websiteDataStore : WebsiteDataStore::nonPersistentDataStore()),
       loader_(platform_.runLoop(), store_->cookieJar(), parent ? &parent->loader_ : nullptr)

@@ -318,6 +318,10 @@ struct WebViewConfiguration
     /// Block the requests of third parties to the hosts of a list of trackers (never a top-level navigation). A blocked
     /// request fails with the error "blocked" and sends nothing; WebView::blockedTrackers tells the hosts.
     bool blockTrackers = false;
+    /// Strict fingerprint protection: a CSS font family of the system takes only a fixed list of fonts that every macOS
+    /// has (web fonts still load); canvas pixels that script reads have a pattern of each site; performance.now() and
+    /// the time stamps of events have a precision of 1 ms. It can break some sites.
+    bool strictFingerprintProtection = false;
     /// The list: one host for each line ('#' starts a comment). Empty: the bundled list (EasyPrivacy).
     std::string trackerHosts;
     /// The sites (registrable domains, "example.com") of the top pages that have no blocking. The views share the set:

@@ -507,5 +507,48 @@ int main()
         runUntil(mac.runLoop(), [&] { return eval("bad").find("Error") != std::string::npos; });
         CHECK_EQ(eval("bad"), "\"error4 NotSupportedError\"");
     }
+    {
+        // Strict fingerprint protection: a font that is not on the fixed list is as a font that is not installed.
+        auto widths = [&](bool strict) {
+            WebViewConfiguration c;
+            c.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+            c.strictFingerprintProtection = strict;
+            WebView v(c);
+            Done loaded;
+            v.navigationDelegate = &loaded;
+            v.loadHTMLString("<span id=a style='font:20px Papyrus'>Hello World</span><br>"
+                             "<span id=b style='font:20px NoSuchFontAtAll'>Hello World</span><br>"
+                             "<span id=c style='font:20px Menlo'>Hello World</span>",
+                             "about:blank");
+            runUntil(mac.runLoop(), [&] { return loaded.finished; });
+            std::string out;
+            bool got = false;
+            v.evaluateJavaScript("['a', 'b', 'c'].map((id) => document.getElementById(id).getBoundingClientRect().width.toFixed(1)).join()",
+                                 [&](const std::string& json, const Error*) {
+                                     out = json;
+                                     got = true;
+                                 });
+            runUntil(mac.runLoop(), [&] { return got; });
+            return out;
+        };
+        auto parts = [](std::string s) {
+            std::vector<std::string> out;
+            s = s.substr(1, s.size() - 2);
+            for (std::size_t at = 0; at <= s.size();) {
+                const std::size_t end = std::min(s.find(',', at), s.size());
+                out.push_back(s.substr(at, end - at));
+                at = end + 1;
+            }
+            return out;
+        };
+        const auto open = parts(widths(false)), strict = parts(widths(true));
+        CHECK(open.size() == 3 && strict.size() == 3);
+        if (open.size() == 3 && strict.size() == 3) {
+            CHECK(open[0] != open[1]);    // Papyrus is installed
+            CHECK_EQ(strict[0], strict[1]);  // not with the protection
+            CHECK_EQ(strict[2], open[2]);    // Menlo is on the list
+            CHECK(strict[2] != strict[1]);
+        }
+    }
     return check::finish("mac");
 }

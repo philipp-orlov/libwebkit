@@ -73,6 +73,8 @@ public:
     virtual CookieJar& cookies() = 0;
     /// The host of the page in the address field: cookies and the loader know a third party by it. Empty: none.
     virtual std::string firstParty() { return std::string(); }
+    /// WebViewConfiguration::strictFingerprintProtection: canvas pixels get the pattern of the site, time is coarse.
+    virtual bool strictFingerprintProtection() { return false; }
 
     /// Bring style and layout up to date; the root box after it (null without a body to show).
     virtual LayoutBox* updateLayout() = 0;
