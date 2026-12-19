@@ -225,6 +225,8 @@ void Bindings::Impl::installWorkers()
     // The owner's side: start a worker (url, module, name, deliver(json, buffers), fail(message, ...)), post to it,
     // stop it.
     method(global, "__workerStart", [this](CallInfo& c) {
+        if (workers.size() >= 20)  // (a limit against hostile pages)
+            throwDom("QuotaExceededError", "Failed to construct 'Worker': a page can have 20 workers.");
         const int id = ++nextWorker;
         std::unique_ptr<Worker, WorkerDeleter> made(
             new Worker(*this, Url::parse(c.arg(0).toString()), c.arg(1).toBool(), c.arg(2).toString(), c.arg(3), c.arg(4)));

@@ -108,6 +108,8 @@ public:
     void addBlob(const std::string& url, std::string type, std::string bytes);
     void removeBlob(const std::string& url);
     void clearBlobs() { blobs_.clear(); }
+    /// The WebSockets of this loader that are open or opening.
+    std::size_t webSocketCount() const { return sockets_->size(); }
 
     struct Network;
 

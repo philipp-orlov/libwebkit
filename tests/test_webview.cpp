@@ -1783,6 +1783,29 @@ int main()
         CHECK(csp::directive("frame-ancestors", "frame-ancestors", sources) && sources.empty());
     }
     {
+        // Limits for one page: 30 open WebSockets and 20 workers; one more throws QuotaExceededError. When one ends, one
+        // more can start.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/csp")); });
+        CHECK_EQ(eval(view, "window.made = (make) => { const list = [], errors = []; for (let i = 0; i < 35; ++i) {"
+                            " try { list.push(make()) } catch (e) { errors.push(e.name) } } return [list, errors] };"
+                            "window.socks = made(() => new WebSocket('ws://127.0.0.1:" + std::to_string(server.boundPort()) + "/ws', 'chat'));"
+                            "window.works = made(() => new Worker('/worker.js'));"
+                            "[socks[0].length, socks[1].length, socks[1][0], works[0].length, works[1].length, works[1][0]].join()"),
+                 std::string("\"30,5,QuotaExceededError,20,15,QuotaExceededError\""));
+        eval(view, "socks[0][0].close(); works[0][0].terminate(); 0");
+        runUntil([&] { return eval(view, "socks[0][0].readyState") == "3"; }, 4000);
+        CHECK_EQ(eval(view, "try { new WebSocket('ws://127.0.0.1:" + std::to_string(server.boundPort()) + "/ws', 'chat'); new Worker('/worker.js'); 'ok' }"
+                            " catch (e) { e.name }"),
+                 std::string("\"ok\""));
+        eval(view, "for (const s of socks[0]) s.close(); for (const w of works[0]) w.terminate(); 0");
+    }
+    {
         // A certificate that the system does not trust: the navigation fails with ErrorCertificate and says why. A page
         // with no https has no TLS facts.
         WebViewConfiguration cfg;

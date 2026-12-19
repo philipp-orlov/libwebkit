@@ -739,6 +739,18 @@ int main()
         h2.spin(300);
         CHECK_EQ(h2.joined(), "2,4,1-2,db12|0");
         CHECK(h2.stores["http://example.test#d"].empty());
+        // The databases of an origin keep at most 50 MB: a database that would go over it is not kept.
+        h2.log.clear();
+        h2.run("const q = (r) => new Promise((res) => { r.onsuccess = () => res(r.result); }); (async () => {"
+               " const r = indexedDB.open('small'); r.onupgradeneeded = () => r.result.createObjectStore('s'); const db = await q(r);"
+               " await q(db.transaction('s', 'readwrite').objectStore('s').put('x'.repeat(1 << 20), 1));"
+               " const r2 = indexedDB.open('big'); r2.onupgradeneeded = () => r2.result.createObjectStore('s'); const big = await q(r2);"
+               " await q(big.transaction('s', 'readwrite').objectStore('s').put('x'.repeat(50 << 20), 1));"
+               " dispatchEvent(new Event('pagehide')) })();");
+        h2.spin(300);
+        const auto& kept = h2.stores["http://example.test#d"];
+        CHECK(kept.size() == 1 && kept[0].first == "small");
+        CHECK(h2.joined().find("E:IndexedDB: the database \"big\" is not kept") != std::string::npos);
     }
     {
         // Timers, microtasks and promises.

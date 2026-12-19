@@ -895,6 +895,18 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             Pairs& items = host.databases(origin);
             const std::string name = c.arg(0).toString();
             auto it = std::find_if(items.begin(), items.end(), [&](const auto& kv) { return kv.first == name; });
+            if (!c.arg(1).isNullish()) {
+                // The databases of an origin keep at most 50 MB of text: a database that would go over it is not kept.
+                std::size_t total = c.arg(1).toString().size();
+                for (const auto& kv : items)
+                    if (kv.first != name)
+                        total += kv.second.size();
+                if (total > std::size_t(50) << 20) {
+                    host.consoleMessage(ConsoleLevel::Error, "IndexedDB: the database \"" + name +
+                                                                 "\" is not kept: the databases of an origin can have 50 MB.");
+                    return Value::undefined();
+                }
+            }
             if (c.arg(1).isNullish()) {
                 if (it != items.end())
                     items.erase(it);
@@ -1361,6 +1373,8 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             Url url = Url::parse(c.arg(0).toString());
             if (const std::string blocked = host.checkRequest(url, "websocket"); !blocked.empty())
                 throwDom("SecurityError", "Failed to construct 'WebSocket': " + blocked);
+            if (host.loader().webSocketCount() >= 30)  // (a limit against hostile pages)
+                throwDom("QuotaExceededError", "Failed to construct 'WebSocket': a page can have 30 open WebSockets.");
             std::vector<std::string> protocols;
             const Value list = c.arg(1);
             for (std::uint32_t i = 0, n = list.isObject() ? list.length() : 0; i < n; ++i)
