@@ -1035,6 +1035,15 @@ int main()
         CHECK_EQ(p.rect("#e"), "240,16 160x16");
     }
     {
+        // A cell over two columns that needs more than they have: the columns grow in the proportions of their
+        // preferred widths (16 and 32), and the spacing between them is a part of the cell.
+        Page p("<!doctype html><style>body{margin:0} table{border-spacing:3px} td{padding:0}</style>"
+               "<table id=t><tr><td colspan=2><div style='width:100px;height:5px'></div></td></tr><tr><td id=a>aa</td><td id=b>bbbb</td></tr></table>");
+        CHECK_EQ(p.rect("#t"), "0,0 106x30");
+        CHECK_EQ(p.rect("#a"), "3,11 32.33x16");
+        CHECK_EQ(p.rect("#b"), "38.33,11 64.67x16");
+    }
+    {
         // As Safari: text that cannot wrap and has a space in it stays on the line when it is too wide by no more than
         // that space (8px). A word without a space does not.
         Page p("<!doctype html><style>body{margin:0} div{width:60px} span{white-space:nowrap}</style>"

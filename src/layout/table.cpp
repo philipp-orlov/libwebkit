@@ -95,7 +95,7 @@ float spacingH(const ComputedStyle& s) { return s.borderCollapse ? 0 : s.borderS
 float spacingV(const ComputedStyle& s) { return s.borderCollapse ? 0 : s.borderSpacingV; }
 
 void columnWidths(LayoutContext& ctx, const TableGrid& g, std::vector<float>& mins, std::vector<float>& maxs,
-                  std::vector<float>& fixedWidths)
+                  std::vector<float>& fixedWidths, float spacing)
 {
     mins.assign(std::size_t(g.cols), 0);
     maxs.assign(std::size_t(g.cols), 0);
@@ -121,18 +121,40 @@ void columnWidths(LayoutContext& ctx, const TableGrid& g, std::vector<float>& mi
                 maxs[std::size_t(cell.c)] = std::max(maxs[std::size_t(cell.c)], mx);
                 continue;
             }
-            // A spanning cell: the shortfall goes evenly to its columns.
-            float haveMin = 0, haveMax = 0;
+            // A spanning cell: its columns are at least as wide as it in all. Each column takes the part of its
+            // preferred width in that of the columns that are left, as in Safari. (The cell has the spacing between
+            // its columns too.)
+            const float between = spacing * float(cell.colSpan - 1);
+            float spanMin = 0, spanMax = 0;
             for (int k = cell.c; k < cell.c + cell.colSpan; ++k) {
-                haveMin += mins[std::size_t(k)];
-                haveMax += maxs[std::size_t(k)];
+                spanMin += mins[std::size_t(k)];
+                spanMax += maxs[std::size_t(k)];
             }
-            if (mn > haveMin)
-                for (int k = cell.c; k < cell.c + cell.colSpan; ++k)
-                    mins[std::size_t(k)] += (mn - haveMin) / float(cell.colSpan);
-            if (mx > haveMax)
-                for (int k = cell.c; k < cell.c + cell.colSpan; ++k)
-                    maxs[std::size_t(k)] += (mx - haveMax) / float(cell.colSpan);
+            if (float left = mn - between; left > spanMin) {
+                float restMax = spanMax, restMin = spanMin;
+                for (int k = cell.c; k < cell.c + cell.colSpan; ++k) {
+                    float& min = mins[std::size_t(k)];
+                    const float max = maxs[std::size_t(k)];
+                    const int columnsLeft = cell.c + cell.colSpan - k;
+                    float width = std::max(min, restMax > 0 ? left * max / restMax : left / float(columnsLeft));
+                    width = std::min(min + (left - restMin), width);
+                    restMax -= max;
+                    restMin -= min;
+                    left -= width;
+                    min = width;
+                }
+            }
+            if (float left = mx - between; left > spanMax) {
+                float rest = spanMax;
+                for (int k = cell.c; k < cell.c + cell.colSpan; ++k) {
+                    float& max = maxs[std::size_t(k)];
+                    const int columnsLeft = cell.c + cell.colSpan - k;
+                    const float before = max;
+                    max = std::max(max, rest > 0 ? left * max / rest : left / float(columnsLeft));
+                    rest -= before;
+                    left -= max;
+                }
+            }
         }
     }
     for (std::size_t k = 0; k < mins.size(); ++k)
@@ -196,7 +218,7 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
     TableGrid g = buildGrid(b);
     const float hs = spacingH(s), vs = spacingV(s);
     std::vector<float> mins, maxs, fixedWidths;
-    columnWidths(ctx, g, mins, maxs, fixedWidths);
+    columnWidths(ctx, g, mins, maxs, fixedWidths, spacingH(*b->style));
     // The width of a <col>: the column is at least that wide, and has that width in a fixed layout (where it wins
     // over the width of a cell).
     std::vector<float> colWidths(std::size_t(g.cols), -1);
@@ -535,7 +557,7 @@ void tableIntrinsicWidths(LayoutContext& ctx, LayoutBox* b, float& minContent, f
 {
     TableGrid g = buildGrid(b);
     std::vector<float> mins, maxs, fixedWidths;
-    columnWidths(ctx, g, mins, maxs, fixedWidths);
+    columnWidths(ctx, g, mins, maxs, fixedWidths, spacingH(*b->style));
     const float spacing = spacingH(*b->style) * float(g.cols + 1);
     minContent = spacing;
     maxContent = spacing;
