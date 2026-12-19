@@ -80,6 +80,9 @@ public:
     /// For tests: after each update that kept the boxes, make the layout too and compare the two display lists.
     static bool verifyPaintOnly;
     static std::uint64_t paintOnlyMismatches;
+    /// For tests: after each style pass for a part of the tree, compute all styles too and compare the two display lists.
+    static bool verifyRestyle;
+    static std::uint64_t restyleMismatches;
     const DisplayList& paint();
     /// (The main frame) how the picture changed since the last call.
     Damage takeDamage();
@@ -366,7 +369,14 @@ private:
     std::uint64_t styleChanges_ = 0;
     /// Note a change below `root` (null: compute the document again).
     /// `styleOnly`: the change can change boxes only through the styles (a class, a style attribute, :hover).
-    void restyleBelow(Element* root, Atom attribute = Atom(), bool styleOnly = false, bool noHas = false);
+    /// `more`: one more root of a change that is counted already.
+    void restyleBelow(Element* root, Atom attribute = Atom(), bool styleOnly = false, bool noHas = false, bool more = false);
+    /// Note a change that changes no style (the text of a node): the boxes are made again.
+    void relayoutOnly();
+    /// Note that `parent` got its first child or lost its last one (:empty).
+    void emptyChanged(Element& parent, bool noHas);
+    bool styleOverflow_ = false;       ///< styleChanged_ is full: compute the document again
+    bool verifyStylePending_ = false;  ///< verifyRestyle: the next paint compares
     /// All changes since the last style pass were `styleOnly`.
     bool styleOnly_ = true;
     /// The styles that restyleChanged replaced, for keepBoxes.

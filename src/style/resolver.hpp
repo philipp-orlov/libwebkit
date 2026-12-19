@@ -97,6 +97,29 @@ public:
     /// Can the argument of a :has() read the classes of the lists (the class attribute before and after a change)? The
     /// attribute?
     bool hasReadsClass(std::string_view before, std::string_view now) const;
+    /// Can a :has() get another result when `node` and the nodes below it come into the tree or leave it? (The
+    /// arguments of the :has() selectors need a tag, a class, an id or an attribute that no such node has, and none
+    /// reads the place of an element among its siblings.) The states of the pointer and of the focus do not count: the
+    /// caller knows if a node has one.
+    bool hasReadsSubtree(const Node& node) const;
+    /// What the selectors of the sheets read of the tree around an element.
+    enum Structure : std::uint8_t
+    {
+        ReadsEmpty = 1,     ///< :empty
+        ReadsNext = 2,      ///< the combinator +
+        ReadsFirst = 4,     ///< :first-child, :only-child
+        ReadsLast = 8,      ///< :last-child, :only-child
+        ReadsNth = 16,      ///< :nth-child(), :nth-of-type(), :first-of-type, :only-of-type
+        ReadsNthLast = 32,  ///< :nth-last-child(), :nth-last-of-type(), :last-of-type, :only-of-type
+        ReadsLater = 64,    ///< the combinator ~
+    };
+    std::uint8_t structure() const;
+    /// Can a selector that reads some of `what` match `element`? (A compound that reads it needs a tag, a class or an
+    /// id of the element, or needs none.) The styles of the element and of the elements below it can change then.
+    bool structureReads(const Element& element, std::uint8_t what) const;
+    /// What the compounds read that have a + or a ~ after them in their selector (li:first-child + li, a + b + c): a
+    /// new result for an element changes its later siblings then.
+    std::uint8_t structureChains() const;
     bool hasReadsAttribute(std::string_view name) const;
     /// Compute `element` and the elements below it in the flat tree again, after a change in them. The other styles
     /// stay; the old ones stay in the arena too. False when the element is the root: then compute the document again.

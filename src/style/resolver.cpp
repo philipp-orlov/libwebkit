@@ -158,6 +158,98 @@ void noteHasArguments(const css::Selector& sel, bool inside, std::vector<std::ui
         }
 }
 
+/// What the selectors read of the tree around an element (noteStructure).
+struct StructureNotes
+{
+    std::uint8_t reads = 0;            ///< StyleResolver::Structure, of all compounds
+    std::uint8_t unkeyed = 0;          ///< of the compounds that need no tag, class or id
+    /// A tag, a class or an id (featureHash) of each other compound that reads some, with what it reads.
+    std::vector<std::pair<std::uint32_t, std::uint8_t>> keys;
+    std::uint8_t chain = 0;            ///< what the compounds read that have a + or a ~ after them: the result goes on to later siblings
+    // The arguments of :has(): the tags, classes and ids that a compound needs; a compound needs none (and no
+    // attribute); what the arguments read of the structure.
+    std::vector<std::uint32_t> hasFeatures;
+    bool hasAny = false;
+    std::uint8_t hasReads = 0;
+};
+
+/// Notes what the selector reads of the place of an element among its siblings and of the children of an element.
+/// `outerKey`: the key of the compound that holds the selector as an argument (its last compound matches the same
+/// element). `inNot`: a compound in :not() needs nothing of the element. Returns what the selector reads.
+std::uint8_t noteStructure(const css::Selector& sel, StructureNotes& notes, bool inHas = false, bool inNot = false, std::uint32_t outerKey = 0)
+{
+    std::uint8_t before = 0;  // (what the compounds to the left read, with their arguments)
+    for (const css::Compound& c : sel.compounds) {
+        std::uint8_t reads = 0;
+        if (c.combinator == css::Combinator::NextSibling || c.combinator == css::Combinator::SubsequentSibling) {
+            reads |= c.combinator == css::Combinator::NextSibling ? StyleResolver::ReadsNext : StyleResolver::ReadsLater;
+            notes.chain |= before;
+        }
+        std::uint32_t id = 0, cls = 0, tag = 0;
+        bool keyed = false;
+        for (const css::SimpleSelector& s : c.simples) {
+            if (s.match == css::Match::Tag || s.match == css::Match::Class || s.match == css::Match::Id) {
+                const std::uint32_t h = css::featureHash(s.match == css::Match::Tag ? 't' : s.match == css::Match::Class ? '.' : '#', s.name.view());
+                (s.match == css::Match::Tag ? tag : s.match == css::Match::Class ? cls : id) = h;
+                keyed = true;
+                if (inHas)
+                    notes.hasFeatures.push_back(h);
+            } else if (s.match >= css::Match::AttrExists && s.match <= css::Match::AttrSubstring) {
+                keyed = true;  // (noteHasArguments has the attribute)
+            }
+        }
+        std::uint32_t key = id ? id : cls ? cls : tag;
+        if (!key && &c == &sel.compounds.back())
+            key = outerKey;
+        for (const css::SimpleSelector& s : c.simples) {
+            switch (s.pseudo) {
+            case css::Pseudo::Scope: keyed = true; break;  // (the element of the :has() itself)
+            case css::Pseudo::Hover:
+            case css::Pseudo::Active:
+            case css::Pseudo::Focus:
+            case css::Pseudo::FocusVisible:
+            case css::Pseudo::FocusWithin: keyed = true; break;  // (no node has the state when it comes; Page looks at one that goes)
+            case css::Pseudo::Empty: reads |= StyleResolver::ReadsEmpty; break;
+            case css::Pseudo::FirstChild: reads |= StyleResolver::ReadsFirst; break;
+            case css::Pseudo::LastChild: reads |= StyleResolver::ReadsLast; break;
+            case css::Pseudo::OnlyChild: reads |= StyleResolver::ReadsFirst | StyleResolver::ReadsLast; break;
+            case css::Pseudo::NthChild:
+            case css::Pseudo::NthOfType:
+            case css::Pseudo::FirstOfType: reads |= StyleResolver::ReadsNth; break;
+            case css::Pseudo::NthLastChild:
+            case css::Pseudo::NthLastOfType:
+            case css::Pseudo::LastOfType: reads |= StyleResolver::ReadsNthLast; break;
+            case css::Pseudo::OnlyOfType: reads |= StyleResolver::ReadsNth | StyleResolver::ReadsNthLast; break;
+            default: break;
+            }
+            if (s.list)
+                for (const css::Selector& arg : *s.list) {
+                    const std::uint8_t inner = noteStructure(arg, notes, inHas || s.pseudo == css::Pseudo::Has, inNot || s.pseudo == css::Pseudo::Not,
+                                                             s.pseudo == css::Pseudo::Has ? 0 : key);
+                    // (What a :has() reads is not a matter of the place of its element.)
+                    if (s.pseudo != css::Pseudo::Has)
+                        before |= inner;
+                }
+        }
+        before |= reads;
+        notes.reads |= reads;
+        if (reads && key) {
+            auto at = std::find_if(notes.keys.begin(), notes.keys.end(), [key](const auto& k) { return k.first == key; });
+            if (at == notes.keys.end())
+                notes.keys.emplace_back(key, reads);
+            else
+                at->second |= reads;
+        } else {
+            notes.unkeyed |= reads;
+        }
+        if (inHas) {
+            notes.hasReads |= reads;
+            notes.hasAny = notes.hasAny || (!keyed && !inNot);
+        }
+    }
+    return before;
+}
+
 void noteAttributes(const css::Selector& sel, std::vector<std::string>& names)
 {
     for (const css::Compound& c : sel.compounds)
@@ -3122,6 +3214,7 @@ struct StyleResolver::Impl
     bool hasUnkeyed = false, hasSiblings = false;
     std::vector<std::uint32_t> hasArgClasses;  ///< noteHasArguments
     std::vector<std::string> hasArgAttributes;
+    StructureNotes structure;
     /// The sheets of the shadow trees: they live as long as the rules that point into them.
     std::vector<std::shared_ptr<css::StyleSheet>> shadowSheets;
     // The last results of computeVars: an element with the same custom declarations (in cascade order) and the same
@@ -3280,11 +3373,17 @@ struct StyleResolver::Impl
         sheets.back().conditions[0] = 1;
         for (const css::ScopeRule& scope : sheet.scopes)
             for (const css::SelectorList* list : {&scope.root, &scope.limit})
-                for (const css::Selector& sel : *list)
+                for (const css::Selector& sel : *list) {
                     noteAttributes(sel, testedAttributes);
+                    noteStructure(sel, structure);
+                }
         for (const css::StyleRule& rule : sheet.rules) {
             for (const css::Selector& sel : rule.selectors) {
                 noteAttributes(sel, testedAttributes);
+                noteStructure(sel, structure);
+                if (sel.slotted)
+                    for (const css::Selector& inner : *sel.slotted)
+                        noteStructure(inner, structure);
                 if (hasHas(sel)) {
                     usesHas = true;
                     noteHasKeys(sel, hasKeys, hasUnkeyed, hasSiblings);
@@ -4503,6 +4602,60 @@ bool StyleResolver::hasReadsAttribute(std::string_view name) const
     const Impl& m = *impl_;
     return m.usesHas && std::any_of(m.hasArgAttributes.begin(), m.hasArgAttributes.end(),
                                     [&](const std::string& a) { return equalsIgnoringCase(a, name); });
+}
+
+std::uint8_t StyleResolver::structure() const
+{
+    return impl_->structure.reads;
+}
+
+std::uint8_t StyleResolver::structureChains() const
+{
+    return impl_->structure.chain;
+}
+
+bool StyleResolver::structureReads(const Element& element, std::uint8_t what) const
+{
+    const StructureNotes& s = impl_->structure;
+    if (s.unkeyed & what)
+        return true;
+    if (!(s.reads & what))
+        return false;
+    auto in = [&s, what](std::uint32_t h) {
+        return std::any_of(s.keys.begin(), s.keys.end(), [h, what](const auto& k) { return k.first == h && (k.second & what); });
+    };
+    if (in(css::featureHash('t', element.localName().view())) || (element.id() && in(css::featureHash('#', element.id().view()))))
+        return true;
+    for (Atom c : element.classes())
+        if (in(css::featureHash('.', c.view())))
+            return true;
+    return false;
+}
+
+bool StyleResolver::hasReadsSubtree(const Node& node) const
+{
+    const Impl& m = *impl_;
+    if (!m.usesHas)
+        return false;
+    // Text: only :empty reads it.
+    const StructureNotes& s = m.structure;
+    if (s.hasReads & (node.isElement() ? 0xFF : ReadsEmpty))
+        return true;
+    auto in = [&s](std::uint32_t h) { return std::find(s.hasFeatures.begin(), s.hasFeatures.end(), h) != s.hasFeatures.end(); };
+    for (const Node* n = &node; n; n = n->traverseNextShadowIncluding(&node)) {
+        const Element* e = toElement(n);
+        if (!e)
+            continue;
+        if (s.hasAny || in(css::featureHash('t', e->localName().view())) || (e->id() && in(css::featureHash('#', e->id().view()))))
+            return true;
+        for (Atom c : e->classes())
+            if (in(css::featureHash('.', c.view())))
+                return true;
+        for (const Attribute& a : e->attributes())
+            if (hasReadsAttribute(a.name.view()))
+                return true;
+    }
+    return false;
 }
 
 bool StyleResolver::hasReadsClass(std::string_view before, std::string_view now) const

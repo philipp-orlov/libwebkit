@@ -592,6 +592,7 @@ void Page::tearDown()
     resolverSheets_.clear();
     animations_.clear();
     styleChanged_.clear();
+    styleOverflow_ = false;
     styleChanges_ = 0;
     outsideChanges_ = 0;
     doc_.reset();
@@ -1372,13 +1373,31 @@ Node* parentOrHost(Node& node)
 
 }  // namespace
 
-void Page::restyleBelow(Element* root, Atom attribute, bool styleOnly, bool noHas)
+void Page::restyleBelow(Element* root, Atom attribute, bool styleOnly, bool noHas, bool more)
 {
     if (!root)
         return;  // (not counted: the document is computed again)
     styleOnly_ = styleOnly_ && styleOnly;
     if (styleChanged_.size() < 256)
         styleChanged_.push_back(StyleChange{Ref<Element>(root), attribute, noHas});
+    else
+        styleOverflow_ = true;
+    if (!more)
+        ++styleChanges_;
+}
+
+void Page::emptyChanged(Element& parent, bool noHas)
+{
+    // (div:empty + p: the later siblings of the parent read it too.)
+    if (resolver_->structureChains() & StyleResolver::ReadsEmpty)
+        restyleBelow(toElement(parentOrHost(parent)));
+    else
+        restyleBelow(&parent, Atom(), false, noHas);
+}
+
+void Page::relayoutOnly()
+{
+    styleOnly_ = false;
     ++styleChanges_;
 }
 
@@ -1399,8 +1418,99 @@ void Page::treeChanged(Node& node, Node& parent)
     Node* root = slots && top->isShadowRoot() ? static_cast<DocumentFragment*>(top)->host()
                  : parent.isShadowRoot()      ? static_cast<DocumentFragment&>(parent).host()
                                               : &parent;
-    // Siblings take part in selectors (+, ~, :nth-child()): the parent and all below it.
-    restyleBelow(toElement(root));
+    Element* p = toElement(&parent);
+    // (The text of a textarea or an option is the value that :placeholder-shown, :valid and :checked read.)
+    const bool plain = resolver_ && epoch_ == laidOutEpoch_ && p && root == &parent && !top->isShadowRoot() &&
+                       !(p->rareIfExists() && p->rareIfExists()->shadowRoot) && !p->hasTag(names::textarea) && !p->hasTag(names::option);
+    if (!plain) {
+        // Siblings take part in selectors (+, ~, :nth-child()): the parent and all below it.
+        restyleBelow(toElement(root));
+        return;
+    }
+    // What the selectors of the sheets read decides which styles the change can reach.
+    const std::uint8_t reads = resolver_->structure();
+    const bool inserted = node.parent() == &parent;
+    // (A node that goes can take the focus or the pointer with it: a :has(:focus) or a :has(:hover) reads that.)
+    // So can a change in it that waits for the style pass: the pass does not look at an element out of the tree.
+    auto holds = [&node](const Ref<Element>& state) { return state && (state.get() == &node || node.contains(state.get())); };
+    const bool noHas = !resolver_->hasReadsSubtree(node) &&
+                       (inserted || !(holds(focused_) || holds(hover_) || holds(pressed_) ||
+                                      std::any_of(styleChanged_.begin(), styleChanged_.end(),
+                                                  [&](const StyleChange& change) { return !change.noHas && holds(change.element); })));
+    Element* e = toElement(&node);
+    // (:empty: no element and no text but empty text.)
+    bool others = false;
+    for (Node* n = p->firstChild(); n && !others; n = n->nextSibling())
+        others = n != &node && (n->isElement() || (n->isText() && !static_cast<Text*>(n)->data().empty()));
+    if (!e) {
+        // Text (or a comment): no selector reads it but :empty of its parent.
+        if ((reads & StyleResolver::ReadsEmpty) && !others)
+            emptyChanged(*p, noHas);
+        else
+            relayoutOnly();
+        return;
+    }
+    if ((reads & StyleResolver::ReadsEmpty) && !others) {
+        emptyChanged(*p, noHas);
+        return;
+    }
+    // The siblings read the change through +, ~ and the counts from the start (those after the node) or from the end
+    // (those before it); the element next to the node at an end of the list was the first or the last child. After a
+    // removal the place is not known: all of that for each sibling.
+    constexpr std::uint8_t all = 0xFF & ~StyleResolver::ReadsEmpty;
+    constexpr std::uint8_t fromEnd = StyleResolver::ReadsNthLast | StyleResolver::ReadsLast;
+    // (A new result for a sibling can go on to its later siblings: li:first-child + li.)
+    const std::uint8_t chains = resolver_->structureChains();
+    std::vector<Element*> list;
+    // (A parent with many children: no long search for each child that comes.)
+    int budget = 64;
+    auto look = [&](Element& s, std::uint8_t what) {
+        if (--budget >= 0 && resolver_->structureReads(s, what))
+            list.push_back(&s);
+    };
+    if (!inserted) {
+        for (Node* n = p->firstChild(); n && budget >= 0; n = n->nextSibling())
+            if (Element* s = toElement(n))
+                look(*s, all);
+    } else {
+        Element* before = nullptr;
+        Element* after = nullptr;
+        for (Node* n = node.previousSibling(); n && !before; n = n->previousSibling())
+            before = toElement(n);
+        for (Node* n = node.nextSibling(); n && !after; n = n->nextSibling())
+            after = toElement(n);
+        // Before the node: the counts from the end, and what goes on from an element with a new count.
+        std::uint8_t earlier = reads & StyleResolver::ReadsNthLast;
+        if (earlier && (chains & fromEnd))
+            earlier |= StyleResolver::ReadsNext | StyleResolver::ReadsLater;
+        if (before)
+            look(*before, earlier | (after ? 0 : StyleResolver::ReadsLast));
+        for (Node* n = before && earlier ? before->previousSibling() : nullptr; n && budget >= 0; n = n->previousSibling())
+            if (Element* s = toElement(n))
+                look(*s, earlier);
+        // After the node.
+        std::uint8_t later = StyleResolver::ReadsNth | StyleResolver::ReadsLater;
+        if (chains & ~(fromEnd | StyleResolver::ReadsEmpty))
+            later |= StyleResolver::ReadsNext;
+        if (after)
+            look(*after, later | StyleResolver::ReadsNext | (before ? 0 : StyleResolver::ReadsFirst));
+        for (Node* n = after && (reads & later) ? after->nextSibling() : nullptr; n && budget >= 0; n = n->nextSibling())
+            if (Element* s = toElement(n))
+                look(*s, later);
+    }
+    if (budget < 0 || list.size() > 32) {
+        restyleBelow(p, Atom(), false, noHas);
+        return;
+    }
+    if (inserted)
+        restyleBelow(e, Atom(), false, noHas);
+    else if (!noHas)
+        restyleBelow(p);
+    else
+        relayoutOnly();
+    // (No :has() reads a sibling that was there before: hasReadsSubtree is true when one reads the structure.)
+    for (Element* s : list)
+        restyleBelow(s, Atom(), false, true, true);
 }
 
 void Page::nodeInserted(Node& node)
@@ -1522,8 +1632,17 @@ void Page::characterDataChanged(CharacterData& node, const std::string& oldValue
 {
     if (!node.isConnected())
         ++outsideChanges_;
-    else if (const Element* parent = toElement(parentOrHost(node)); parent && !parent->hasTag(names::style))
-        restyleBelow(toElement(parentOrHost(node)));
+    else if (Element* parent = toElement(parentOrHost(node)); parent && !parent->hasTag(names::style)) {
+        // No selector reads the text of a node; :empty reads whether there is some.
+        if (resolver_ && epoch_ == laidOutEpoch_ && !node.parent()->isShadowRoot() && !parent->hasTag(names::textarea) &&
+            !parent->hasTag(names::option) &&
+            (!(resolver_->structure() & StyleResolver::ReadsEmpty) || oldValue.empty() == node.data().empty()))
+            relayoutOnly();
+        else if (resolver_ && epoch_ == laidOutEpoch_)
+            emptyChanged(*parent, false);
+        else
+            restyleBelow(parent);
+    }
     const std::uint64_t gen = generation_;
     if (bindings_)
         bindings_->characterDataChanged(node, oldValue);
@@ -1900,11 +2019,14 @@ LayoutBox* Page::updateLayout()
     animations_.setNow(monotonicMilliseconds());
     oldStyles_.clear();
     const bool restyled = !stylesValid && restyleChanged();
+    // (An animation gives another value at another time: no comparison.)
+    verifyStylePending_ = (verifyStylePending_ || (restyled && verifyRestyle)) && !animations_.active();
     // Only what the painter reads changed (a color on :hover, an opacity that animates): the boxes stay.
     const bool kept = restyled && styleOnly_ && layoutEpoch_ == laidOutLayoutEpoch_ && layoutResult.root && keepBoxes();
     oldStyles_.clear();
     styleOnly_ = true;
     styleChanged_.clear();
+    styleOverflow_ = false;
     styleChanges_ = 0;
     outsideChanges_ = 0;
     if (kept) {
@@ -2011,7 +2133,7 @@ bool Page::restyleChanged()
     // Only such attributes changed since the last pass, the sheets do not test them, and the old styles in the arena
     // are not more than the live ones.
     if (!resolver_ || epoch_ != laidOutEpoch_ || doc_->version - laidOutVersion_ != styleChanges_ + outsideChanges_ ||
-        styleChanged_.size() != styleChanges_ || styleArena_.usedBytes() > 2 * fullStyleBytes_ + 65536)
+        styleOverflow_ || styleArena_.usedBytes() > 2 * fullStyleBytes_ + 65536)
         return false;
     // A change to the style attribute changes the element's own style, unless a selector tests the attribute; other
     // changes can change the elements above them through :has().
@@ -2059,6 +2181,8 @@ bool Page::restyleChanged()
 
 bool Page::verifyPaintOnly = false;
 std::uint64_t Page::paintOnlyMismatches = 0;
+bool Page::verifyRestyle = false;
+std::uint64_t Page::restyleMismatches = 0;
 
 bool Page::keepBoxes()
 {
@@ -2514,17 +2638,23 @@ const DisplayList& Page::paint()
         options.viewportThumbs = &thumbs;
     options.viewportBarParts = barOwner ? barOwner->rareIfExists() : nullptr;
     paintDocument(layoutResult.root, platform_, options, displayList_);
-    if (verifyPending_) {
-        // The same paint from new boxes must give the same list.
-        verifyPending_ = false;
+    for (const bool styles : {false, true}) {
+        // For tests. After an update that kept the boxes: the same paint from new boxes must give the same list.
+        // After a style pass for a part of the tree: the same paint from new styles of all elements.
+        if (!(styles ? verifyStylePending_ : verifyPending_))
+            continue;
+        (styles ? verifyStylePending_ : verifyPending_) = false;
         DisplayList kept;
         kept.items = displayList_.items;
         kept.text = displayList_.text;
-        ++layoutEpoch_;
+        const std::uint64_t passes = fullStylePasses, layouts = layoutPasses;
+        ++(styles ? epoch_ : layoutEpoch_);
         updateLayout();
-        --layoutPasses;  // (not a layout of the page)
+        fullStylePasses = passes, layoutPasses = layouts;  // (not passes of the page)
         paintDocument(layoutResult.root, platform_, options, displayList_);
         bool same = kept.items.size() == displayList_.items.size() && kept.text == displayList_.text;
+        if (!same && styles)
+            std::fprintf(stderr, "restyle mismatch: %zu items, %zu with all styles new\n", kept.items.size(), displayList_.items.size());
         for (std::size_t i = 0; same && i < kept.items.size(); ++i) {
             const DisplayItem& a = kept.items[i];
             const DisplayItem& b = displayList_.items[i];
@@ -2534,11 +2664,12 @@ const DisplayList& Page::paint()
                    std::memcmp(a.widths, b.widths, sizeof a.widths) == 0 && std::memcmp(a.m, b.m, sizeof a.m) == 0 &&
                    a.blur == b.blur && a.spread == b.spread && a.dx == b.dx && a.dy == b.dy;
             if (!same)
-                std::fprintf(stderr, "paint-only mismatch at item %zu of %zu: kind %d at %g,%g %gx%g; with layout: kind %d at %g,%g %gx%g\n", i,
-                             kept.items.size(), int(a.kind), a.x, a.y, a.w, a.h, int(b.kind), b.x, b.y, b.w, b.h);
+                std::fprintf(stderr, "%s mismatch at item %zu of %zu: kind %d at %g,%g %gx%g; with %s: kind %d at %g,%g %gx%g\n",
+                             styles ? "restyle" : "paint-only", i, kept.items.size(), int(a.kind), a.x, a.y, a.w, a.h,
+                             styles ? "all styles new" : "layout", int(b.kind), b.x, b.y, b.w, b.h);
         }
         if (!same)
-            ++paintOnlyMismatches;
+            ++(styles ? restyleMismatches : paintOnlyMismatches);
     }
     cullDisplayList(displayList_);
     if (compare) {

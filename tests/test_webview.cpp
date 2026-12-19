@@ -114,6 +114,7 @@ void loadAndWait(WebView& view, Delegate& d, const std::function<void()>& start)
 int main()
 {
     Page::verifyPaintOnly = true;
+    Page::verifyRestyle = true;
     http::ServerConfig config;
     config.host = "127.0.0.1";
     config.port = 0;
@@ -1538,6 +1539,106 @@ int main()
         CHECK_EQ(counts(), "0 0 1");
     }
     {
+        // A node that comes, goes or gets other text computes the styles of a part of the tree, not of the document.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(400, 300);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<style>li:first-child { color: red } li:last-child { color: blue } li:nth-child(2) { font-weight: 700 }"
+                                " p + p { color: green } #g:has(.mark), #g2:has(.mark) { color: green } #e:empty { height: 5px }"
+                                " #n i:nth-last-child(2) { color: red }</style>"
+                                "<body style='margin:0'><ul id=u><li id=l1>1</li><li id=l2>2</li></ul><div id=q><p id=p1>p</p></div>"
+                                "<div id=g><b id=gb></b></div><div id=e></div><div id=n><i id=n1>i</i></div><div id=t>text</div>"
+                                "<div id=g2>t<b id=g2b><span id=g2s><u class=mark>m</u></span></b></div>",
+                                base + "/restyle");
+        });
+        Page& page = view.page();
+        view.displayList();
+        std::uint64_t styles = page.fullStylePasses, layouts = page.layoutPasses;
+        auto counts = [&] {
+            view.displayList();
+            const std::string out = std::to_string(page.fullStylePasses - styles) + " " + std::to_string(page.layoutPasses - layouts);
+            styles = page.fullStylePasses, layouts = page.layoutPasses;
+            return out;
+        };
+        const std::string colors = "(() => [...document.querySelectorAll('li')].map(l => getComputedStyle(l).color.replace(/[^0-9,]/g, '') + '/' +"
+                                   " getComputedStyle(l).fontWeight).join(' '))()";
+        // (full style passes, layouts)
+        eval(view, "t.firstChild.data = 'other text'; 0");
+        CHECK_EQ(counts(), "0 1");
+        // A change that waits for the style pass, in a subtree that goes before the pass: the :has() above reads it.
+        CHECK_EQ(eval(view, "getComputedStyle(g2).color"), std::string("\"rgb(0, 128, 0)\""));
+        CHECK_EQ(eval(view, "g2s.textContent = ''; g2b.remove(); getComputedStyle(g2).color"), std::string("\"rgb(0, 0, 0)\""));
+        CHECK_EQ(counts(), "0 1");
+        eval(view, "u.appendChild(document.createElement('li')).id = 'l3'; 0");
+        CHECK_EQ(eval(view, colors), std::string("\"255,0,0/400 0,0,0/700 0,0,255/400\""));
+        eval(view, "u.insertBefore(document.createElement('li'), l1); 0");
+        CHECK_EQ(eval(view, colors), std::string("\"255,0,0/400 0,0,0/700 0,0,0/400 0,0,255/400\""));
+        eval(view, "l3.remove(); u.firstChild.remove(); 0");
+        CHECK_EQ(eval(view, colors), std::string("\"255,0,0/400 0,0,255/700\""));
+        CHECK_EQ(counts(), "0 3");
+        // The sibling combinator, the count from the end, :empty and :has().
+        eval(view, "q.appendChild(document.createElement('p')).id = 'p2'; n.appendChild(document.createElement('i')); 0");
+        CHECK_EQ(eval(view, "[getComputedStyle(p2).color, getComputedStyle(n1).color].join()"), std::string("\"rgb(0, 128, 0),rgb(255, 0, 0)\""));
+        eval(view, "q.insertBefore(document.createElement('hr'), p2); e.textContent = 'x'; 0");
+        CHECK_EQ(eval(view, "[getComputedStyle(p2).color, e.offsetHeight > 5].join()"), std::string("\"rgb(0, 0, 0),true\""));
+        eval(view, "e.firstChild.data = ''; 0");
+        CHECK_EQ(eval(view, "e.offsetHeight"), std::string("5"));
+        // (Between two elements: the one before it has another count from the end.)
+        eval(view, "n.insertBefore(document.createElement('i'), n.lastChild); 0");
+        CHECK_EQ(eval(view, "getComputedStyle(n1).color"), std::string("\"rgb(0, 0, 0)\""));
+        eval(view, "gb.appendChild(document.createElement('span')).className = 'mark'; 0");
+        CHECK_EQ(eval(view, "getComputedStyle(g).color"), std::string("\"rgb(0, 128, 0)\""));
+        eval(view, "gb.firstChild.remove(); 0");
+        CHECK_EQ(eval(view, "getComputedStyle(g).color"), std::string("\"rgb(0, 0, 0)\""));
+        // (A subtree made out of the tree comes with its class.)
+        eval(view, "const s = document.createElement('div'); s.innerHTML = '<u class=mark>m</u>'; gb.appendChild(s); 0");
+        CHECK_EQ(eval(view, "getComputedStyle(g).color"), std::string("\"rgb(0, 128, 0)\""));
+        CHECK_EQ(counts(), "0 7");
+    }
+    {
+        // The siblings that a selector with a place in it can match get new styles, with the elements below them.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(400, 300);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<style>b:not(:last-child) u { color: red } i:nth-last-child(2) + s { color: blue }"
+                                " em:first-child ~ a { color: green } .k > :only-child { color: red }"
+                                " #h:has(> q:nth-child(2)) { color: blue } #em:empty + p { color: red }</style>"
+                                "<body style='margin:0'><div id=x><b id=b1><u id=u1>u</u></b></div><div id=y><i>i</i><s id=s1>s</s></div>"
+                                "<div id=z><em id=m>e</em><a id=a1>a</a></div><div id=k class=k><span id=k1>k</span></div>"
+                                "<div id=h><q id=q1>q</q></div><div><div id=em></div><p id=ep>p</p></div>",
+                                base + "/restyle2");
+        });
+        Page& page = view.page();
+        view.displayList();
+        const std::uint64_t styles = page.fullStylePasses;
+        const std::string colors = "(() => [u1, s1, a1, k1, h].map(e => getComputedStyle(e).color.replace(/[^0-9,]/g, '')).join(' '))()";
+        CHECK_EQ(eval(view, colors), std::string("\"0,0,0 0,0,255 0,128,0 255,0,0 0,0,0\""));
+        view.displayList();
+        eval(view, "for (const id of ['x', 'y', 'k']) document.getElementById(id).appendChild(document.createElement('p')).className = 'new';"
+                   " z.insertBefore(document.createElement('p'), m).className = 'new'; h.insertBefore(document.createElement('p'), q1).className = 'new'; 0");
+        CHECK_EQ(eval(view, colors), std::string("\"255,0,0 0,0,0 0,0,0 0,0,0 0,0,255\""));
+        view.displayList();
+        eval(view, "for (const e of document.querySelectorAll('.new')) e.remove(); 0");
+        CHECK_EQ(eval(view, colors), std::string("\"0,0,0 0,0,255 0,128,0 255,0,0 0,0,0\""));
+        view.displayList();
+        // The sibling of an element that is empty no more.
+        CHECK_EQ(eval(view, "em.textContent = 't'; getComputedStyle(ep).color"), std::string("\"rgb(0, 0, 0)\""));
+        view.displayList();
+        CHECK_EQ(eval(view, "em.firstChild.data = ''; getComputedStyle(ep).color"), std::string("\"rgb(255, 0, 0)\""));
+        view.displayList();
+        CHECK_EQ(eval(view, "em.appendChild(document.createElement('i')); getComputedStyle(ep).color"), std::string("\"rgb(0, 0, 0)\""));
+        view.displayList();
+        CHECK(page.fullStylePasses == styles);
+    }
+    {
         // A new size of the view keeps the styles, unless a media query has another result or a length has a viewport unit.
         auto passes = [&](const char* css, int width) {
             WebViewConfiguration cfg;
@@ -1662,5 +1763,7 @@ int main()
     }
     // (Each update that kept the boxes was compared with a new layout: verifyPaintOnly.)
     CHECK(Page::paintOnlyMismatches == 0);
+    // (Each style pass for a part of the tree was compared with a pass for the document: verifyRestyle.)
+    CHECK(Page::restyleMismatches == 0);
     return check::finish("webview");
 }
