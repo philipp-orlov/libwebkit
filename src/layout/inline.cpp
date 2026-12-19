@@ -245,8 +245,9 @@ Metrics metricsOf(LayoutContext& ctx, const ComputedStyle& s)
 float baselineShift(LayoutContext& ctx, const ComputedStyle& s, const ComputedStyle& parent)
 {
     switch (s.verticalAlign) {
-    case VerticalAlign::Sub: return parent.fontSize * 0.2f;
-    case VerticalAlign::Super: return -parent.fontSize * 0.34f;
+    // (The offsets of Safari.)
+    case VerticalAlign::Sub: return parent.fontSize / 5 + 1;
+    case VerticalAlign::Super: return -(parent.fontSize / 3 + 1);
     case VerticalAlign::Length: {
         const Metrics m = metricsOf(ctx, s);
         return -s.verticalAlignLength.resolve(m.ascent + m.descent + m.over + m.under, 0);
@@ -549,7 +550,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                 ascent = m.ascent + m.over;
                 descent = m.descent + m.under;
             } else if (!strut) {
-                ascent = descent = 0;
+                // (No baseline of the block on this line: the line is as tall as its boxes, wherever they sit.)
+                ascent = descent = -1e9f;
             }
         }
         bool lineHasContent = hasContent || forced;
@@ -612,6 +614,8 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                 }
             }
         }
+        if (ascent < -1e8f)
+            ascent = descent = 0;
         // A box at the top or the bottom of the line has no place on the baseline: the line is as tall as it needs,
         // with the added room under a box at the top and over a box at the bottom (in the order of the boxes, as Safari).
         for (const auto& [top, height] : edgeAligned) {

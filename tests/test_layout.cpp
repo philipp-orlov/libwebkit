@@ -112,6 +112,19 @@ int main()
         CHECK_EQ(q.rect("#a").substr(q.rect("#a").find(',')), ",0 8x32");
         CHECK_EQ(q.rect("#b").substr(q.rect("#b").find(',')), ",16 8x16");
         CHECK_EQ(q.rect("#c").substr(q.rect("#c").find(',')), ",16 8x26");
+        // The same in a grid: the items of a row share the baseline, and the row has the room for it. align-items:
+        // baseline puts the first lines on one baseline.
+        Page r("<!doctype html><body style='margin:0'><div id=g style='display:grid;grid-template-columns:50px 50px 50px;align-items:last baseline'>"
+               "<div id=a>x<br>y</div><div id=b>z</div><div id=c style='padding-bottom:10px'>w</div></div>"
+               "<div id=h style='display:grid;grid-template-columns:50px 50px;align-items:baseline'>"
+               "<div id=d style='padding-top:10px'>x</div><div id=e>z</div></div>");
+        CHECK_EQ(r.rect("#g"), "0,0 800x42");
+        CHECK_EQ(r.rect("#a"), "0,0 50x32");
+        CHECK_EQ(r.rect("#b"), "50,16 50x16");
+        CHECK_EQ(r.rect("#c"), "100,16 50x26");
+        CHECK_EQ(r.rect("#h"), "0,42 800x26");
+        CHECK_EQ(r.rect("#d"), "0,42 50x26");
+        CHECK_EQ(r.rect("#e"), "50,52 50x16");
     }
     {
         // Quirks mode (no doctype): a line of images is as tall as the images; text, a border or an empty line gives
@@ -357,12 +370,17 @@ int main()
         CHECK_EQ(p.rect("#a"), "0,0 300x10");
     }
     {
-        // An <svg> with a viewBox and no width or height takes the width of its container and the ratio of the viewBox;
-        // 300px wide when the width is not known (a float).
+        // An <svg> with a viewBox and no width or height takes the width of its container and the ratio of the viewBox.
+        // It asks for no width of its own: a float around it has no width, as in Safari.
         Page p("<style>body{margin:0}</style><div style='width:128px'><svg id=a viewBox='0 -3 300 100'></svg></div>"
                "<div id=f style='float:left'><svg id=b viewBox='0 0 30 10' style='display:block'></svg></div>");
         CHECK_EQ(p.rect("#a"), "0,0 128x42.67");
-        CHECK_EQ(p.rect("#b"), "0,42.67 300x100");  // (quirks mode: the line of the <svg> is as tall as it)
+        CHECK_EQ(p.rect("#b"), "0,42.67 0x0");
+        // With a percentage width in such a box: the 300px of an object without a size. In a grid: the width of the grid.
+        Page q("<!doctype html><style>body{margin:0}</style><div style='float:left'><svg id=a viewBox='0 0 30 10' style='display:block;width:100%'></svg></div>"
+               "<div style='clear:both;display:grid;grid-template-columns:auto 1fr;width:600px'><svg id=b viewBox='0 0 30 10'></svg><i></i></div>");
+        CHECK_EQ(q.rect("#a"), "0,0 300x100");
+        CHECK_EQ(q.rect("#b"), "0,100 600x200");
     }
     {
         // A replaced element of percentage width gives a box that shrinks to fit the width from its height and ratio
@@ -951,6 +969,19 @@ int main()
         Page p("<!doctype html><body style='margin:0;font-size:16px;line-height:19px'>one<br id=a>two<br id=b>");
         CHECK_EQ(p.rect("#a"), "24,1 0x16");
         CHECK_EQ(p.rect("#b"), "24,20 0x16");
+    }
+    {
+        // vertical-align: super and sub: a third and a fifth of the font size of the parent, and 1px, as in Safari.
+        Page p("<!doctype html><body style='margin:0;font-size:30px;line-height:60px'>"
+               "<span id=a>x</span><span id=b style='vertical-align:super'>x</span><span id=c style='vertical-align:sub'>x</span>");
+        const auto top = [&](const char* id) { return std::stof(p.rect(id).substr(p.rect(id).find(',') + 1)); };
+        CHECK(std::abs(top("#a") - top("#b") - 11) < 0.01f);
+        CHECK(std::abs(top("#c") - top("#a") - 7) < 0.01f);
+        // Quirks mode: a line with only a raised inline box is as tall as that box.
+        Page q("<body style='margin:0'><div id=d><span id=s style='vertical-align:super'>x</span></div>"
+               "<div id=e><span style='vertical-align:sub'>x</span></div>");
+        CHECK_EQ(q.rect("#d"), "0,0 800x" + q.rect("#s").substr(q.rect("#s").find('x') + 1));
+        CHECK_EQ(q.rect("#e"), "0,16 800x16");
     }
     {
         // cullDisplayList: what is outside the viewport or its clip goes, with the groups that then draw nothing; a

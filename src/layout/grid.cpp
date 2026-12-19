@@ -587,6 +587,10 @@ void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
                                          [&](const Placement& p, bool min) {
                                              intrinsicWidths(ctx, p.box);
                                              resolveBoxModel(ctx, p.box, inner.width);
+                                             // (An SVG with a viewBox and no size asks for the width of the grid, as in Safari.)
+                                             if (p.box->kind == BoxKind::Replaced && p.box->ratioOnly && !p.box->anonymous &&
+                                                 !p.box->style->width.isSpecified() && !p.box->style->height.isSpecified() && inner.width >= 0)
+                                                 return inner.width;
                                              return (min ? minimumWidth(p.box) : p.box->maxContent) + p.box->margin[1] +
                                                     p.box->margin[3];
                                          });
@@ -632,9 +636,41 @@ void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             cs.shrinkToFit = true;
         layoutItem(ctx, c, cs);
     }
+    // The items on a baseline (align-self: baseline, last baseline): those of a row share one. Each gets room over it
+    // (under it, for the last baseline) that puts its baseline on that of the item that needs the most.
+    auto baselineOf = [&](const Placement& p, int& row, float& reach) {
+        const LayoutBox* c = p.box;
+        const Align aa = itemAlign(c->anonymous ? Align::Auto : c->style->alignSelf, s.alignItems);
+        if (aa != Align::Baseline && aa != Align::LastBaseline)
+            return false;
+        // (From the margin edge to the baseline; an item without one has it at its bottom edge.)
+        const bool last = aa == Align::LastBaseline;
+        row = (last ? p.row + p.rowSpan - 1 : p.row) * 2 + (last ? 1 : 0);
+        reach = last ? c->margin[2] + (c->lastBaseline >= 0 ? c->h - c->lastBaseline : 0) : c->margin[0] + (c->baseline >= 0 ? c->baseline : c->h);
+        return true;
+    };
+    std::vector<float> most;  // for each row: the first baseline, then the last one
+    std::vector<float> shim(g.items.size(), 0);
+    for (const Placement& p : g.items) {
+        int row;
+        float reach;
+        if (baselineOf(p, row, reach)) {
+            if (most.size() <= std::size_t(row))
+                most.resize(std::size_t(row) + 1, 0);
+            most[std::size_t(row)] = std::max(most[std::size_t(row)], reach);
+        }
+    }
+    for (std::size_t i = 0; i < g.items.size(); ++i) {
+        int row;
+        float reach;
+        if (baselineOf(g.items[i], row, reach))
+            shim[i] = most[std::size_t(row)] - reach;
+    }
     std::vector<float> rows = sizeTracks(g.rowTracks, g.items, true, inner.height, rowGap,
                                          s.alignContent == Align::Normal || s.alignContent == Align::Stretch,
-                                         [&](const Placement& p, bool) { return p.box->h + p.box->margin[0] + p.box->margin[2]; });
+                                         [&](const Placement& p, bool) {
+                                             return p.box->h + p.box->margin[0] + p.box->margin[2] + shim[std::size_t(&p - g.items.data())];
+                                         });
     std::vector<float> rowPos(rows.size() + 1, 0);
     for (std::size_t i = 0; i < rows.size(); ++i)
         rowPos[i + 1] = rowPos[i] + rows[i] + (i + 1 < rows.size() ? rowGap : 0);
@@ -668,6 +704,7 @@ void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
     }
 
     b->baseline = -1;
+    bool sharedBaseline = false;
     const LayoutBox* firstItem = nullptr;  // the first item of the first row
     for (const Placement& p : g.items) {
         LayoutBox* c = p.box;
@@ -712,8 +749,19 @@ void layoutGrid(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             y += fy / 2;
         else if (aa == Align::End)
             y += fy;
+        else if (aa == Align::Baseline)
+            y += shim[std::size_t(&p - g.items.data())];
+        else if (aa == Align::LastBaseline)
+            y += fy - shim[std::size_t(&p - g.items.data())];
         c->x = b->contentX() + offsetX + x;
         c->y = b->contentY() + offsetY + y;
+        // The baseline of the grid: that of the items of the first row that are on a baseline, else that of its first
+        // item with one.
+        const bool onBaseline = aa == Align::Baseline || (aa == Align::LastBaseline && p.rowSpan == 1);
+        if (p.row == 0 && onBaseline && !sharedBaseline && (aa == Align::Baseline ? c->baseline : c->lastBaseline) >= 0) {
+            sharedBaseline = true;
+            b->baseline = c->y + (aa == Align::Baseline ? c->baseline : c->lastBaseline);
+        }
         if (b->baseline < 0 && p.row == 0 && c->baseline >= 0)
             b->baseline = c->y + c->baseline;
         if (!firstItem && p.row == 0)

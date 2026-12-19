@@ -448,8 +448,10 @@ void layoutReplaced(LayoutContext& ctx, LayoutBox* b, const Space& space)
     else if (s.height.isSpecified() && !(s.height.hasPercent() && space.height < 0))
         h = s.height.resolve(space.height, 0) - (contentBox ? 0 : vx);
     if (w < 0 && h < 0 && b->ratioOnly) {
-        // A ratio and no size: the width of the space (CSS 2.1 10.3.2), 300px when it is not known.
-        w = widthIndefinite ? 300 : std::max(0.f, space.width - hx - b->margin[1] - b->margin[3]);
+        // A ratio and no size: the width of the space (CSS 2.1 10.3.2). It asks for no width of its own: a box that is
+        // as wide as its content (a float, an inline block, a table cell) gets none from it, as in Safari.
+        // (A percentage width that has nothing to be a part of gives the 300px of an object without a size.)
+        w = widthIndefinite ? (s.width.isSpecified() ? 300 : 0) : std::max(0.f, space.width - hx - b->margin[1] - b->margin[3]);
         h = w / ratio;
     } else if (w < 0 && h < 0) {
         w = iw;
