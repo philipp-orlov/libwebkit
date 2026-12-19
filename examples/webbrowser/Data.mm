@@ -134,18 +134,8 @@ static NSString* typedForm(NSString* url)
     [NSFileManager.defaultManager createDirectoryAtURL:_folder withIntermediateDirectories:YES attributes:nil error:nil];
     _history = [[NSArray arrayWithContentsOfURL:[_folder URLByAppendingPathComponent:@"History.plist"]] mutableCopy] ?: [NSMutableArray array];
     _bookmarks = [[NSArray arrayWithContentsOfURL:[_folder URLByAppendingPathComponent:@"Bookmarks.plist"]] mutableCopy];
-    if (!_bookmarks) {
+    if (!_bookmarks)
         _bookmarks = [NSMutableArray array];
-        NSArray<NSArray<NSString*>*>* first = @[
-            @[ @"Apple", @"https://www.apple.com/" ], @[ @"Wikipedia", @"https://www.wikipedia.org/" ],
-            @[ @"Google", @"https://www.google.com/" ], @[ @"GitHub", @"https://github.com/" ],
-            @[ @"Hacker News", @"https://news.ycombinator.com/" ], @[ @"BBC", @"https://www.bbc.com/" ],
-            @[ @"NPR", @"https://www.npr.org/" ], @[ @"Ars Technica", @"https://arstechnica.com/" ],
-            @[ @"DuckDuckGo", @"https://duckduckgo.com/" ], @[ @"MDN", @"https://developer.mozilla.org/" ]
-        ];
-        for (NSArray<NSString*>* b in first)
-            [_bookmarks addObject:@{@"title" : b[0], @"url" : b[1]}];
-    }
     return self;
 }
 
