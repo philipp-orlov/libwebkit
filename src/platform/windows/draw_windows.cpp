@@ -764,6 +764,8 @@ private:
                 }
                 drawRun(line->colorRuns[layer.run], it.x, it.y, b);
             }
+            // (The layers changed the color of the brush: the next runs have the color of the text.)
+            b = brush(it.color);
         }
         if (gray)
             context_->SetTextAntialiasMode(textMode_);
