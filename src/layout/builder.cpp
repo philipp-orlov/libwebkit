@@ -883,8 +883,9 @@ private:
             children(*e, parent);
             return;
         }
-        // An open popover that is out of the flow (as the style of the browser makes it) is in the top layer.
-        if ((e->state() & StatePopoverOpen) && e->hasAttribute(names::popover) && s->isOutOfFlow()) {
+        // An open popover that is out of the flow (as the style of the browser makes it) is in the top layer, and so is
+        // the full screen element.
+        if ((((e->state() & StatePopoverOpen) && e->hasAttribute(names::popover)) || (e->state() & StateFullscreen)) && s->isOutOfFlow()) {
             topLayer_.push_back(e);
             return;
         }

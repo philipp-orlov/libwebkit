@@ -40,6 +40,11 @@ dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-
   padding: 0.25em; overflow: auto; color: CanvasText; background-color: Canvas; }
 [popover]:not(:popover-open):not(dialog[open]) { display: none; }
 dialog:popover-open { display: block; }
+:not(:root):fullscreen { object-fit: contain; position: fixed !important; inset: 0 !important; margin: 0 !important;
+  box-sizing: border-box !important; min-width: 0 !important; max-width: none !important; min-height: 0 !important;
+  max-height: none !important; width: 100% !important; height: 100% !important; transform: none !important;
+  background-color: black; }
+iframe:fullscreen { border: none !important; padding: 0 !important; }
 center { text-align: -internal-center; }
 
 h1 { margin-top: 0.67em; margin-bottom: 0.67em; font-size: 2em; font-weight: bold; }

@@ -161,6 +161,10 @@ public:
     void mediaSeek(Element& element, double seconds) override;
     void mediaSet(Element& element, double volume, bool muted, double rate) override;
     std::string mediaCanPlay(std::string_view type) override { return platform_.canPlayMedia(type); }
+    bool requestFullscreen(Element& element) override;
+    void exitFullscreen() override;
+    Element* fullscreenElement() override { return fullscreen_.get(); }
+    bool fullscreenEnabled() override;
     void navigate(const Url& url, bool replace) override;
     void reload() override;
     void historyGo(int delta) override;
@@ -404,6 +408,17 @@ private:
     /// Sends a simple event to the element in a later task.
     void mediaEvent(Element& element, const char* type);
     bool playingAudio_ = false;  ///< the last value given to UIDelegate::playingAudioChanged
+    // Full screen (fullscreen.cpp): the element of this document; in a frame, the element of the frame in each page
+    // above is full screen too.
+    Ref<Element> fullscreen_;
+    bool fullscreenShown_ = false;  ///< (the top page) the last value given to UIDelegate::fullscreenChanged
+    Page& topPage();
+    /// Make `element` (null: none) the full screen element of this document, with the events.
+    void setFullscreen(Element* element);
+    /// End full screen in this page and its frames.
+    void clearFullscreen();
+    /// (The top page) tell the UI delegate when full screen began or ended.
+    void updateFullscreenShown();
     /// Tells the UI delegate when playingAudio() changed.
     void updatePlayingAudio();
 

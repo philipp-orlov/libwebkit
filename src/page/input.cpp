@@ -662,7 +662,12 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         const float px = cx + pageScrollX, py = cy + pageScrollY;
         auto in = [&](const Rect& r) { return px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h; };
         const MediaInfo info = mediaInfo(*e);
-        if (in(c.track) && info.readyState > 0 && std::isfinite(info.duration)) {
+        if (in(c.fullscreen)) {
+            if (fullscreen_.get() == e.get())
+                exitFullscreen();
+            else
+                requestFullscreen(*e);
+        } else if (in(c.track) && info.readyState > 0 && std::isfinite(info.duration)) {
             mediaSeek(*e, info.duration * double((px - c.track.x) / c.track.w));
         } else if (video ? !in(c.bar) || in(c.button) : in(c.button)) {
             if (info.paused)
@@ -1361,6 +1366,10 @@ bool Page::keyDown(const KeyEventInfo& key)
 {
     if (!doc_ || !bindings_)
         return false;
+    if (!parent_ && fullscreen_ && key.key == "Escape") {
+        exitFullscreen();  // (the page does not see this key)
+        return true;
+    }
     if (Page* frame = focusedFrame())
         return frame->keyDown(key);
     Element* target = focused_ ? focused_.get() : doc_->body() ? doc_->body() : doc_->documentElement();

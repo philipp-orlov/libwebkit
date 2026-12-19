@@ -139,6 +139,7 @@ set(WEBKIT_SOURCES
     src/page/input.cpp
     src/page/animations.cpp
     src/page/media.cpp
+    src/page/fullscreen.cpp
     src/webview.cpp
     src/platform/headless.cpp
     ${PROJECT_BINARY_DIR}/generated/ua_css.cpp

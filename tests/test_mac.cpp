@@ -529,6 +529,20 @@ int main()
         CHECK(!videoView.isPlayingAudio());
         CHECK(sound.changes.size() == 6);
         videoView.uiDelegate = nullptr;
+        // The full screen button of the controls (P7.8): at the right end of the bar of a wide video.
+        videoView.setFrame(500, 400);
+        eval("v.controls = true; v.style.width = '400px'; v.style.height = '300px'; 0");
+        auto press = [&](float x, float y) {
+            videoView.mouseMove(x, y, 0);
+            videoView.mouseDown(x, y, MouseButton::Left, 1, 0);
+            videoView.mouseUp(x, y, MouseButton::Left, 1, 0);
+        };
+        press(400 - 6 - 32 + 13, 300 - 6 - 15);
+        CHECK(videoView.isFullscreen());
+        runUntil(mac.runLoop(), [&] { return eval("document.fullscreenElement === v") == "true"; });
+        CHECK_EQ(eval("[document.fullscreenElement === v, v.getBoundingClientRect().width, v.paused].join()"), "\"true,500,true\"");
+        press(500 - 6 - 32 + 13, 400 - 6 - 15);  // (the button of the video that now covers the view)
+        CHECK(!videoView.isFullscreen());
         // A canvas draws the frame of a video.
         CHECK_EQ(eval("const c = document.createElement('canvas'); c.width = c.height = 10; const x = c.getContext('2d');"
                       " x.drawImage(v, 0, 0, 10, 10); const d = x.getImageData(5, 5, 1, 1).data; d[2] > 180 && d[0] < 80"),

@@ -52,6 +52,7 @@ struct PaintOptions
 struct MediaControlsLayout
 {
     Rect bar, button, track;
+    Rect fullscreen;  ///< the full screen button: only in a video with room for it
 };
 MediaControlsLayout mediaControlsLayout(float x, float y, float w, float h, bool video);
 

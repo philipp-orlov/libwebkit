@@ -135,6 +135,13 @@ public:
         return {};
     }
 
+    // The Fullscreen API. requestFullscreen: false when it is not allowed (no click of the user, a frame without
+    // allowfullscreen, an element of another document).
+    virtual bool requestFullscreen(Element&) { return false; }
+    virtual void exitFullscreen() {}
+    virtual Element* fullscreenElement() { return nullptr; }
+    virtual bool fullscreenEnabled() { return false; }
+
     virtual void navigate(const Url& url, bool replace) = 0;
     virtual void reload() = 0;
     virtual void historyGo(int delta) = 0;

@@ -1086,7 +1086,13 @@ void Bindings::Impl::installNodes()
             return a;
         }, 2);
         method(p, "getAnimations", [this](CallInfo&) { return ctx.array(); });
-        method(p, "requestFullscreen", [this](CallInfo&) { return ctx.rejectedPromise(str("Fullscreen is not supported")); });
+        // The Fullscreen API (with the names of WebKit).
+        for (const char* name : {"requestFullscreen", "webkitRequestFullscreen", "webkitRequestFullScreen"})
+            method(p, name, [this, elementThis](CallInfo& c) {
+                if (!host.requestFullscreen(elementThis(c)))
+                    return ctx.rejectedPromise(str("Fullscreen is not allowed"));
+                return ctx.resolvedPromise(Value::undefined());
+            });
         // The mouse is the one pointer; the capture ends when its button is released.
         method(p, "setPointerCapture", [this, elementThis](CallInfo& c) {
             host.setPointerCapture(&elementThis(c));
@@ -3279,8 +3285,21 @@ void Bindings::Impl::installNodes()
         accessor(p, "currentScript", [this](CallInfo&) { return wrapOrNull(currentScript); });
         accessor(p, "hidden", [](CallInfo&) { return Value(false); });
         accessor(p, "visibilityState", [this](CallInfo&) { return str("visible"); });
-        accessor(p, "fullscreenElement", [](CallInfo&) { return Value::null(); });
-        accessor(p, "fullscreenEnabled", [](CallInfo&) { return Value(false); });
+        for (const char* name : {"fullscreenElement", "webkitFullscreenElement", "webkitCurrentFullScreenElement"})
+            accessor(p, name, [this, docThis](CallInfo& c) {
+                return &docThis(c) == &host.document() ? wrapOrNull(host.fullscreenElement()) : Value::null();
+            });
+        for (const char* name : {"fullscreen", "webkitIsFullScreen"})
+            accessor(p, name, [this, docThis](CallInfo& c) { return Value(&docThis(c) == &host.document() && host.fullscreenElement()); });
+        for (const char* name : {"fullscreenEnabled", "webkitFullscreenEnabled"})
+            accessor(p, name, [this, docThis](CallInfo& c) { return Value(&docThis(c) == &host.document() && host.fullscreenEnabled()); });
+        for (const char* name : {"exitFullscreen", "webkitExitFullscreen", "webkitCancelFullScreen"})
+            method(p, name, [this, docThis](CallInfo& c) {
+                if (&docThis(c) != &host.document() || !host.fullscreenElement())
+                    return ctx.rejectedPromise(str("The document is not full screen"));
+                host.exitFullscreen();
+                return ctx.resolvedPromise(Value::undefined());
+            });
         accessor(p, "pointerLockElement", [](CallInfo&) { return Value::null(); });
         accessor(p, "designMode", [this](CallInfo&) { return str("off"); }, [](CallInfo&) { return Value::undefined(); });
         accessor(p, "dir", [this, docThis](CallInfo& c) {

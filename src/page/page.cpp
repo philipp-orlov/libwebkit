@@ -702,6 +702,9 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
 {
     tearDown();
     updatePlayingAudio();  // (the players of the last document are gone)
+    fullscreen_ = nullptr;
+    if (!parent_)
+        updateFullscreenShown();
     doc_ = Ref<Document>(new Document());
     doc_->url = url;
     insecureContent_ = false;

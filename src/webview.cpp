@@ -409,6 +409,8 @@ std::string WebView::title() const
 bool WebView::isLoading() const { return page_->loading; }
 double WebView::estimatedProgress() const { return page_->progress; }
 bool WebView::isPlayingAudio() const { return page_->playingAudio(); }
+bool WebView::isFullscreen() const { return page_->fullscreenElement() != nullptr; }
+void WebView::exitFullscreen() { page_->exitFullscreen(); }
 
 bool WebView::hasOnlySecureContent() const
 {

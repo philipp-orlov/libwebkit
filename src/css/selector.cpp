@@ -403,7 +403,7 @@ private:
                 {"invalid", Pseudo::Invalid},       {"open", Pseudo::Open},
                 {"user-invalid", Pseudo::Never},    {"user-valid", Pseudo::Valid},
                 {"autofill", Pseudo::Never},        {"-webkit-autofill", Pseudo::Never},
-                {"fullscreen", Pseudo::Never},      {"modal", Pseudo::Never},
+                {"fullscreen", Pseudo::Fullscreen},  {"-webkit-full-screen", Pseudo::Fullscreen},      {"modal", Pseudo::Never},
                 {"popover-open", Pseudo::PopoverOpen},    {"in-range", Pseudo::Valid},
                 {"out-of-range", Pseudo::Never},    {"playing", Pseudo::Never},
                 {"paused", Pseudo::Never},
@@ -818,6 +818,8 @@ bool matchPseudo(const SimpleSelector& s, const Element& e, const MatchContext& 
         return (e.hasTag(names::details) || e.hasTag(names::dialog)) && e.hasAttribute(names::open);
     case Pseudo::PopoverOpen:
         return (e.state() & StatePopoverOpen) && e.hasAttribute(names::popover);
+    case Pseudo::Fullscreen:
+        return e.state() & StateFullscreen;
     case Pseudo::Host:
         return ctx.host == &e && (!s.list || s.list->empty() || matchesAny(*s.list, e, MatchContext()));
     case Pseudo::HostContext:

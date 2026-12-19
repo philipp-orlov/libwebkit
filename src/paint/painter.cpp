@@ -1511,7 +1511,17 @@ private:
             };
             label(clock(state.time, hours), c.button.x + c.button.w + 2);
             const std::string left = std::isfinite(state.duration) ? "-" + clock(std::max(0.0, state.duration - state.time), hours) : std::string("Live");
-            label(left, c.bar.x + c.bar.w - 8 - font->measure(left));
+            label(left, c.bar.x + c.bar.w - 8 - (c.fullscreen.w > 0 ? 30 : 0) - font->measure(left));
+        }
+        if (c.fullscreen.w > 0) {
+            // Four corners.
+            const float fx = c.fullscreen.x + c.fullscreen.w / 2, fy = cy, s = 6, t = 1.5f, l = 4;
+            for (const float dx : {-1.f, 1.f})
+                for (const float dy : {-1.f, 1.f}) {
+                    const float x0 = dx < 0 ? fx - s : fx + s - l, y0 = dy < 0 ? fy - s : fy + s - t;
+                    rect(Rect{x0, y0, l, t}, white, 0);
+                    rect(Rect{dx < 0 ? fx - s : fx + s - t, dy < 0 ? fy - s : fy + s - l, t, l}, white, 0);
+                }
         }
         if (c.track.w > 8) {
             const float at = std::isfinite(state.duration) && state.duration > 0 ? float(std::clamp(state.time / state.duration, 0.0, 1.0)) : 0;
@@ -1708,6 +1718,10 @@ MediaControlsLayout mediaControlsLayout(float x, float y, float w, float h, bool
     c.button = Rect{c.bar.x + 6, c.bar.y, 30, height};
     const float times = 46;  // (the room of each time)
     c.track = Rect{c.button.x + c.button.w + times, c.bar.y, std::max(0.f, c.bar.w - 36 - 2 * times - 10), height};
+    if (video && c.bar.w >= 220) {
+        c.fullscreen = Rect{c.bar.x + c.bar.w - 32, c.bar.y, 26, height};
+        c.track.w = std::max(0.f, c.track.w - 30);
+    }
     return c;
 }
 

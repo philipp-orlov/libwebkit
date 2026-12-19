@@ -282,6 +282,7 @@ enum ElementState : std::uint16_t
     StateVisited = 32,
     StateFocusWithin = 64,
     StatePopoverOpen = 128,  ///< the element shows as a popover
+    StateFullscreen = 256,   ///< the full screen element of its document (the Fullscreen API)
 };
 
 class Element final : public Node

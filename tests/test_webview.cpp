@@ -2949,6 +2949,84 @@ int main()
             CHECK(view.accessibilityTree().children[0].y == h1.y - 10);
         }
     }
+    {
+        // The Fullscreen API (P7.8): only after a click of the user; a frame only with allowfullscreen (then its element
+        // is full screen in the page above). The element covers the viewport; Escape, exitFullscreen() and
+        // WebView::exitFullscreen() end it. The UI delegate hears each change of the view.
+        struct Full final : UIDelegate
+        {
+            std::vector<bool> changes;
+            void fullscreenChanged(WebView&, bool on) override { changes.push_back(on); }
+        } full;
+        WebViewConfiguration fc;
+        fc.platform = &platform::headlessPlatform();
+        fc.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(fc);
+        view.setFrame(800, 600);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.uiDelegate = &full;
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString(
+                "<body style='margin:0'><div id=box style='width:100px;height:50px' onclick=\"this.requestFullscreen().then(() => log.push('resolved'))\"></div>"
+                "<iframe id=f1 allowfullscreen style='width:200px;height:100px;border:0;display:block'"
+                " srcdoc=\"<body style='margin:0'><div id=a style='width:50px;height:50px' onclick='this.requestFullscreen()'></div>\"></iframe>"
+                "<iframe id=f2 style='width:200px;height:100px;border:0;display:block'"
+                " srcdoc=\"<body style='margin:0'><div id=b style='width:50px;height:50px'"
+                " onclick='this.requestFullscreen().catch(() => parent.log.push(&quot;denied&quot;))'></div>\"></iframe>"
+                "<script>window.log = []; document.addEventListener('fullscreenchange', () =>"
+                " log.push('change:' + (document.fullscreenElement ? document.fullscreenElement.id : 'none')));</script>",
+                "https://example.com/");
+        });
+        auto click = [&](float x, float y) {
+            view.mouseMove(x, y, 0);
+            view.mouseDown(x, y, MouseButton::Left, 1, 0);
+            view.mouseUp(x, y, MouseButton::Left, 1, 0);
+        };
+        auto logHas = [&](const std::string& entry) {
+            return runUntil([&] { return eval(view, "log.join()").find(entry) != std::string::npos; }, 2000);
+        };
+        CHECK_EQ(eval(view, "[document.fullscreenEnabled, document.fullscreenElement, document.webkitIsFullScreen].join()"), std::string("\"true,,false\""));
+        eval(view, "box.requestFullscreen().catch(() => log.push('no gesture')); 0");
+        CHECK(logHas("no gesture"));
+        CHECK(!view.isFullscreen());
+        click(50, 25);
+        CHECK(logHas("change:box"));
+        CHECK(logHas("resolved"));
+        CHECK_EQ(eval(view, "[document.fullscreenElement.id, document.webkitFullscreenElement.id, box.matches(':fullscreen'),"
+                            " box.matches(':-webkit-full-screen'), box.getBoundingClientRect().x, box.getBoundingClientRect().y,"
+                            " box.getBoundingClientRect().width, box.getBoundingClientRect().height].join()"),
+                 std::string("\"box,box,true,true,0,0,800,600\""));
+        CHECK(view.isFullscreen());
+        KeyEventInfo escape;
+        escape.key = escape.code = "Escape";
+        escape.keyCode = 27;
+        view.keyDown(escape);
+        CHECK(logHas("change:none"));
+        CHECK(!view.isFullscreen());
+        CHECK(full.changes == std::vector<bool>({true, false}));
+        click(50, 25);
+        CHECK(runUntil([&] { return view.isFullscreen(); }, 2000));
+        eval(view, "log = []; document.exitFullscreen(); 0");
+        CHECK(logHas("change:none"));
+        CHECK(full.changes.size() == 4);
+        // A frame with allowfullscreen: its element, and the frame in the page above.
+        eval(view, "log = []; 0");
+        click(25, 50 + 25);
+        CHECK(logHas("change:f1"));
+        CHECK_EQ(eval(view, "[frames[0].document.fullscreenElement.id, f1.getBoundingClientRect().width, f1.getBoundingClientRect().height,"
+                            " frames[0].document.getElementById('a').getBoundingClientRect().width].join()"),
+                 std::string("\"a,800,600,800\""));
+        view.exitFullscreen();
+        CHECK(logHas("change:none"));
+        CHECK(!view.isFullscreen());
+        // A frame without allowfullscreen: no.
+        CHECK_EQ(eval(view, "frames[1].document.fullscreenEnabled"), std::string("false"));
+        click(25, 150 + 25);
+        CHECK(logHas("denied"));
+        CHECK(!view.isFullscreen());
+        CHECK(full.changes.size() == 6);
+    }
     // (Each update that kept the boxes was compared with a new layout: verifyPaintOnly.)
     CHECK(Page::paintOnlyMismatches == 0);
     // (Each style pass for a part of the tree was compared with a pass for the document: verifyRestyle.)

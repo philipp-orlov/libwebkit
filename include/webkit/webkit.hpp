@@ -204,6 +204,9 @@ public:
     }
     /// WebView::isPlayingAudio() changed.
     virtual void playingAudioChanged(WebView&, bool playing) {}
+    /// An element of the page began to cover the view (the Fullscreen API), or it ended: show the view alone on the
+    /// screen, or as before. When the user ends it in the application, call WebView::exitFullscreen().
+    virtual void fullscreenChanged(WebView&, bool fullscreen) {}
 };
 
 // ------------------------------------------------------------------------------------- user content ---
@@ -544,6 +547,9 @@ public:
     bool hasOnlySecureContent() const;
     /// A video or audio element plays, not muted, with a volume above 0 (the audio indicator of a tab).
     bool isPlayingAudio() const;
+    /// An element of the page covers the view (the Fullscreen API).
+    bool isFullscreen() const;
+    void exitFullscreen();
     /// The hosts of the trackers that the page and its frames asked for and did not get, with the count of requests.
     std::vector<std::pair<std::string, int>> blockedTrackers() const;
     /// The connection of the page: the TLS version and the issuer of the server's certificate. Empty without https.
