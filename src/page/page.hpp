@@ -153,6 +153,8 @@ public:
     void scheduleAnimationFrame() override { scheduleFrame(); }
     void canvasChanged() override { invalidate(); }
     MediaInfo mediaInfo(Element& element) override;
+    /// An element plays, not muted, with a volume above 0.
+    bool playingAudio() const;
     void mediaLoad(Element& element) override;
     bool mediaPlay(Element& element) override;
     void mediaPause(Element& element) override;
@@ -401,6 +403,9 @@ private:
     void scheduleMediaTick(double milliseconds);
     /// Sends a simple event to the element in a later task.
     void mediaEvent(Element& element, const char* type);
+    bool playingAudio_ = false;  ///< the last value given to UIDelegate::playingAudioChanged
+    /// Tells the UI delegate when playingAudio() changed.
+    void updatePlayingAudio();
 
     Ref<Document> doc_;
     std::unique_ptr<Bindings> bindings_;

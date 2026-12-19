@@ -202,6 +202,8 @@ public:
     {
         completion(-1);
     }
+    /// WebView::isPlayingAudio() changed.
+    virtual void playingAudioChanged(WebView&, bool playing) {}
 };
 
 // ------------------------------------------------------------------------------------- user content ---
@@ -540,6 +542,8 @@ public:
     bool isLoading() const;
     double estimatedProgress() const;
     bool hasOnlySecureContent() const;
+    /// A video or audio element plays, not muted, with a volume above 0 (the audio indicator of a tab).
+    bool isPlayingAudio() const;
     /// The hosts of the trackers that the page and its frames asked for and did not get, with the count of requests.
     std::vector<std::pair<std::string, int>> blockedTrackers() const;
     /// The connection of the page: the TLS version and the issuer of the server's certificate. Empty without https.

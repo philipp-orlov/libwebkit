@@ -504,6 +504,31 @@ int main()
         CHECK_EQ(eval("[v.ended, v.paused, v.currentTime].join()"), "\"true,true,2\"");
         CHECK_EQ(eval("log.join()"), "\"loadedmetadata,canplay,seeked,promise,play,playing,seeked,pause,ended\"");
         CHECK_EQ(shot(100, 100), "blue");  // the last frame
+        // The page plays sound (the audio indicator of a tab, P7.8): only while an element plays, not muted, with volume.
+        struct Sound final : UIDelegate
+        {
+            std::vector<bool> changes;
+            void playingAudioChanged(WebView&, bool playing) override { changes.push_back(playing); }
+        } sound;
+        videoView.uiDelegate = &sound;
+        CHECK(!videoView.isPlayingAudio());
+        eval("v.currentTime = 0; v.play(); 0");  // (muted)
+        CHECK(!videoView.isPlayingAudio());
+        eval("v.muted = false; 0");
+        CHECK(videoView.isPlayingAudio());
+        eval("v.volume = 0; 0");
+        CHECK(!videoView.isPlayingAudio());
+        eval("v.volume = 1; 0");
+        CHECK(videoView.isPlayingAudio());
+        runUntil(mac.runLoop(), [&] { return eval("v.ended") == "true"; });
+        CHECK(!videoView.isPlayingAudio());  // (at the end)
+        CHECK(sound.changes == std::vector<bool>({true, false, true, false}));
+        eval("v.currentTime = 0; v.play(); 0");
+        CHECK(videoView.isPlayingAudio());
+        eval("v.pause(); 0");
+        CHECK(!videoView.isPlayingAudio());
+        CHECK(sound.changes.size() == 6);
+        videoView.uiDelegate = nullptr;
         // A canvas draws the frame of a video.
         CHECK_EQ(eval("const c = document.createElement('canvas'); c.width = c.height = 10; const x = c.getContext('2d');"
                       " x.drawImage(v, 0, 0, 10, 10); const d = x.getImageData(5, 5, 1, 1).data; d[2] > 180 && d[0] < 80"),

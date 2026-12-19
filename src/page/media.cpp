@@ -152,6 +152,7 @@ bool Page::mediaPlay(Element& element)
         invalidate();  // (its controls)
     }
     scheduleMediaTick(16);
+    updatePlayingAudio();
     return true;
 }
 
@@ -165,6 +166,7 @@ void Page::mediaPause(Element& element)
     mediaEvent(element, "timeupdate");
     mediaEvent(element, "pause");
     invalidate();  // (its controls)
+    updatePlayingAudio();
 }
 
 void Page::mediaSeek(Element& element, double seconds)
@@ -200,6 +202,25 @@ void Page::mediaSet(Element& element, double volume, bool muted, double rate)
         mediaEvent(element, "volumechange");
     if (speed)
         mediaEvent(element, "ratechange");
+    updatePlayingAudio();
+}
+
+bool Page::playingAudio() const
+{
+    for (const auto& m : players_)
+        if (m->player && !m->paused && !m->muted && m->volume > 0)
+            return true;
+    return false;
+}
+
+void Page::updatePlayingAudio()
+{
+    const bool playing = playingAudio();
+    if (playing == playingAudio_)
+        return;
+    playingAudio_ = playing;
+    if (view_.uiDelegate)
+        view_.uiDelegate->playingAudioChanged(view_, playing);
 }
 
 MediaInfo Page::mediaInfo(Element& element)
@@ -331,6 +352,7 @@ void Page::mediaTick()
     }
     if (fast || slow)
         scheduleMediaTick(fast ? 16 : 50);
+    updatePlayingAudio();  // (at the end, or after an error)
 }
 
 }  // namespace webkit

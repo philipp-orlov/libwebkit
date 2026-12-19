@@ -408,6 +408,7 @@ std::string WebView::title() const
 
 bool WebView::isLoading() const { return page_->loading; }
 double WebView::estimatedProgress() const { return page_->progress; }
+bool WebView::isPlayingAudio() const { return page_->playingAudio(); }
 
 bool WebView::hasOnlySecureContent() const
 {
