@@ -1181,7 +1181,7 @@ void Page::runUserScripts(UserScriptInjectionTime time)
     int n = 0;
     for (const UserScript& s : config_.userContentController->userScripts()) {
         ++n;
-        if (s.injectionTime == time)
+        if (s.injectionTime == time && (!s.forMainFrameOnly || !parent_))
             bindings_->runScript(s.source, "user-script:" + std::to_string(n));
     }
 }

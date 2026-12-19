@@ -319,6 +319,27 @@ std::string decodeText(std::string_view bytes, std::string_view charset, bool ht
 }
 
 // The network thread: an IoLoop with an http::Client.
+namespace {
+
+struct TestNetwork
+{
+    std::vector<std::pair<std::string, std::string>> hostAddresses;
+    std::string caFile;
+};
+
+TestNetwork& testNetwork()
+{
+    static TestNetwork n;
+    return n;
+}
+
+}  // namespace
+
+void Loader::setTestNetwork(std::vector<std::pair<std::string, std::string>> hostAddresses, std::string caFile)
+{
+    testNetwork() = TestNetwork{std::move(hostAddresses), std::move(caFile)};
+}
+
 struct Loader::Network
 {
     net::IoLoop loop;
@@ -332,6 +353,8 @@ struct Loader::Network
         // HTTP/2 where the server takes it (ALPN): the requests to one origin share one connection.
         http::ClientOptions options;
         options.http2 = true;
+        options.hostAddresses = testNetwork().hostAddresses;
+        options.caFile = testNetwork().caFile;
         client = std::make_unique<http::Client>(loop, std::move(options));
         thread = std::thread([this] { loop.run(); });
     }

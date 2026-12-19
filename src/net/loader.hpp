@@ -126,6 +126,9 @@ public:
     /// `share`: a loader whose network thread this one uses as well (the page of a frame uses its parent's).
     Loader(platform::RunLoop& mainLoop, CookieJar& cookies, Loader* share = nullptr);
     ~Loader();
+    /// For test runners (the Web Platform Tests): names with a fixed address in place of the resolver, and a PEM file of
+    /// trusted roots in place of the system's. For the networks made after the call.
+    static void setTestNetwork(std::vector<std::pair<std::string, std::string>> hostAddresses, std::string caFile);
     Loader(const Loader&) = delete;
     Loader& operator=(const Loader&) = delete;
 

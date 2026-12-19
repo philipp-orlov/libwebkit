@@ -456,6 +456,11 @@ int main()
         early.source = "window.userEarly = document.readyState;";
         early.injectionTime = UserScriptInjectionTime::AtDocumentStart;
         cfg.userContentController->addUserScript(early);
+        UserScript everyFrame;
+        everyFrame.source = "window.userEveryFrame = 1;";
+        everyFrame.injectionTime = UserScriptInjectionTime::AtDocumentStart;
+        everyFrame.forMainFrameOnly = false;
+        cfg.userContentController->addUserScript(everyFrame);
 
         WebView view(cfg);
         Delegate d;
@@ -475,6 +480,12 @@ int main()
                             "sh.ownerNode.localName, sh.cssRules.length, sh.cssRules[0].selectorText].join()"),
                  std::string("\"1,true,link,1,#p\""));
         CHECK_EQ(eval(view, "userEarly"), std::string("\"loading\""));
+        // A user script with forMainFrameOnly runs only in the main frame.
+        eval(view, "window.frameDone = false; const uf = document.createElement('iframe'); uf.src = '/second'; uf.onload = () => frameDone = true;"
+                   " document.body.append(uf); 0");
+        runUntil([&] { return eval(view, "frameDone") == "true"; });
+        CHECK_EQ(eval(view, "[typeof frames[0].userEarly, frames[0].userEveryFrame, window.userEveryFrame].join()"), std::string("\"undefined,1,1\""));
+        eval(view, "uf.remove(); 0");
         // A preloaded style sheet: load, then the page makes it a stylesheet; a preload with no `as` is not fetched.
         eval(view, "window.pre = []; const pl = document.createElement('link'); pl.rel = 'preload'; pl.as = 'style'; pl.href = '/late.css';"
                    " pl.onload = () => { pre.push('load'); pl.onload = null; pl.rel = 'stylesheet'; };"
