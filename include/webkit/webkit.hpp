@@ -313,6 +313,17 @@ struct WebViewConfiguration
     /// Appended to the user agent ("Version/18.0 Safari/605.1.15" by default).
     std::string applicationNameForUserAgent = "Version/18.0 Safari/605.1.15";
     bool javaScriptEnabled = true;
+    bool jitEnabled = true;          ///< the JIT of the script engine; off, script is only interpreted
+    bool webAssemblyEnabled = true;  ///< off, pages have no WebAssembly object
+    struct ScriptSettings
+    {
+        bool javaScript = true;
+        bool jit = true;
+        bool webAssembly = true;
+    };
+    /// The settings of a top page at `url` and of its frames, in place of javaScriptEnabled, jitEnabled and
+    /// webAssemblyEnabled (an application keeps a level for each site with it). Null: those three apply.
+    std::function<ScriptSettings(const std::string& url)> siteScriptSettings;
     bool javaScriptCanOpenWindowsAutomatically = false;
     float minimumFontSize = 0;
     /// Block the requests of third parties to the hosts of a list of trackers (never a top-level navigation). A blocked

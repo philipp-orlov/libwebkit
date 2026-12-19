@@ -163,9 +163,14 @@ public:
     /// `from`: the element that asks (its nonce can allow the request).
     std::string checkRequest(Url& url, const char* destination, const Element* from);
     bool runtimeCodeAllowed() override { return csp_.allowsEval(); }
-    bool inlineHandlerAllowed() override { return inlineAllowed("script-src", nullptr, std::string_view(), "an event handler attribute"); }
+    bool inlineHandlerAllowed() override
+    {
+        return scripts_.javaScript && inlineAllowed("script-src", nullptr, std::string_view(), "an event handler attribute");
+    }
     std::string firstParty() override;
     bool strictFingerprintProtection() override { return config_.strictFingerprintProtection; }
+    bool jitAllowed() override { return scripts_.jit; }
+    bool webAssemblyAllowed() override { return scripts_.webAssembly; }
     /// The connection of the document (https): the TLS version and the issuer of the server's certificate.
     const std::string& tlsVersion() const { return tls_.first; }
     const std::string& tlsIssuer() const { return tls_.second; }
@@ -399,6 +404,7 @@ private:
     /// The site of the top page is not one of the exceptions of the configuration.
     bool trackerBlockingOn() const;
     void trackerBlocked(const std::string& host);
+    WebViewConfiguration::ScriptSettings scripts_;  ///< of the document: from the configuration, or of the site of the top page
     csp::PolicyList csp_;                               ///< the Content-Security-Policy of the document
     std::vector<std::string> commitCsp_;                ///< what the next committed document gets: its policy headers
     std::unordered_set<std::string> cspApprovedScripts_;  ///< the URLs of the <script> elements that the policy allowed

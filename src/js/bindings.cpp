@@ -27,9 +27,11 @@ const char kTargetKey = 0;
 
 namespace {
 
-script::Context::Options contextOptions(bool runtimeCode)
+script::Context::Options contextOptions(bool runtimeCode, bool jit)
 {
     script::Context::Options o;
+    if (!jit)
+        o.jit.mode = script::JitOptions::Mode::Off;  // (also the JIT of regular expressions)
     o.runtimeCode = runtimeCode;  // eval and new Function: pages use them, unless their Content-Security-Policy says no
     o.language = script::Language::JavaScript;
     o.stackLimit = 2000;
@@ -78,7 +80,7 @@ Atom atomOf(Document& doc, std::string_view s) { return doc.atoms().intern(s); }
 
 // ------------------------------------------------------------------------------------------------------ wrappers ---
 
-ScriptGroup::ScriptGroup(bool runtimeCode) : ctx(contextOptions(runtimeCode)) {}
+ScriptGroup::ScriptGroup(bool runtimeCode, bool jit) : ctx(contextOptions(runtimeCode, jit)) {}
 
 namespace {
 
@@ -88,7 +90,7 @@ std::shared_ptr<ScriptGroup> groupFor(Bindings::Impl* peer, script::Context::Rea
 {
     if (peer && (realm = peer->ctx.createRealm()) != 0)
         return peer->group;
-    return std::make_shared<ScriptGroup>(host.runtimeCodeAllowed());
+    return std::make_shared<ScriptGroup>(host.runtimeCodeAllowed(), host.jitAllowed());
 }
 
 }  // namespace

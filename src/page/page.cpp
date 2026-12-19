@@ -367,7 +367,7 @@ void Page::startNavigation(URLRequest request, NavigationType type, bool replace
         return;
     }
     if (url.scheme == "javascript") {
-        if (bindings_ && config_.javaScriptEnabled && inlineAllowed("script-src", nullptr, std::string_view(), "a javascript: URL")) {
+        if (bindings_ && scripts_.javaScript && inlineAllowed("script-src", nullptr, std::string_view(), "a javascript: URL")) {
             bindings_->runScript(percentDecode(request.url.substr(request.url.find(':') + 1)), "javascript:");
             invalidate();
         }
@@ -671,6 +671,16 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
     insecureContent_ = false;
     if (!parent_)
         blockedTrackers_.clear();
+    // JavaScript, the JIT and WebAssembly: as the application wants them for the site of the top page.
+    {
+        const Page* top = this;
+        while (top->parent_)
+            top = top->parent_;
+        const std::string topUrl = top == this ? url.href() : top->doc_ ? top->doc_->url.href() : std::string();
+        scripts_ = config_.siteScriptSettings
+                       ? config_.siteScriptSettings(topUrl)
+                       : WebViewConfiguration::ScriptSettings{config_.javaScriptEnabled, config_.jitEnabled, config_.webAssemblyEnabled};
+    }
     // The Content-Security-Policy: of the response; a document with a local address (about:, blob:, data:) in a frame
     // has that of its parent.
     csp_ = csp::PolicyList();
@@ -740,7 +750,7 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
     runUserScripts(UserScriptInjectionTime::AtDocumentStart);
     if (gen != generation_)
         return;
-    parser_ = std::make_unique<HtmlParser>(*doc_, config_.javaScriptEnabled);
+    parser_ = std::make_unique<HtmlParser>(*doc_, scripts_.javaScript);
     parser_->onElementClosed = [this](Element& element) { elementClosed(element); };
     parser_->append(html);
     parser_->finish();
@@ -898,7 +908,7 @@ void Page::runDeferred()
 
 void Page::prepareScript(Element& script, bool parserInserted)
 {
-    if (!config_.javaScriptEnabled || !script.isConnected())
+    if (!scripts_.javaScript || !script.isConnected())
         return;
     ElementRare& rare = script.rare();
     if (rare.scriptStarted)

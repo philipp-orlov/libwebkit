@@ -100,7 +100,7 @@ script::Value buffersIn(script::Context& ctx, Message& m);
 /// global object and built-in objects of its own.
 struct ScriptGroup
 {
-    explicit ScriptGroup(bool runtimeCode);
+    ScriptGroup(bool runtimeCode, bool jit);
 
     script::Context ctx;
     Bindings::Impl* first = nullptr;  ///< the bindings that made the context: what the context reports goes to them

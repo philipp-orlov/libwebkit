@@ -75,6 +75,9 @@ public:
     virtual std::string firstParty() { return std::string(); }
     /// WebViewConfiguration::strictFingerprintProtection: canvas pixels get the pattern of the site, time is coarse.
     virtual bool strictFingerprintProtection() { return false; }
+    /// The JIT of the script engine, and the WebAssembly object (a new context and a new global ask).
+    virtual bool jitAllowed() { return true; }
+    virtual bool webAssemblyAllowed() { return true; }
 
     /// Bring style and layout up to date; the root box after it (null without a body to show).
     virtual LayoutBox* updateLayout() = 0;

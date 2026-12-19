@@ -4866,9 +4866,9 @@ define('DOMStringList', DOMStringList);
 // ------------------------------------------------------------------------------------------------ WebAssembly ---
 // libwasm's WebAssembly object (wasm::js), made at its first use.
 {
-    const make = global.__webAssembly;
+    const make = global.__webAssembly;  // (none when the settings turn WebAssembly off)
     delete global.__webAssembly;
-    lazy(['WebAssembly'], () => define('WebAssembly', make()));
+    if (make) lazy(['WebAssembly'], () => define('WebAssembly', make()));
 }
 
 // --------------------------------------------------------------------------------------------- DOM lists ---

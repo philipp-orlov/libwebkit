@@ -1796,6 +1796,41 @@ int main()
         CHECK(csp::directive("frame-ancestors", "frame-ancestors", sources) && sources.empty());
     }
     {
+        // Script levels: JavaScript, the JIT and WebAssembly can be off, for all pages or for the site of a top page.
+        auto run = [&](const std::string& url, const std::function<void(WebViewConfiguration&)>& set) {
+            WebViewConfiguration cfg;
+            cfg.platform = &platform::headlessPlatform();
+            cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+            set(cfg);
+            WebView view(cfg);
+            Delegate d;
+            view.navigationDelegate = &d;
+            loadAndWait(view, d, [&] {
+                view.load(URLRequest(url + "/csp?b=%3Cscript%3Edocument.title%3D%27x%27%3B%20window.wasm%20%3D%20typeof%20WebAssembly%3C%2Fscript%3E"
+                                           "%3Cbutton%20id%3Db%20onclick%3D%22document.title%3D%27clicked%27%22%3Eb%3C%2Fbutton%3E"));
+            });
+            const std::string before = eval(view, "[document.title, window.wasm].join()");
+            eval(view, "document.getElementById('b').click(); 0");
+            return before + "|" + eval(view, "document.title");
+        };
+        const std::string other = "http://localhost:" + std::to_string(server.boundPort());
+        CHECK_EQ(run(base, [](WebViewConfiguration&) {}), std::string("\"x,object\"|\"clicked\""));
+        CHECK_EQ(run(base, [](WebViewConfiguration& c) { c.webAssemblyEnabled = false; c.jitEnabled = false; }),
+                 std::string("\"x,undefined\"|\"clicked\""));
+        CHECK_EQ(run(base, [](WebViewConfiguration& c) { c.javaScriptEnabled = false; }), std::string("\",\"|\"\""));
+        // The settings of a site: No Script for localhost, Safer for the others.
+        auto bySite = [](WebViewConfiguration& c) {
+            c.siteScriptSettings = [](const std::string& url) {
+                WebViewConfiguration::ScriptSettings s;
+                s.jit = s.webAssembly = false;
+                s.javaScript = url.find("//localhost:") == std::string::npos;
+                return s;
+            };
+        };
+        CHECK_EQ(run(base, bySite), std::string("\"x,undefined\"|\"clicked\""));
+        CHECK_EQ(run(other, bySite), std::string("\",\"|\"\""));
+    }
+    {
         // Strict fingerprint protection: canvas pixels that script reads have a pattern of each site (the same for one
         // site in one run), and time has a precision of 1 ms. Off: the same pixels for each site.
         auto run = [&](bool strict, const std::string& site) {
