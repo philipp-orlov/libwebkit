@@ -2192,12 +2192,19 @@ void addDamage(Damage& damage, DamageRect rect)
         const float l = std::min(a.x, b.x), t = std::min(a.y, b.y);
         return DamageRect{l, t, std::max(a.x + a.w, b.x + b.w) - l, std::max(a.y + a.h, b.y + b.h) - t};
     };
-    // Rectangles that are 8 px or less apart become one (one more round for each that grew).
+    // Rectangles that are 8 px or less apart become one (one more round for each that grew), when the one adds little
+    // area: a tall bar and a wide strip that touch at a corner stay two (the scroll bar and the new part of a scroll
+    // are not all of the view).
+    const auto little = [&](const DamageRect& a, const DamageRect& b) {
+        const DamageRect u = join(a, b);
+        const float areas = a.w * a.h + b.w * b.h;
+        return u.w * u.h - areas <= std::max(1024.f, areas / 4);
+    };
     for (bool grew = true; grew;) {
         grew = false;
         for (std::size_t i = 0; i < rects.size(); ++i) {
             const DamageRect& o = rects[i];
-            if (rect.x <= o.x + o.w + 8 && o.x <= rect.x + rect.w + 8 && rect.y <= o.y + o.h + 8 && o.y <= rect.y + rect.h + 8) {
+            if (rect.x <= o.x + o.w + 8 && o.x <= rect.x + rect.w + 8 && rect.y <= o.y + o.h + 8 && o.y <= rect.y + rect.h + 8 && little(rect, o)) {
                 rect = join(rect, o);
                 rects.erase(rects.begin() + std::ptrdiff_t(i));
                 grew = true;

@@ -528,8 +528,9 @@ private:
         }
         ComPtr<ID2D1RectangleGeometry> g;
         graphics().factory->CreateRectangleGeometry(r, g.GetAddressOf());
+        // (The bounds of the clip make the layer as small as the clip: else it is as large as the clip before it.)
         if (g)
-            pushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), g.Get()));
+            pushLayer(D2D1::LayerParameters1(r, g.Get()));
     }
 
     void clipRounded(float x, float y, float w, float h, const float* radii)
@@ -541,7 +542,7 @@ private:
         clip_ = intersect(clip_, transformedBounds(D2D1::RectF(x, y, x + w, y + h), transform()));
         ComPtr<ID2D1Geometry> g = roundedGeometry(x, y, w, h, radii);
         if (g)
-            pushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), g.Get()));
+            pushLayer(D2D1::LayerParameters1(D2D1::RectF(x, y, x + std::max(w, 0.f), y + std::max(h, 0.f)), g.Get()));
     }
 
     void clipGeometry(ID2D1Geometry* g)
@@ -549,7 +550,8 @@ private:
         D2D1_RECT_F bounds{};
         if (SUCCEEDED(g->GetBounds(transform(), &bounds)))
             clip_ = intersect(clip_, bounds);
-        pushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), g));
+        D2D1_RECT_F local{};
+        pushLayer(D2D1::LayerParameters1(SUCCEEDED(g->GetBounds(nullptr, &local)) ? local : D2D1::InfiniteRect(), g));
     }
 
     void clipNothing()

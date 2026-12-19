@@ -604,6 +604,16 @@ private:
         const int mods = modifiers();
         if ((mods & ModifierShift) && dx == 0)
             std::swap(dx, dy);
+        // The view moves its old picture only for a scroll of whole device pixels: the rest of a small step (a touchpad)
+        // waits for the next one.
+        const auto whole = [s](float delta, float& rest) {
+            const float device = delta * s + rest;
+            const float pixels = std::round(device);
+            rest = device - pixels;
+            return pixels / s;
+        };
+        dx = whole(dx, restX_);
+        dy = whole(dy, restY_);
         view->scrollWheel(float(p.x) / s, float(p.y) / s, dx, dy, mods);
     }
 
@@ -644,6 +654,7 @@ private:
     HWND tooltip_ = nullptr;
     bool frameScheduled_ = false, waiting_ = false, signaled_ = false, tracking_ = false;
     wchar_t highSurrogate_ = 0;
+    float restX_ = 0, restY_ = 0;  ///< the parts of wheel steps that were less than a device pixel
     HANDLE wait_ = nullptr;
     std::uint64_t chain_ = 0;  ///< + 1 for each swap chain (a wait of an old one does nothing)
     ComPtr<IDXGISwapChain2> swapChain_;

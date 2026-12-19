@@ -18,6 +18,7 @@
 #include "net/hsts.hpp"
 #include "page/csp.hpp"
 #include "page/page.hpp"
+#include "paint/painter.hpp"
 #include "webkit/webkit.hpp"
 
 #include "check.hpp"
@@ -2443,6 +2444,16 @@ int main()
         // Another size of the view: all of it.
         view.setFrame(700, 600);
         CHECK(view.takeDamage().all);
+        // Rectangles that touch become one only when the one is not much larger: a scroll bar that always shows and the
+        // new part of a scroll stay two (one would be all of the view); two boxes next to each other become one.
+        Damage bar;
+        addDamage(bar, DamageRect{982, 0, 18, 700});
+        addDamage(bar, DamageRect{0, 633, 1000, 67});
+        CHECK(bar.rects.size() == 2);
+        Damage line;
+        addDamage(line, DamageRect{0, 0, 50, 20});
+        addDamage(line, DamageRect{55, 0, 50, 20});
+        CHECK(line.rects.size() == 1);
     }
     // (Each update that kept the boxes was compared with a new layout: verifyPaintOnly.)
     CHECK(Page::paintOnlyMismatches == 0);
