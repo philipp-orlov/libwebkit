@@ -292,13 +292,27 @@ void layoutTable(LayoutContext& ctx, LayoutBox* b, const Space& space)
                 otherMin += mins[i];
             }
         }
-        // (With the least widths of the other columns they can be too much: then they share what is left.)
-        const float scale = percentWidth + otherMin > avail && percentWidth > 0 ? std::max(0.f, avail - otherMin) / percentWidth : 1;
+        // (With the least widths of the other columns they can be too much: then they share what is left. A column
+        // whose content needs more than its part keeps the width of its content, and is one of the other columns.)
+        std::vector<bool> content(std::size_t(n), false);
+        float scale = 1;
+        for (bool again = true; again;) {
+            again = false;
+            float taken = otherMin;
+            percentWidth = 0;
+            for (std::size_t i = 0; i < std::size_t(n); ++i)
+                if (percents[i] > 0)
+                    (content[i] ? taken : percentWidth) += content[i] ? mins[i] : wanted[i];
+            scale = percentWidth + taken > avail && percentWidth > 0 ? std::max(0.f, avail - taken) / percentWidth : 1;
+            for (std::size_t i = 0; i < std::size_t(n); ++i)
+                if (percents[i] > 0 && !content[i] && mins[i] > wanted[i] * scale)
+                    content[i] = again = true;
+        }
         sumMin = sumMax = 0;
         for (int k = 0; k < n; ++k) {
             const std::size_t i = std::size_t(k);
             if (percents[i] > 0)
-                mins[i] = maxs[i] = fixedWidths[i] = std::max(mins[i], wanted[i] * scale);
+                mins[i] = maxs[i] = fixedWidths[i] = content[i] ? mins[i] : wanted[i] * scale;
             sumMin += mins[i];
             sumMax += maxs[i];
         }

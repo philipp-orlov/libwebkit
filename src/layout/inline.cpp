@@ -349,6 +349,9 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
         bool forced = false;
         Clear breakClear = Clear::None;  // of the <br> that ends the line: the next line starts below those floats
         bool content = false;
+        // As Safari: text that cannot break and has a space in it (white-space: nowrap) stays on the line when it is
+        // too wide by no more than that space.
+        float slack = 0;
         std::size_t k = i;
         for (; k < items.size(); ++k) {
             Item& it = items[k];
@@ -392,7 +395,7 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
                 continue;
             }
             const float available = lineRight - lineLeft - indent;
-            const bool fits = x + it.width <= available + 0.01f || (it.type == Item::Text && it.space);
+            const bool fits = x + it.width <= available + 0.01f + slack || (it.type == Item::Text && it.space);
             if (!fits && content && breakAt != std::size_t(-1)) {
                 k = breakAt + 1;
                 break;
@@ -401,6 +404,10 @@ void layoutInlineContent(LayoutContext& ctx, LayoutBox* b, const Space& inner, f
             x += it.width;
             if (it.type == Item::Text || it.type == Item::Atomic)
                 content = true;
+            if (it.type == Item::Text && it.space && !it.breakAfter && !it.box->style->preservesSpaces())
+                slack = it.width;
+            else if (it.breakAfter)
+                slack = 0;
             if (it.breakAfter) {
                 // The break goes after any inline ends that follow directly.
                 std::size_t e = k;

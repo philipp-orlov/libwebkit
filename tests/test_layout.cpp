@@ -1023,6 +1023,28 @@ int main()
         CHECK_EQ(texts, "ABC@0|A@16.8|B@24.8| 1@30.4|C@46.4|abc@52|AB@76|");
     }
     {
+        // A table column with a width in percent whose content needs more than that part keeps the width of its
+        // content; the other columns with a percent share the rest (the group and the list of a Wikipedia navbox).
+        Page p("<!doctype html><style>body{margin:0} table{border-spacing:0;width:400px} td{padding:0}</style>"
+               "<table><tr><td id=a style='width:1%;white-space:nowrap'>0123456789</td><td id=b style='width:100%'>x</td></tr></table>"
+               "<table><tr><td id=c style='width:30%'>x</td><td id=d style='width:30%'>x</td><td id=e>x</td></tr></table>");
+        CHECK_EQ(p.rect("#a"), "0,0 80x16");
+        CHECK_EQ(p.rect("#b"), "80,0 320x16");
+        CHECK_EQ(p.rect("#c"), "0,16 120x16");
+        CHECK_EQ(p.rect("#d"), "120,16 120x16");
+        CHECK_EQ(p.rect("#e"), "240,16 160x16");
+    }
+    {
+        // As Safari: text that cannot wrap and has a space in it stays on the line when it is too wide by no more than
+        // that space (8px). A word without a space does not.
+        Page p("<!doctype html><style>body{margin:0} div{width:60px} span{white-space:nowrap}</style>"
+               "<div>xx <span id=a>ab cd</span></div><div style='width:55px'>xx <span id=b>ab cd</span></div>"
+               "<div>xx <span id=c>abcde</span></div>");
+        CHECK_EQ(p.rect("#a"), "24,0 40x16");
+        CHECK_EQ(p.rect("#b"), "0,32 40x16");
+        CHECK_EQ(p.rect("#c"), "0,64 40x16");
+    }
+    {
         // word-spacing: a space and a no-break space get it; the painter gives a text item for each word.
         Page p("<!doctype html><body style='margin:0;word-spacing:4px'><span id=a>a b&nbsp;c</span>");
         CHECK_EQ(p.rect("#a"), "0,0 48x16");
