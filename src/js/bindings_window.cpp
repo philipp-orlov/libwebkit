@@ -627,7 +627,14 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         nav.set("productSub", str("20030107"));
         nav.set("vendor", str("Apple Computer, Inc."));
         nav.set("vendorSub", str(""));
+        // (As the system in the User-Agent of Page::userAgent.)
+#if defined(_WIN32)
+        nav.set("platform", str("Win32"));
+#elif defined(__APPLE__)
         nav.set("platform", str("MacIntel"));
+#else
+        nav.set("platform", str("Linux x86_64"));
+#endif
         nav.set("language", str("en-US"));
         Value languages = ctx.array();
         languages.push(str("en-US"));

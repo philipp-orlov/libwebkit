@@ -521,6 +521,28 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
             if (!c.empty())
                 req.headers.emplace_back("Cookie", c);
         }
+        // One order for the headers of each request, so that the order tells nothing about the request: Accept,
+        // Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest, Origin, Content-Type, Range, Accept-Language, User-Agent,
+        // Referer, Accept-Encoding, Cookie, Sec-GPC, then the other headers of the page in their order. (libhttp adds
+        // Host, Content-Length and Connection at the end.) A name in this list gets its usual case.
+        static const char* const kOrder[] = {"Accept",     "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Origin",
+                                             "Content-Type", "Range",        "Accept-Language", "User-Agent",   "Referer",
+                                             "Accept-Encoding", "Cookie",    "Sec-GPC"};
+        const auto rank = [](std::string& name) {
+            for (std::size_t i = 0; i < std::size(kOrder); ++i)
+                if (equalsIgnoringCase(name, kOrder[i])) {
+                    name = kOrder[i];
+                    return i;
+                }
+            return std::size(kOrder);
+        };
+        std::vector<std::pair<std::size_t, std::pair<std::string, std::string>>> ranked;
+        for (auto& h : req.headers)
+            ranked.emplace_back(rank(h.first), std::move(h));
+        std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        req.headers.clear();
+        for (auto& h : ranked)
+            req.headers.push_back(std::move(h.second));
         ex->response.body.clear();
         ex->response.headers.clear();
         http::ClientHandlers handlers;

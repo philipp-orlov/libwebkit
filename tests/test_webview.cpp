@@ -271,6 +271,19 @@ int main()
         refLog[std::string(c.request().queryString)] = std::string(c.request().headers.get("referer"));
         c.text("ok");
     });
+    // The names of the request headers in the order they came, and the User-Agent.
+    server.onGet("/header-names", [](http::HttpContext& c) {
+        std::string names;
+        for (const auto& h : c.request().headers.items())
+            names += (names.empty() ? "" : ",") + std::string(h.first);
+        c.text(names + "|" + std::string(c.request().headers.get("User-Agent")), "text/plain");
+    });
+    server.onPost("/header-names", [](http::HttpContext& c) {
+        std::string names;
+        for (const auto& h : c.request().headers.items())
+            names += (names.empty() ? "" : ",") + std::string(h.first);
+        c.text(names, "text/plain");
+    });
     // A page with the Content-Security-Policy of its query "p" and the body of its query "b" (both percent-encoded).
     server.onGet("/csp", [](http::HttpContext& c) {
         const std::string policy = webkit::percentDecode(c.query("p"));
@@ -1781,6 +1794,33 @@ int main()
         CHECK(sources.size() == 2 && sources[0] == "'self'" && sources[1] == "https://x.test");
         CHECK(!csp::directive("default-src 'self'", "frame-ancestors", sources));
         CHECK(csp::directive("frame-ancestors", "frame-ancestors", sources) && sources.empty());
+    }
+    {
+        // The request headers: the same order for each request, one User-Agent for each Mac (no OS version, no CPU), and
+        // navigator agrees with it. No client hints.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/header-names")); });
+        const std::string ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+#if defined(__APPLE__)
+        CHECK_EQ(eval(view, "document.body.textContent"),
+                 "\"Accept,Sec-Fetch-Site,Sec-Fetch-Mode,Sec-Fetch-Dest,Accept-Language,User-Agent,Accept-Encoding,Sec-GPC,Host,Connection|" + ua + "\"");
+        CHECK_EQ(eval(view, "navigator.userAgent"), "\"" + ua + "\"");
+        CHECK_EQ(eval(view, "navigator.platform"), std::string("\"MacIntel\""));
+#endif
+        CHECK_EQ(eval(view, "[typeof navigator.userAgentData, document.body.textContent.toLowerCase().includes('sec-ch')].join()"),
+                 std::string("\"undefined,false\""));
+        // A fetch with headers of the page, and a body: the headers of the engine first, in the same order, then those of the page.
+        eval(view, "window.got = null; fetch('/header-names', { method: 'POST', body: 'b', headers: { 'X-B': '1', 'Content-Type': 'text/plain', 'X-A': '2' } })"
+                   ".then((r) => r.text()).then((t) => got = t); 0");
+        runUntil([&] { return eval(view, "window.got") != "null"; }, 4000);
+        // (The Headers of a fetch give their names in lower case, sorted. The loader writes the names it knows as usual.)
+        CHECK_EQ(eval(view, "window.got"), std::string("\"Accept,Sec-Fetch-Site,Sec-Fetch-Mode,Sec-Fetch-Dest,Content-Type,Accept-Language,"
+                                                       "User-Agent,Referer,Accept-Encoding,Sec-GPC,x-a,x-b,Host,Content-Length,Connection\""));
     }
     {
         // Limits for one page: 30 open WebSockets and 20 workers; one more throws QuotaExceededError. When one ends, one
