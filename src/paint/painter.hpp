@@ -15,6 +15,15 @@ namespace webkit {
 struct ScrollThumbs;
 struct ElementRare;
 
+/// What the controls of a video or an audio element show.
+struct MediaControlsState
+{
+    bool ready = false;  ///< the file has data (its size and its duration are known)
+    bool show = false;   ///< the bar shows: the media does not play, or the pointer is over the element
+    bool paused = true;
+    double time = 0, duration = 0;
+};
+
 struct PaintOptions
 {
     float viewportWidth = 0;
@@ -27,6 +36,8 @@ struct PaintOptions
     std::function<std::shared_ptr<platform::Image>(const char* url)> image;
     /// The display list of the page of an <iframe>, or null.
     std::function<const DisplayList*(const Element& iframe)> frame;
+    /// The state of a video or an audio element, for its controls.
+    std::function<MediaControlsState(const Element& media)> media;
     /// A canvas with no background stays transparent (the page of a frame), not white.
     bool transparentCanvas = false;
     /// The scroll bars to draw: those of the viewport (empty: none), and those of every scroll container or of one.
@@ -35,6 +46,14 @@ struct PaintOptions
     bool scrollbarsAlways = false;
     const Element* scrollbarOwner = nullptr;
 };
+
+/// Where the controls of a video or an audio element are, in the content box x, y, w, h of the element: the bar, the
+/// play button and the track of the time (each as high as the bar).
+struct MediaControlsLayout
+{
+    Rect bar, button, track;
+};
+MediaControlsLayout mediaControlsLayout(float x, float y, float w, float h, bool video);
 
 /// The scroll bars of a scroll port. The thumbs are over the content, or in bars that take room next to the port
 /// (the bars that a page styles, the bars of a system that always shows them). An empty rectangle: no such part.

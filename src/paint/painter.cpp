@@ -1322,17 +1322,19 @@ private:
                 frameList(*list, cx, cy, cw, ch);
             return;
         }
-        // A canvas has no image in its box: its picture changes after layout.
+        // A canvas has no image in its box: its picture changes after layout. So does a video: its frame, else its poster.
         const bool canvas = b->element && b->element->hasTag(names::canvas);
-        if (!b->image && !canvas)
-            return;
+        const bool media = b->element && (b->element->hasTag(names::video) || b->element->hasTag(names::audio));
         // The shared pointer keeps the image while the list is drawn.
         std::shared_ptr<platform::Image> image;
         if (b->element)
-            if (const ElementRare* r = b->element->rareIfExists(); r && r->image)
-                image = r->image->image;
-        if (!image)
+            if (const ElementRare* r = b->element->rareIfExists(); r && (b->image || canvas || media))
+                image = media && r->videoFrame ? r->videoFrame : r->image ? r->image->image : nullptr;
+        if (!image) {
+            if (media)
+                mediaControls(*b->element, cx, cy, cw, ch);
             return;
+        }
         // object-fit within the content box.
         float iw = float(image->width), ih = float(image->height);
         float dw = cw, dh = ch, dx = cx, dy = cy;
@@ -1378,6 +1380,105 @@ private:
             DisplayItem restore;
             restore.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(restore);
+        }
+        if (media)
+            mediaControls(*b->element, cx, cy, cw, ch);
+    }
+
+    /// The controls of a video or an audio element with the controls attribute, over its content box: a bar with the
+    /// play button, the time, the track and the time that is left. A video that has no data yet shows a play mark.
+    void mediaControls(const Element& e, float x, float y, float w, float h)
+    {
+        if (!options_.media || !e.hasAttribute(names::controls))
+            return;
+        const MediaControlsState state = options_.media(e);
+        const bool video = e.hasTag(names::video);
+        const RGBA white{255, 255, 255, 255};
+        auto fill = [&](std::initializer_list<DisplayPath::Verb> verbs, std::initializer_list<float> points, float px, float py, float pw, float ph) {
+            DisplayPath p;
+            p.verbBegin = std::uint32_t(out_.pathVerbs.size());
+            p.pointBegin = std::uint32_t(out_.pathPoints.size());
+            for (DisplayPath::Verb v : verbs)
+                out_.pathVerbs.push_back(v);
+            out_.pathPoints.insert(out_.pathPoints.end(), points);
+            p.verbCount = std::uint32_t(verbs.size());
+            p.fill = white;
+            p.stroke = RGBA{0, 0, 0, 0};
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Path;
+            item.index = std::uint32_t(out_.paths.size());
+            item.x = px, item.y = py, item.w = pw, item.h = ph;
+            out_.paths.push_back(p);
+            out_.items.push_back(item);
+        };
+        auto triangle = [&](float cx, float cy, float size) {
+            fill({DisplayPath::Move, DisplayPath::Line, DisplayPath::Line, DisplayPath::Close},
+                 {cx - size * 0.4f, cy - size * 0.5f, cx + size * 0.5f, cy, cx - size * 0.4f, cy + size * 0.5f}, cx - size * 0.5f, cy - size * 0.5f,
+                 size, size);
+        };
+        if (video && !state.ready) {
+            triangle(x + w / 2, y + h / 2, 22);
+            return;
+        }
+        if (!state.show)
+            return;
+        const MediaControlsLayout c = mediaControlsLayout(x, y, w, h, video);
+        if (c.bar.w < 60)
+            return;
+        auto rect = [&](const Rect& r, RGBA color, float radius) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Rect;
+            item.x = r.x, item.y = r.y, item.w = r.w, item.h = r.h;
+            item.color = color;
+            for (float& v : item.radii)
+                v = radius;
+            out_.items.push_back(item);
+        };
+        rect(c.bar, video ? RGBA{30, 30, 30, 190} : RGBA{0, 0, 0, 102}, 8);
+        const float cy = c.bar.y + c.bar.h / 2;
+        const float bx = c.button.x + c.button.w / 2;
+        if (state.paused) {
+            triangle(bx, cy, 12);
+        } else {
+            rect(Rect{bx - 5, cy - 6, 3.5f, 12}, white, 0);
+            rect(Rect{bx + 1.5f, cy - 6, 3.5f, 12}, white, 0);
+        }
+        // The times: mm:ss, with the hours when the file has some.
+        auto clock = [](double seconds, bool hours) {
+            const long t = std::isfinite(seconds) && seconds > 0 ? long(seconds) : 0;
+            char text[32];
+            if (hours)
+                std::snprintf(text, sizeof text, "%ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60);
+            else
+                std::snprintf(text, sizeof text, "%02ld:%02ld", t / 60, t % 60);
+            return std::string(text);
+        };
+        const bool hours = std::isfinite(state.duration) && state.duration >= 3600;
+        platform::FontDescription description;
+        description.family = "system-ui";
+        description.size = 11;
+        if (platform::Font* font = platform_.fonts().font(description)) {
+            auto label = [&](const std::string& t, float tx) {
+                DisplayItem item;
+                item.kind = DisplayItem::Kind::Text;
+                item.font = font;
+                item.x = tx;
+                item.y = cy + 4;
+                item.color = white;
+                item.textOffset = std::uint32_t(out_.text.size());
+                item.textLength = std::uint32_t(t.size());
+                out_.text.append(t);
+                out_.items.push_back(item);
+            };
+            label(clock(state.time, hours), c.button.x + c.button.w + 2);
+            const std::string left = std::isfinite(state.duration) ? "-" + clock(std::max(0.0, state.duration - state.time), hours) : std::string("Live");
+            label(left, c.bar.x + c.bar.w - 8 - font->measure(left));
+        }
+        if (c.track.w > 8) {
+            const float at = std::isfinite(state.duration) && state.duration > 0 ? float(std::clamp(state.time / state.duration, 0.0, 1.0)) : 0;
+            rect(Rect{c.track.x, cy - 1.5f, c.track.w, 3}, RGBA{255, 255, 255, 90}, 1.5f);
+            rect(Rect{c.track.x, cy - 1.5f, c.track.w * at, 3}, white, 1.5f);
+            rect(Rect{c.track.x + c.track.w * at - 4.5f, cy - 4.5f, 9, 9}, white, 4.5f);
         }
     }
 
@@ -1556,6 +1657,19 @@ ScrollThumbs roomScrollbars(float w, float h, float barW, float barH, float cont
     if (barW > 0 && barH > 0)
         t.corner = Rect{w, h, barW, barH};
     return t;
+}
+
+MediaControlsLayout mediaControlsLayout(float x, float y, float w, float h, bool video)
+{
+    MediaControlsLayout c;
+    // In a video: a bar of 31 px at the bottom, 6 px from the edges. An audio element is the bar.
+    const float inset = video ? 6 : 0;
+    const float height = std::min(31.f, h);
+    c.bar = Rect{x + inset, y + h - inset - height, std::max(0.f, w - 2 * inset), height};
+    c.button = Rect{c.bar.x + 6, c.bar.y, 30, height};
+    const float times = 46;  // (the room of each time)
+    c.track = Rect{c.button.x + c.button.w + times, c.bar.y, std::max(0.f, c.bar.w - 36 - 2 * times - 10), height};
+    return c;
 }
 
 ScrollThumbs scrollThumbs(const LayoutBox& b)

@@ -2918,24 +2918,70 @@ void Bindings::Impl::installNodes()
                 makeClass(name, m, media);
             }
             reflectUrl(media, "src", "src");
-            accessor(media, "currentSrc", [](CallInfo& c) { return c.thisValue().get("src"); });
+            // The page has the state (ScriptHost::mediaInfo); the platform has the player.
+            accessor(media, "currentSrc", [this, elementThis](CallInfo& c) { return str(host.mediaInfo(elementThis(c)).src); });
             reflectBool(media, "autoplay", "autoplay");
             reflectBool(media, "loop", "loop");
             reflectBool(media, "controls", "controls");
-            reflectBool(media, "muted", "muted");
+            reflectBool(media, "defaultMuted", "muted");
             reflectString(media, "preload", "preload");
             reflectString(media, "poster", "poster");
             for (const char* k : {"paused", "ended", "seeking"})
-                accessor(media, k, [k](CallInfo&) { return Value(std::string_view(k) == "paused"); });
-            for (const char* k : {"currentTime", "duration", "volume", "playbackRate", "readyState", "networkState"})
-                accessor(media, k, [k](CallInfo&) { return Value(std::string_view(k) == "volume" || std::string_view(k) == "playbackRate" ? 1.0 : 0.0); },
-                         [](CallInfo&) { return Value::undefined(); });
-            method(media, "play", [this](CallInfo&) {
-                return ctx.rejectedPromise(ctx.makeException(script::ErrorCode::NotSupported, "Media playback is not supported"));
+                accessor(media, k, [this, elementThis, k](CallInfo& c) {
+                    const MediaInfo info = host.mediaInfo(elementThis(c));
+                    return Value(k[0] == 'p' ? info.paused : k[0] == 'e' ? info.ended : info.seeking);
+                });
+            for (const char* k : {"duration", "readyState", "networkState", "__buffered"})
+                accessor(media, k, [this, elementThis, k](CallInfo& c) {
+                    const MediaInfo info = host.mediaInfo(elementThis(c));
+                    return Value(k[0] == 'd' ? info.duration : k[0] == 'r' ? double(info.readyState) : k[0] == 'n' ? double(info.networkState) : info.buffered);
+                });
+            accessor(media, "currentTime", [this, elementThis](CallInfo& c) { return Value(host.mediaInfo(elementThis(c)).time); },
+                     [this, elementThis](CallInfo& c) {
+                         host.mediaSeek(elementThis(c), c.arg(0).toDouble());
+                         return Value::undefined();
+                     });
+            // (volume, muted, playbackRate: one call sets the three.)
+            auto mediaSetter = [this, elementThis](int which) -> script::NativeFunction {
+                return [this, elementThis, which](CallInfo& c) -> Value {
+                    Element& e = elementThis(c);
+                    const MediaInfo info = host.mediaInfo(e);
+                    const double v = which == 1 ? 0 : c.arg(0).toDouble();
+                    if (which == 0 && (!(v >= 0) || v > 1))
+                        throwDom("IndexSizeError", "The volume provided (" + formatNumber(v) + ") is outside the range [0, 1].");
+                    host.mediaSet(e, which == 0 ? v : info.volume, which == 1 ? c.arg(0).toBool() : info.muted,
+                                  which == 2 && std::isfinite(v) ? v : info.rate);
+                    return Value::undefined();
+                };
+            };
+            accessor(media, "volume", [this, elementThis](CallInfo& c) { return Value(host.mediaInfo(elementThis(c)).volume); }, mediaSetter(0));
+            accessor(media, "muted", [this, elementThis](CallInfo& c) { return Value(host.mediaInfo(elementThis(c)).muted); }, mediaSetter(1));
+            accessor(media, "playbackRate", [this, elementThis](CallInfo& c) { return Value(host.mediaInfo(elementThis(c)).rate); }, mediaSetter(2));
+            accessor(media, "error", [this, elementThis](CallInfo& c) {
+                const MediaInfo info = host.mediaInfo(elementThis(c));
+                if (!info.error)
+                    return Value::null();
+                Value error = ctx.object();
+                error.set("code", Value(double(info.error)));
+                error.set("message", str("The media has no source that plays"));
+                return error;
             });
-            method(media, "pause", [](CallInfo&) { return Value::undefined(); });
-            method(media, "load", [](CallInfo&) { return Value::undefined(); });
-            method(media, "canPlayType", [this](CallInfo&) { return str(""); }, 1);
+            // (play() of the prelude makes the promise.)
+            method(media, "__play", [this, elementThis](CallInfo& c) { return Value(host.mediaPlay(elementThis(c))); });
+            method(media, "pause", [this, elementThis](CallInfo& c) {
+                host.mediaPause(elementThis(c));
+                return Value::undefined();
+            });
+            method(media, "load", [this, elementThis](CallInfo& c) {
+                host.mediaLoad(elementThis(c));
+                return Value::undefined();
+            });
+            method(media, "canPlayType", [this](CallInfo& c) { return str(host.mediaCanPlay(c.arg(0).toString())); }, 1);
+            for (const char* k : {"videoWidth", "videoHeight"})
+                accessor(elementProtos[atoms.intern("video").data()], k, [this, elementThis, k](CallInfo& c) {
+                    const MediaInfo info = host.mediaInfo(elementThis(c));
+                    return Value(double(k[5] == 'W' ? info.width : info.height));
+                });
         }
         {
             Value& dialog = iface("HTMLDialogElement", {"dialog"});

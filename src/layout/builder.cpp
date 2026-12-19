@@ -424,9 +424,17 @@ private:
             return;
         }
         if (e.hasTag(names::video)) {
-            // Its poster: no frames of the video are drawn.
-            if (const ElementRare* r = e.rareIfExists(); r && r->image && r->image->image) {
+            // The size of the video when it is known, else that of its poster. (The painter takes the frame or the poster.)
+            const ElementRare* r = e.rareIfExists();
+            if (r && r->image && r->image->image)
                 b->image = r->image->image.get();
+            if (r && r->videoWidth > 0) {
+                b->intrinsicWidth = float(r->videoWidth);
+                b->intrinsicHeight = float(r->videoHeight);
+                b->hasIntrinsicSize = true;
+                return;
+            }
+            if (b->image) {
                 b->intrinsicWidth = float(b->image->width);
                 b->intrinsicHeight = float(b->image->height);
                 b->hasIntrinsicSize = true;
@@ -464,8 +472,8 @@ private:
             w = 160;
             h = 16;
         } else if (e.hasTag(names::audio)) {
-            w = 300;
-            h = 54;
+            w = 250;
+            h = 31;
         } else if (e.hasTag(names::canvas)) {
             // The size of its bitmap.
             long cw = 300, ch = 150;

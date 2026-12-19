@@ -588,6 +588,7 @@ void Page::tearDown()
         doc_->window = nullptr;
         doc_->page = nullptr;
     }
+    players_.clear();
     resolver_.reset();
     resolverSheets_.clear();
     animations_.clear();
@@ -1345,8 +1346,16 @@ void Page::watchSubtree(Node& node)
         Element* e = toElement(n);
         if (!e || !e->isHtml())
             continue;
+        if ((e->hasTag(names::video) || e->hasTag(names::audio)) && e->hasAttribute(names::src) && e->attribute(names::preload) != "none" &&
+            !mediaOf(*e, false))
+            mediaLoad(*e);
         if (e->hasTag(names::img) || e->hasTag(names::video)) {
             loadImage(*e);
+        } else if (e->hasTag(names::source)) {
+            // A source for a video or an audio that has none yet.
+            if (Element* media = toElement(e->parent()); media && media->isHtml() && (media->hasTag(names::video) || media->hasTag(names::audio)))
+                if (const Media* m = mediaOf(*media, false); (!m || (!m->player && !m->error)) && media->attribute(names::preload) != "none")
+                    mediaLoad(*media);
         } else if (e->hasTag(names::link)) {
             loadStyleSheet(*e);
         } else if (e->hasTag(names::script)) {
@@ -1600,6 +1609,10 @@ void Page::attributeChanged(Element& element, Atom name, const std::string* oldV
         &element.document() == doc_.get()) {
         // An image loads out of the tree as well (new Image() preloads it).
         loadImage(element);
+    } else if (element.isHtml() && (element.hasTag(names::video) || element.hasTag(names::audio)) && name == names::src &&
+               &element.document() == doc_.get()) {
+        // (Out of the tree as well: new Audio(url).)
+        mediaLoad(element);
     } else if (element.isHtml() && element.hasTag(names::source) &&
                (name == names::srcset || name == names::media || name == names::sizes) &&
                &element.document() == doc_.get() && element.parent()) {
@@ -2629,6 +2642,16 @@ const DisplayList& Page::paint()
             Page* page = frameOf(iframe);
             return page ? &page->paint() : nullptr;
         };
+    options.media = [this](const Element& element) {
+        MediaControlsState state;
+        const MediaInfo info = mediaInfo(const_cast<Element&>(element));
+        state.ready = info.readyState > 0;
+        state.paused = info.paused;
+        state.time = info.time;
+        state.duration = info.duration;
+        state.show = info.paused || (hover_ && (hover_.get() == &element || element.contains(hover_.get())));
+        return state;
+    };
     options.transparentCanvas = parent_ != nullptr;
     options.scrollbarsAlways = platform_.scrollbarsAlwaysShow();
     options.scrollbarOwner = barOwner_.get();

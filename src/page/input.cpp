@@ -271,6 +271,11 @@ void Page::setHover(Element* element)
         p->setState(StateHover, false);
     for (Element* p : entering)
         p->setState(StateHover, true);
+    // The controls of a video that plays show while the pointer is over it.
+    for (const std::vector<Element*>* list : {&leaving, &entering})
+        for (const Element* p : *list)
+            if (p->isHtml() && p->hasTag(names::video) && p->hasAttribute(names::controls))
+                invalidate();
     const std::uint64_t gen = generation_;
     // The pointer events go before the mouse events of the same change.
     if (old && old->isConnected()) {
@@ -638,6 +643,27 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         return;
     }
     setActive(e.get(), true);
+    if (Rect rect; e && e->isHtml() && (e->hasTag(names::video) || e->hasTag(names::audio)) && e->hasAttribute(names::controls) && e->box &&
+                   elementRect(*e, rect)) {
+        // The controls: a press on the track moves in time; a press on the play button, or on the picture of a video,
+        // starts and stops the play.
+        const LayoutBox* mb = e->box;
+        const bool video = e->hasTag(names::video);
+        const MediaControlsLayout c = mediaControlsLayout(rect.x + mb->contentX(), rect.y + mb->contentY(), mb->contentWidth(),
+                                                          mb->contentHeight(), video);
+        const float px = cx + pageScrollX, py = cy + pageScrollY;
+        auto in = [&](const Rect& r) { return px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h; };
+        const MediaInfo info = mediaInfo(*e);
+        if (in(c.track) && info.readyState > 0 && std::isfinite(info.duration)) {
+            mediaSeek(*e, info.duration * double((px - c.track.x) / c.track.w));
+        } else if (video ? !in(c.bar) || in(c.button) : in(c.button)) {
+            if (info.paused)
+                mediaPlay(*e);
+            else
+                mediaPause(*e);
+        }
+        invalidate();
+    }
     Element* focusTarget = nullptr;
     for (Element* p = e.get(); p; p = p->parentElement())
         if (isFocusable(*p)) {

@@ -116,6 +116,7 @@ set(WEBKIT_SOURCES
     src/page/page.cpp
     src/page/input.cpp
     src/page/animations.cpp
+    src/page/media.cpp
     src/webview.cpp
     src/platform/headless.cpp
     ${PROJECT_BINARY_DIR}/generated/ua_css.cpp
@@ -125,6 +126,7 @@ if(APPLE)
     enable_language(OBJCXX)
     list(APPEND WEBKIT_SOURCES
         src/platform/mac/platform_mac.mm
+        src/platform/mac/media_mac.mm
         src/platform/mac/view_mac.mm)
 elseif(WIN32)
     list(APPEND WEBKIT_SOURCES src/platform/windows/platform_windows.cpp)
@@ -144,7 +146,8 @@ target_compile_options(webkit PRIVATE ${WEBKIT_WARNINGS})
 if(APPLE)
     target_compile_options(webkit PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     target_link_libraries(webkit PUBLIC "-framework Cocoa" "-framework CoreText" "-framework CoreGraphics"
-        "-framework ImageIO" "-framework QuartzCore" "-framework IOSurface")
+        "-framework ImageIO" "-framework QuartzCore" "-framework IOSurface" "-framework AVFoundation" "-framework CoreMedia"
+        "-framework CoreVideo" "-framework VideoToolbox")
 endif()
 
 if(WEBKIT_BUILD_TESTS AND BUILD_TESTING)

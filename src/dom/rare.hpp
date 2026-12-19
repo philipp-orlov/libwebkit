@@ -14,6 +14,9 @@ namespace webkit {
 namespace css {
 struct StyleSheet;
 }
+namespace platform {
+class Image;
+}
 struct ImageResource;
 
 struct ElementRare
@@ -42,6 +45,11 @@ struct ElementRare
     const ComputedStyle* barThumbStyle = nullptr;
     const ComputedStyle* barTrackStyle = nullptr;
     const ComputedStyle* barCornerStyle = nullptr;
+
+    // <video>: the frame to draw (null: its poster), and the size of the video when it is known.
+    std::shared_ptr<platform::Image> videoFrame;
+    int videoWidth = 0;
+    int videoHeight = 0;
 
     // <template>: the contents, not in the tree.
     Ref<DocumentFragment> templateContent;

@@ -1184,6 +1184,13 @@ public:
 
     bool scrollbarsAlwaysShow() override { return NSScroller.preferredScrollerStyle == NSScrollerStyleLegacy; }
 
+    std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url,
+                                                   const std::vector<std::pair<std::string, std::string>>& headers) override
+    {
+        return createMacMediaPlayer(url, headers);
+    }
+    std::string canPlayMedia(std::string_view type) override { return canPlayMacMedia(type); }
+
     std::string genericFamily(std::string_view generic) override
     {
         if (generic == "serif")
@@ -1426,7 +1433,8 @@ void drawImage(CGContextRef context, const DisplayList& list, const DisplayItem&
         if (upright) {
             const CGRect device = CGRectApplyAffineTransform(CGRectMake(x, y, w, h), ctm);
             const CGFloat dw = std::round(device.size.width), dh = std::round(device.size.height);
-            if (CGImageRef copy = dw >= 1 && dh >= 1 ? image->scaled(std::size_t(dw), std::size_t(dh)) : nullptr) {
+            // (A frame of a video is drawn once: no copy.)
+            if (CGImageRef copy = dw >= 1 && dh >= 1 && !image->transient ? image->scaled(std::size_t(dw), std::size_t(dh)) : nullptr) {
                 const CGRect snapped = CGRectApplyAffineTransform(CGRectMake(std::round(device.origin.x), std::round(device.origin.y), dw, dh),
                                                                   CGAffineTransformInvert(ctm));
                 x = snapped.origin.x, y = snapped.origin.y, w = snapped.size.width, h = snapped.size.height;
@@ -1940,6 +1948,11 @@ void drawDisplayItems(CGContextRef context, const DisplayList& list, const std::
 }
 
 void drawDisplayList(CGContextRef context, const DisplayList& list) { drawDisplayItems(context, list, list.items); }
+
+std::shared_ptr<Image> makeImage(CGImageRef image)
+{
+    return std::make_shared<MacImage>(image);
+}
 
 Platform& defaultPlatform()
 {

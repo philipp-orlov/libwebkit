@@ -2583,17 +2583,42 @@ hidden(Element.prototype, 'checkVisibility', function checkVisibility(options) {
             enumerable: true,
         });
     }
-    // Nothing is buffered, played or seekable: empty time ranges.
+    // One range from 0: to the end of what is loaded (buffered), to the duration (seekable). played is empty.
     class TimeRanges {
-        constructor(k) { if (k !== key) throw new TypeError('Illegal constructor'); }
-        get length() { return 0; }
-        start(i) { throw new DOMException('The index ' + i + ' is not in the ranges.', 'IndexSizeError'); }
-        end(i) { throw new DOMException('The index ' + i + ' is not in the ranges.', 'IndexSizeError'); }
+        #end;
+        constructor(k, end) { if (k !== key) throw new TypeError('Illegal constructor'); this.#end = end > 0 ? end : 0; }
+        get length() { return this.#end > 0 ? 1 : 0; }
+        start(i) { if (i !== 0 || !this.#end) throw new DOMException('The index ' + i + ' is not in the ranges.', 'IndexSizeError'); return 0; }
+        end(i) { if (i !== 0 || !this.#end) throw new DOMException('The index ' + i + ' is not in the ranges.', 'IndexSizeError'); return this.#end; }
         get [Symbol.toStringTag]() { return 'TimeRanges'; }
     }
     define('TimeRanges', TimeRanges);
+    const rangeEnd = { buffered: (m) => m.__buffered, played: () => 0, seekable: (m) => (m.readyState ? m.duration : 0) };
     for (const prop of ['buffered', 'played', 'seekable'])
-        Object.defineProperty(HTMLMediaElement.prototype, prop, { get() { return new TimeRanges(key); }, configurable: true, enumerable: true });
+        Object.defineProperty(HTMLMediaElement.prototype, prop, { get() { return new TimeRanges(key, rangeEnd[prop](this)); }, configurable: true, enumerable: true });
+    // play(): the promise is done when the play starts; it fails when the file cannot play or a pause comes first.
+    Object.defineProperty(HTMLMediaElement.prototype, 'play', {
+        value: function play() {
+            if (!this.__play()) return Promise.reject(new DOMException('The element has no supported sources.', 'NotSupportedError'));
+            if (this.readyState >= 3) return Promise.resolve();
+            return new Promise((resolve, reject) => {
+                const types = ['playing', 'error', 'pause'];
+                const done = (event) => {
+                    for (const type of types) this.removeEventListener(type, done);
+                    if (event.type === 'playing') resolve();
+                    else if (event.type === 'error') reject(new DOMException('The element has no supported sources.', 'NotSupportedError'));
+                    else reject(new DOMException('The play() request was interrupted by a call to pause().', 'AbortError'));
+                };
+                for (const type of types) this.addEventListener(type, done);
+            });
+        },
+        writable: true, configurable: true, enumerable: true,
+    });
+    for (const [name, value] of Object.entries({ HAVE_NOTHING: 0, HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4,
+                                                 NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3 })) {
+        Object.defineProperty(HTMLMediaElement, name, { value, enumerable: true });
+        Object.defineProperty(HTMLMediaElement.prototype, name, { value, enumerable: true });
+    }
 }
 
 // ------------------------------------------------------------------------------------------- web authentication ---

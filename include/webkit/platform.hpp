@@ -102,6 +102,41 @@ public:
     int height = 0;
     /// The number of frames (animated images draw the first one).
     int frames = 1;
+    /// A frame of a video: the next paint has another image (do not keep a scaled copy).
+    bool transient = false;
+};
+
+// --------------------------------------------------------------------------------------------------- media ---
+
+/// What a media player knows now.
+struct MediaState
+{
+    bool ready = false;   ///< the duration and the size are known, and the player can play
+    bool failed = false;  ///< the file cannot load or is of no kind the system plays
+    bool ended = false;   ///< the play reached the end (until the next seek)
+    bool stalled = false; ///< the play waits for data
+    double duration = 0;  ///< in seconds; infinite for a live stream
+    double time = 0;      ///< in seconds
+    double buffered = 0;  ///< the end of the loaded range that holds `time`, in seconds
+    int width = 0;        ///< of the video, in px; 0 for audio
+    int height = 0;
+};
+
+/// A video or an audio file that the system plays: it loads the file, and plays the sound. The engine asks for the
+/// state and the picture (it does not get calls from the player).
+class MediaPlayer
+{
+public:
+    virtual ~MediaPlayer() = default;
+    virtual MediaState state() = 0;
+    virtual void play() = 0;
+    virtual void pause() = 0;
+    virtual void seek(double seconds) = 0;
+    virtual void setVolume(float volume, bool muted) = 0;
+    virtual void setRate(double rate) = 0;
+    /// The picture of the video for the time now. The same image as long as the frame is the same; null before the
+    /// first frame.
+    virtual std::shared_ptr<Image> frame() = 0;
 };
 
 // ------------------------------------------------------------------------------------------------- drawing ---
@@ -222,6 +257,21 @@ public:
     virtual std::string genericFamily(std::string_view generic) = 0;
     /// The system shows scroll bars at all times, not only during a scroll.
     virtual bool scrollbarsAlwaysShow() { return false; }
+    /// A player for the video or audio file at `url` (http, https or file), paused at the start. The system loads the
+    /// file with these request headers. Null when the platform plays no media.
+    virtual std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url,
+                                                           const std::vector<std::pair<std::string, std::string>>& headers)
+    {
+        (void)url;
+        (void)headers;
+        return nullptr;
+    }
+    /// Can the platform play a file of this MIME type (with its codecs parameter)? "", "maybe" or "probably".
+    virtual std::string canPlayMedia(std::string_view type)
+    {
+        (void)type;
+        return {};
+    }
     /// The pixels of a 2D canvas, transparent black. Null when the platform cannot draw or the size is too large.
     virtual std::unique_ptr<Canvas> createCanvas(int width, int height)
     {

@@ -49,6 +49,18 @@ enum class ConsoleLevel : std::uint8_t
 class Bindings;
 struct Message;
 
+/// The state of a <video> or an <audio> element, as HTMLMediaElement shows it.
+struct MediaInfo
+{
+    bool paused = true, ended = false, seeking = false, muted = false;
+    int readyState = 0;    ///< HAVE_NOTHING 0, HAVE_METADATA 1, HAVE_CURRENT_DATA 2, HAVE_FUTURE_DATA 3, HAVE_ENOUGH_DATA 4
+    int networkState = 0;  ///< NETWORK_EMPTY 0, NETWORK_IDLE 1, NETWORK_LOADING 2, NETWORK_NO_SOURCE 3
+    int error = 0;         ///< the code of its MediaError; 0: none
+    int width = 0, height = 0;
+    double time = 0, duration = 0, volume = 1, rate = 1, buffered = 0;  ///< duration: NaN while it is not known
+    std::string src;       ///< currentSrc
+};
+
 /// What the bindings need from the page that shows the document.
 class ScriptHost
 {
@@ -94,6 +106,27 @@ public:
     virtual void scheduleAnimationFrame() = 0;
     /// A canvas drew: call `Bindings::updateCanvases` before the next paint.
     virtual void canvasChanged() {}
+
+    // Video and audio. Without a player of the platform, an element has no source that plays.
+    virtual MediaInfo mediaInfo(Element&) { return {}; }
+    /// Choose the source again (the src attribute, else the first <source> child of a type that plays) and load it.
+    virtual void mediaLoad(Element&) {}
+    /// False: the element has no source that plays.
+    virtual bool mediaPlay(Element&) { return false; }
+    virtual void mediaPause(Element&) {}
+    virtual void mediaSeek(Element&, double seconds) { (void)seconds; }
+    virtual void mediaSet(Element&, double volume, bool muted, double rate)
+    {
+        (void)volume;
+        (void)muted;
+        (void)rate;
+    }
+    /// "", "maybe" or "probably" for a MIME type.
+    virtual std::string mediaCanPlay(std::string_view type)
+    {
+        (void)type;
+        return {};
+    }
 
     virtual void navigate(const Url& url, bool replace) = 0;
     virtual void reload() = 0;

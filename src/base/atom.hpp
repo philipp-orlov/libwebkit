@@ -100,6 +100,7 @@ AtomTable& staticAtoms();
     X(id, "id") X(class_, "class") X(style_attr, "style") X(href, "href") X(src, "src") X(alt, "alt")                  \
     X(type, "type") X(name, "name") X(value, "value") X(rel, "rel") X(media, "media") X(charset, "charset")            \
     X(as, "as") X(poster, "poster") X(srcdoc, "srcdoc")                                                                \
+    X(muted, "muted") X(autoplay, "autoplay") X(loop, "loop") X(controls, "controls") X(preload, "preload")            \
     X(content, "content") X(http_equiv, "http-equiv") X(width, "width") X(height, "height") X(align, "align")          \
     X(valign, "valign") X(bgcolor, "bgcolor") X(color, "color") X(face, "face") X(size, "size") X(border, "border")    \
     X(cellpadding, "cellpadding") X(cellspacing, "cellspacing") X(colspan, "colspan") X(rowspan, "rowspan")             \

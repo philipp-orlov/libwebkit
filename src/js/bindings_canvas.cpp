@@ -696,6 +696,8 @@ void Bindings::Impl::installCanvas()
                 Canvas2D* cx = contextOf(*e);
                 return cx && cx->canvas ? cx->canvas->snapshot() : nullptr;
             }
+            if (const ElementRare* r = e->rareIfExists(); r && r->videoFrame)
+                return r->videoFrame;  // (a video: the frame it shows)
             if (const ElementRare* r = e->rareIfExists(); r && r->image)
                 return r->image->image;
             return nullptr;

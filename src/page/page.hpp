@@ -134,6 +134,13 @@ public:
     Element* focusedElement() override { return focused_.get(); }
     void scheduleAnimationFrame() override { scheduleFrame(); }
     void canvasChanged() override { invalidate(); }
+    MediaInfo mediaInfo(Element& element) override;
+    void mediaLoad(Element& element) override;
+    bool mediaPlay(Element& element) override;
+    void mediaPause(Element& element) override;
+    void mediaSeek(Element& element, double seconds) override;
+    void mediaSet(Element& element, double volume, bool muted, double rate) override;
+    std::string mediaCanPlay(std::string_view type) override { return platform_.canPlayMedia(type); }
     void navigate(const Url& url, bool replace) override;
     void reload() override;
     void historyGo(int delta) override;
@@ -311,6 +318,30 @@ private:
     std::shared_ptr<WebsiteDataStore> store_;
     Loader loader_;
     std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> sessionStorage_;
+
+    // Video and audio (media.cpp).
+    struct Media
+    {
+        Ref<Element> element;
+        std::unique_ptr<platform::MediaPlayer> player;
+        std::string src;
+        bool paused = true, ended = false, seeking = false, muted = false;
+        bool shown = false;      ///< it played or it moved in time: its frames show, not its poster
+        bool connected = false;  ///< the element was in the document at the last look
+        int readyState = 0, networkState = 0, error = 0;
+        double duration = 0, volume = 1, rate = 1;
+        double seekTarget = 0, seekStart = 0;  ///< the time asked for; when (ms)
+        double lastTimeUpdate = 0;             ///< when the last timeupdate event went (ms)
+        double framesUntil = 0;                ///< look for a new frame until then (ms): after the load and after a seek
+    };
+    std::vector<std::unique_ptr<Media>> players_;
+    bool mediaTimer_ = false;
+    Media* mediaOf(Element& element, bool create);
+    /// Reads the players: new states, events, frames. Runs on a timer while a player loads, plays or seeks.
+    void mediaTick();
+    void scheduleMediaTick(double milliseconds);
+    /// Sends a simple event to the element in a later task.
+    void mediaEvent(Element& element, const char* type);
 
     Ref<Document> doc_;
     std::unique_ptr<Bindings> bindings_;
