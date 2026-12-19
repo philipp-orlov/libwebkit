@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -965,16 +966,31 @@ void* WebView::nativeView()
 
 bool WebView::exportPDF(const std::string& path, float pageWidth, float pageHeight, float margin)
 {
+    const std::string data = exportPDFData(pageWidth, pageHeight, margin);
+    if (data.empty())
+        return false;
+    std::FILE* file = std::fopen(path.c_str(), "wb");
+    if (!file)
+        return false;
+    const bool written = std::fwrite(data.data(), 1, data.size(), file) == data.size();
+    return std::fclose(file) == 0 && written;
+}
+
+std::string WebView::exportPDFData(float pageWidth, float pageHeight, float margin)
+{
     const float viewW = width(), viewH = height(), sx = scrollX(), sy = scrollY(), zoom = pageZoom();
     const float cssW = viewW / zoom, boxW = pageWidth - 2 * margin, boxH = pageHeight - 2 * margin;
     if (boxW <= 0 || boxH <= 0 || cssW <= 0)
-        return false;
-    CFURLRef url = CFURLCreateFromFileSystemRepresentation(nullptr, reinterpret_cast<const UInt8*>(path.c_str()), CFIndex(path.size()), false);
+        return {};
+    CFMutableDataRef bytes = CFDataCreateMutable(nullptr, 0);
+    CGDataConsumerRef consumer = CGDataConsumerCreateWithCFData(bytes);
     const CGRect media = CGRectMake(0, 0, pageWidth, pageHeight);
-    CGContextRef pdf = CGPDFContextCreateWithURL(url, &media, nullptr);
-    CFRelease(url);
-    if (!pdf)
-        return false;
+    CGContextRef pdf = CGPDFContextCreate(consumer, &media, nullptr);
+    CGDataConsumerRelease(consumer);
+    if (!pdf) {
+        CFRelease(bytes);
+        return {};
+    }
     // One display list for the whole page: the view as tall as its content (no scrolling; a fixed box shows once, at
     // the top). The page sees a resize, as in a print preview.
     const float cssH = std::max(contentHeight(), viewH / zoom);
@@ -998,7 +1014,9 @@ bool WebView::exportPDF(const std::string& path, float pageWidth, float pageHeig
     CGContextRelease(pdf);
     setFrame(viewW, viewH);
     scrollTo(sx, sy);
-    return true;
+    std::string out(reinterpret_cast<const char*>(CFDataGetBytePtr(bytes)), std::size_t(CFDataGetLength(bytes)));
+    CFRelease(bytes);
+    return out;
 }
 
 void* makeNativeView(ViewPage& page, float width, float height)

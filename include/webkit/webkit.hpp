@@ -824,6 +824,8 @@ public:
     /// The whole page as a PDF file: pages of pageWidth x pageHeight points, with a margin, and the page scaled to the
     /// width between the margins (never up). False when the file cannot be written.
     bool exportPDF(const std::string& path, float pageWidth = 612, float pageHeight = 792, float margin = 36);
+    /// The same PDF as bytes (for a process that cannot write files). Empty when there is no room between the margins.
+    std::string exportPDFData(float pageWidth = 612, float pageHeight = 792, float margin = 36);
 #endif
 #if defined(__APPLE__) || defined(_WIN32)
     /// The NSView (an object of the class WebKitView) that shows this view, made at the first call. On Windows: the

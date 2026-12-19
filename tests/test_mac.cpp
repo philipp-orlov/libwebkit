@@ -719,6 +719,19 @@ int main()
         }
         std::remove(path.c_str());
         CHECK(!v.exportPDF("/nonexistent-folder/x.pdf", 612, 792, 36));
+        // The same PDF as bytes (for a process with no files).
+        const std::string data = v.exportPDFData(612, 792, 36);
+        CHECK(data.rfind("%PDF", 0) == 0);
+        CFDataRef bytes = CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(data.data()), CFIndex(data.size()));
+        CGDataProviderRef provider = CGDataProviderCreateWithCFData(bytes);
+        CGPDFDocumentRef fromData = CGPDFDocumentCreateWithProvider(provider);
+        CHECK(fromData != nullptr && CGPDFDocumentGetNumberOfPages(fromData) == 3);
+        if (fromData)
+            CGPDFDocumentRelease(fromData);
+        CGDataProviderRelease(provider);
+        CFRelease(bytes);
+        CHECK(v.width() == 1080 && v.height() == 600 && v.scrollY() == 500);
+        CHECK(v.exportPDFData(612, 792, 400).empty());  // (no room between the margins)
     }
     return check::finish("mac");
 }
