@@ -106,6 +106,7 @@ input[type=radio i] { border-radius: 50%; }
 input[type=submit i], input[type=button i], input[type=reset i], button { background-color: ButtonFace; color: ButtonText;
   border: 2px outset ButtonFace; padding: 0 6px 1px; text-align: center; cursor: default; width: auto; box-sizing: border-box; }
 input[type=search i] { box-sizing: border-box; }
+input[type=date i], input[type=time i], input[type=datetime-local i] { font-variant-numeric: tabular-nums; font-feature-settings: "ss03"; }
 input[type=image i] { width: auto; border: none; padding: 0; }
 input[type=range i], input[type=file i] { width: auto; }
 input[type=file i] { border: none; padding: 0; background-color: transparent; cursor: default; }

@@ -1199,6 +1199,35 @@ public:
 
     bool scrollbarsAlwaysShow() override { return NSScroller.preferredScrollerStyle == NSScrollerStyleLegacy; }
 
+    MacPlatform()
+    {
+        DateFormat& format = dateFormat;
+        // (The region without the user's own formats, such as a 24-hour clock in the United States: as Safari does.)
+        NSLocale* locale = [NSLocale localeWithLocaleIdentifier:NSLocale.currentLocale.localeIdentifier];
+        if (NSString* date = [NSDateFormatter dateFormatFromTemplate:@"ddMMyyyy" options:0 locale:locale])
+            format.date = date.UTF8String;
+        if (NSString* time = [NSDateFormatter dateFormatFromTemplate:@"jmm" options:0 locale:locale]) {
+            // ("h:mm a", or "a h:mm": the word for the half of the day, and what is between it and the time.)
+            const NSRange word = [time rangeOfString:@"a"];
+            format.hour12 = word.location != NSNotFound;
+            if (format.hour12) {
+                NSDateFormatter* names = [[NSDateFormatter alloc] init];
+                names.locale = locale;
+                format.am = names.AMSymbol.UTF8String;
+                format.pm = names.PMSymbol.UTF8String;
+                format.wordFirst = word.location == 0;
+                const NSRange digits = [time rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"hHm"]
+                                                             options:format.wordFirst ? 0 : NSBackwardsSearch];
+                if (digits.location != NSNotFound)
+                    format.wordSpace = (format.wordFirst ? [time substringWithRange:NSMakeRange(1, digits.location - 1)]
+                                                         : [time substringWithRange:NSMakeRange(digits.location + 1, word.location - digits.location - 1)])
+                                           .UTF8String;
+            }
+        }
+        if (NSString* both = [NSDateFormatter dateFormatFromTemplate:@"ddMMyyyy jmm" options:0 locale:locale])
+            format.comma = [both containsString:@","];
+    }
+
     std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url,
                                                    const std::vector<std::pair<std::string, std::string>>& headers) override
     {

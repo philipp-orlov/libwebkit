@@ -244,6 +244,17 @@ public:
 
 // ------------------------------------------------------------------------------------------------ platform ---
 
+/// How a date or time field shows its value: the formats of the user's region.
+struct DateFormat
+{
+    std::string date = "MM/dd/yyyy";  ///< the parts dd, MM and yyyy in their order, with the characters between them
+    bool hour12 = true;               ///< the time has 12 hours with AM and PM; false: 24 hours
+    std::string am = "AM", pm = "PM"; ///< the words for the two halves of the day
+    bool wordFirst = false;           ///< that word is before the hours (Korean); false: after the minutes
+    std::string wordSpace = "\xE2\x80\xAF";  ///< between that word and the time (a narrow no-break space)
+    bool comma = true;                ///< a date and a time have ", " between them; false: a space
+};
+
 class Platform
 {
 public:
@@ -259,6 +270,9 @@ public:
     virtual std::string genericFamily(std::string_view generic) = 0;
     /// The system shows scroll bars at all times, not only during a scroll.
     virtual bool scrollbarsAlwaysShow() { return false; }
+    /// The formats of date and time fields (the default: those of the United States). A platform sets it from the
+    /// user's region.
+    DateFormat dateFormat;
     /// A player for the video or audio file at `url` (http, https or file), paused at the start. The system loads the
     /// file with these request headers. Null when the platform plays no media.
     virtual std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url,

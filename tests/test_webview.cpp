@@ -627,6 +627,27 @@ int main()
         CHECK_EQ(eval(view, "document.body.innerHTML = '<input type=date id=dw1 value=2026-03-09 style=\"font-size:10px\">"
                             "<input id=dw2 style=\"font-size:10px\">'; [dw1.offsetWidth, dw1.offsetHeight - dw2.offsetHeight].join()"),
                  std::string("\"72,4\""));
+        // Date and time fields show the formats of the user's region (here day.month.year, 24 hours, a space between
+        // the date and the time): the text, and the room of the parts (a character is 5px wide here).
+        {
+            platform::Platform& p = platform::headlessPlatform();
+            const platform::DateFormat usual = p.dateFormat;
+            p.dateFormat.date = "dd.MM.yyyy";
+            p.dateFormat.hour12 = false;
+            p.dateFormat.comma = false;
+            CHECK_EQ(eval(view, "document.body.innerHTML = '<input type=date id=dl1 value=2026-03-09 style=\"font-size:10px\">"
+                                "<input type=time id=dl2 value=14:05 style=\"font-size:10px\">"
+                                "<input type=datetime-local id=dl3 value=2026-03-09T14:05 style=\"font-size:10px\">';"
+                                "[dl1.offsetWidth, dl2.offsetWidth, dl3.offsetWidth].join()"),
+                     std::string("\"72,45,104\""));
+            CHECK(view.displayList().text.find("09.03.2026 14:05") != std::string::npos);
+            p.dateFormat = usual;
+            CHECK_EQ(eval(view, "document.body.innerHTML = '<input type=time id=dl4 value=14:05 style=\"font-size:10px\">"
+                                "<input type=datetime-local id=dl5 value=2026-03-09T14:05:09 style=\"font-size:10px\">';"
+                                "[dl4.offsetWidth, dl5.offsetWidth].join()"),
+                     std::string("\"62,144\""));
+            CHECK(view.displayList().text.find("03/09/2026, 02:05:09\xE2\x80\xAFPM") != std::string::npos);
+        }
         // A list box (a select with a size above 1, or with multiple) shows its rows: the widest option and 21px wide.
         CHECK_EQ(eval(view, "document.body.innerHTML = '<select id=lb1 size=3 style=\"font-size:10px\"><option>aa</option><option>aaaaaa</option></select>"
                             "<select id=lb2 multiple style=\"font-size:10px\"><option>aa</option></select><input id=lb3 style=\"font-size:10px\">';"

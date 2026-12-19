@@ -143,9 +143,10 @@ std::string controlValue(const Element& e)
     return std::string(e.attribute(names::value));
 }
 
-// What a date or time field shows for `value` ("2026-03-09", "14:05", "2026-03-09T14:05"): the date as month/day/year
-// and the time with AM or PM. An empty field shows today and 12:30 PM as a placeholder. A value of another form: as it is.
-static std::string dateTimeLabel(std::string_view type, const std::string& value, bool& placeholder)
+// What a date or time field shows for `value` ("2026-03-09", "14:05", "2026-03-09T14:05"): the date and the time in
+// the formats of the user's region (month/day/year and AM or PM in the United States). An empty field shows today and
+// 12:30 as a placeholder. A value of another form: as it is.
+static std::string dateTimeLabel(std::string_view type, const std::string& value, bool& placeholder, const platform::DateFormat& format)
 {
     auto digits = [&](std::size_t at, std::size_t n) {
         if (at + n > value.size())
@@ -159,21 +160,45 @@ static std::string dateTimeLabel(std::string_view type, const std::string& value
         return v;
     };
     auto two = [](int v) { return std::string(1, char('0' + v / 10)) + char('0' + v % 10); };
+    // The parts of the date in the order and with the separators of the format ("dd.MM.yyyy").
+    auto dateText = [&](int y, int m, int d) {
+        std::string out;
+        for (std::size_t i = 0; i < format.date.size(); ++i) {
+            const char ch = format.date[i];
+            if (ch == 'd' || ch == 'M' || ch == 'y') {
+                if (i == 0 || format.date[i - 1] != ch)
+                    out += ch == 'd' ? two(d) : ch == 'M' ? two(m) : two(y / 100) + two(y % 100);
+            } else if (ch != '\'') {
+                out += ch;
+            }
+        }
+        return out;
+    };
+    auto timeText = [&](int h, int m) {
+        return format.hour12 ? two(h % 12 ? h % 12 : 12) + ":" + two(m) : two(h) + ":" + two(m);
+    };
+    // The time with the word for its half of the day ("02:05 PM"), when the format has 12 hours.
+    auto withWord = [&](const std::string& time, bool am) {
+        if (!format.hour12)
+            return time;
+        const std::string& word = am ? format.am : format.pm;
+        return format.wordFirst ? word + format.wordSpace + time : time + format.wordSpace + word;
+    };
     // The date at 0 and the time at `at`, or an empty string.
     auto date = [&]() {
         const int y = digits(0, 4), m = digits(5, 2), d = digits(8, 2);
         if (y < 0 || m < 1 || m > 12 || d < 1 || d > 31 || value[4] != '-' || value[7] != '-')
             return std::string();
-        return two(m) + "/" + two(d) + "/" + value.substr(0, 4);
+        return dateText(y, m, d);
     };
     auto time = [&](std::size_t at) {
         const int h = digits(at, 2), m = digits(at + 3, 2);
         if (h < 0 || h > 23 || m < 0 || m > 59 || value[at + 2] != ':')
             return std::string();
-        std::string out = two(h % 12 ? h % 12 : 12) + ":" + two(m);
+        std::string out = timeText(h, m);
         if (const int s = digits(at + 6, 2); s >= 0 && s <= 59 && value[at + 5] == ':')
             out += ":" + two(s);
-        return out + (h < 12 ? " AM" : " PM");
+        return withWord(out, h < 12);
     };
     const bool hasDate = type != "time", hasTime = type != "date";
     if (value.empty()) {
@@ -182,17 +207,17 @@ static std::string dateTimeLabel(std::string_view type, const std::string& value
         if (hasDate) {
             const std::time_t now = std::time(nullptr);
             const std::tm* t = std::localtime(&now);
-            out = two(t->tm_mon + 1) + "/" + two(t->tm_mday) + "/" + std::to_string(t->tm_year + 1900);
+            out = dateText(t->tm_year + 1900, t->tm_mon + 1, t->tm_mday);
         }
         if (hasTime)
-            out += std::string(hasDate ? ", " : "") + "12:30 PM";
+            out += std::string(hasDate ? (format.comma ? ", " : " ") : "") + withWord("12:30", false);
         return out;
     }
     const std::string d = hasDate ? date() : std::string();
     const std::string t = hasTime ? time(hasDate ? 11 : 0) : std::string();
     if ((hasDate && d.empty()) || (hasTime && t.empty()) || (hasDate && hasTime && value[10] != 'T'))
         return value;
-    return hasDate && hasTime ? d + ", " + t : d + t;
+    return hasDate && hasTime ? d + (format.comma ? ", " : " ") + t : d + t;
 }
 
 std::string ordinalText(int ordinal, ListStyleType type);
@@ -656,7 +681,7 @@ private:
                 placeholder = true;
             }
             if (type == "date" || type == "time" || type == "datetime-local")
-                text = dateTimeLabel(type, text, placeholder);
+                text = dateTimeLabel(type, text, placeholder, ctx_.platform.dateFormat);
         }
         // (An empty field still has its line: a zero-width space holds it.)
         if (text.empty())

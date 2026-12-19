@@ -301,14 +301,52 @@ float textControlWidth(LayoutContext& ctx, const LayoutBox* b)
     if (const std::string_view type = e.attribute(names::type);
         b->control == Control::TextField && font &&
         (equalsIgnoringCase(type, "date") || equalsIgnoringCase(type, "time") || equalsIgnoringCase(type, "datetime-local"))) {
-        // A date or time field: the room of its parts (digits, separators, AM or PM), each with 1px on its sides.
+        // A date or time field: the room of its parts (digits, AM or PM), each with 1px on its sides, of the text
+        // between them, and 2px at the end. The values are those of Safari.
         auto w = [&](std::string_view t) { return measureText(*font, t, *b->style); };
-        const float digit = w("0");
-        const float date = 8 * digit + 2 * w("/") + 8;
-        float time = 4 * digit + w(":") + w(" ") + w("PM") + 6.5f;
-        if (b->first && b->first->kind == BoxKind::Text && b->first->textLength == 11 && !equalsIgnoringCase(type, "date"))
-            time += w(":") + 2 * digit + 2;  // (with seconds: "08:08:08 AM")
-        return equalsIgnoringCase(type, "date") ? date : equalsIgnoringCase(type, "time") ? time : date + time + w(",") + 1;
+        // (A digit has the room of the widest one.)
+        float digit = 0;
+        for (char ch = '0'; ch <= '9'; ++ch)
+            digit = std::max(digit, w(std::string_view(&ch, 1)));
+        // (Text between parts: a space at its end takes 1px less, and text of spaces only 2px less.)
+        auto between = [&](const std::string& t) {
+            if (t.empty())
+                return 0.f;
+            return w(t) - (t.find_first_not_of(' ') == std::string::npos ? 2 : t.back() == ' ' ? 1 : 0);
+        };
+        // (The formats of the user's region: the separators of the date, 12 or 24 hours.)
+        const platform::DateFormat& format = ctx.platform.dateFormat;
+        const bool hasDate = !equalsIgnoringCase(type, "time"), hasTime = !equalsIgnoringCase(type, "date");
+        float width = 2;
+        std::string text;  // the text after the last part
+        if (hasDate) {
+            width += 8 * digit + 6;
+            for (std::size_t i = 0; i < format.date.size(); ++i) {
+                const char ch = format.date[i];
+                if (ch != 'd' && ch != 'M' && ch != 'y') {
+                    if (ch != '\'')
+                        text += ch;
+                } else if (!text.empty()) {
+                    width += between(text);
+                    text.clear();
+                }
+            }
+        }
+        if (hasDate && hasTime)
+            text += format.comma ? ", " : " ";
+        width += between(text);
+        if (hasTime) {
+            width += 4 * digit + 4 + w(":");
+            if (format.hour12)
+                width += between(format.wordSpace) + std::max(w(format.am), w(format.pm)) + 2;
+            // (With seconds, "08:08:08 AM": the text has two colons.)
+            if (b->first && b->first->kind == BoxKind::Text) {
+                const std::string_view shown(b->first->text, b->first->textLength);
+                if (std::count(shown.begin(), shown.end(), ':') == 2)
+                    width += w(":") + 2 * digit + 2;
+            }
+        }
+        return width;
     }
     const float avg = font ? font->metrics.avgCharWidth : b->style->fontSize * 0.5f;
     if (b->control == Control::TextArea)
