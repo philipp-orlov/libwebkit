@@ -29,6 +29,10 @@ std::string historyPageHtml(bool dark);
 std::string errorPageHtml(const webkit::Error& error, bool dark);
 std::string sourcePageHtml(const std::string& url, const std::string& source);
 
+/// The folder of the data of the browser: ~/Library/Application Support/Motor. It holds the history, the bookmarks,
+/// the icons, and the website data of the engine (WebsiteData).
+NSURL* dataFolder();
+
 /// Posted when the bookmarks changed.
 extern NSNotificationName const BrowserBookmarksChanged;
 

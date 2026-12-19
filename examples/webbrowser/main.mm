@@ -403,6 +403,7 @@ static NSMenuItem* addItem(NSMenu* menu, NSString* title, SEL action, NSString* 
 int main(int argc, const char* argv[])
 {
     @autoreleasepool {
+        dataFolder();  // (before the website data store, which is in this folder: the first start moves the old folder)
         NSApplication* app = NSApplication.sharedApplication;
         app.activationPolicy = NSApplicationActivationPolicyRegular;
         NSWindow.allowsAutomaticWindowTabbing = NO;

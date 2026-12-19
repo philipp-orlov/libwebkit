@@ -134,6 +134,25 @@ static NSString* typedForm(NSString* url)
 
 // --------------------------------------------------------------------------------------------- data ---
 
+NSURL* dataFolder()
+{
+    static NSURL* folder = [] {
+        NSFileManager* files = NSFileManager.defaultManager;
+        NSURL* support = [files URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+        NSURL* motor = [support URLByAppendingPathComponent:@"Motor" isDirectory:YES];
+        // The first start with the new name: the data and the settings of "WebBrowser" (the name before) move over.
+        NSURL* old = [support URLByAppendingPathComponent:@"WebBrowser" isDirectory:YES];
+        if (![files fileExistsAtPath:motor.path] && [files fileExistsAtPath:old.path] && [files moveItemAtURL:old toURL:motor error:nil])
+            for (NSString* key in [NSUserDefaults.standardUserDefaults persistentDomainForName:@"net.gotcf.webbrowser"])
+                [NSUserDefaults.standardUserDefaults
+                    setObject:[NSUserDefaults.standardUserDefaults persistentDomainForName:@"net.gotcf.webbrowser"][key]
+                       forKey:key];
+        [files createDirectoryAtURL:motor withIntermediateDirectories:YES attributes:nil error:nil];
+        return motor;
+    }();
+    return folder;
+}
+
 @implementation BrowserData {
     NSMutableArray<NSDictionary*>* _history;
     NSMutableArray<NSDictionary*>* _bookmarks;
@@ -152,9 +171,7 @@ static NSString* typedForm(NSString* url)
     self = [super init];
     if (!self)
         return nil;
-    NSURL* support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
-    _folder = [support URLByAppendingPathComponent:@"WebBrowser" isDirectory:YES];
-    [NSFileManager.defaultManager createDirectoryAtURL:_folder withIntermediateDirectories:YES attributes:nil error:nil];
+    _folder = dataFolder();
     _history = [[NSArray arrayWithContentsOfURL:[_folder URLByAppendingPathComponent:@"History.plist"]] mutableCopy] ?: [NSMutableArray array];
     _bookmarks = [[NSArray arrayWithContentsOfURL:[_folder URLByAppendingPathComponent:@"Bookmarks.plist"]] mutableCopy];
     if (!_bookmarks)
@@ -331,8 +348,7 @@ static NSString* typedForm(NSString* url)
 /// The file of the icon of a site: the icons stay from one run of the browser to the next.
 + (NSURL*)fileForHost:(NSString*)host
 {
-    NSURL* support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL* folder = [support URLByAppendingPathComponent:@"WebBrowser/Icons" isDirectory:YES];
+    NSURL* folder = [dataFolder() URLByAppendingPathComponent:@"Icons" isDirectory:YES];
     [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
     return [folder URLByAppendingPathComponent:[host stringByReplacingOccurrencesOfString:@"/" withString:@"_"]];
 }

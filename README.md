@@ -117,7 +117,7 @@ config.userContentController->addScriptMessageHandler(&handler, "native");
 - **Tabs.** A window has its own tab bar, which shows when the window has two or more tabs. A tab shows the icon and the title of its page. A drag moves a tab. A click on a link with Command opens the link in a new tab.
 - **Start page.** A new tab shows the favorites and the sites with the most visits.
 - **Bars.** The View menu shows or hides the favorites bar and the status bar. Find (Command-F) shows a bar with the count of the matches.
-- **History and bookmarks.** The application keeps them in `~/Library/Application Support/WebBrowser`. A private window keeps no history and uses a website data store in memory.
+- **History and bookmarks.** The application keeps them in `~/Library/Application Support/Motor`. A private window keeps no history and uses a website data store in memory.
 - **Settings.** The homepage, the page of a new window, and the search engine.
 
 Start it with addresses to open them in tabs:
