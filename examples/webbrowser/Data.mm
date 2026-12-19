@@ -36,6 +36,7 @@ bool isDark(NSAppearance* appearance)
 
 const char* const kStartURL = "about:start";
 const char* const kHistoryURL = "about:history";
+const char* const kHttpWarningURL = "about:http-warning";
 NSNotificationName const BrowserBookmarksChanged = @"BrowserBookmarksChanged";
 
 NSArray<NSArray<NSString*>*>* searchEngines()
@@ -86,6 +87,32 @@ std::string urlForInput(std::string text)
     NSString* q = [ns(text) stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet];
     q = [[q stringByReplacingOccurrencesOfString:@"&" withString:@"%26"] stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
     return str(searchEngine()[1]) + str(q);
+}
+
+bool needsHttpsFirst(const std::string& url)
+{
+    if (url.rfind("http://", 0) != 0)
+        return false;
+    std::string host = str([NSURL URLWithString:ns(url)].host.lowercaseString);
+    if (host.empty() || host == "localhost" || (host.size() > 10 && host.compare(host.size() - 10, 10, ".localhost") == 0))
+        return false;
+    if (host.find(':') != std::string::npos)  // IPv6: this computer, unique local (fc00::/7), link local (fe80::/10)
+        return !(host == "::1" || host.rfind("fc", 0) == 0 || host.rfind("fd", 0) == 0 || host.rfind("fe8", 0) == 0 ||
+                 host.rfind("fe9", 0) == 0 || host.rfind("fea", 0) == 0 || host.rfind("feb", 0) == 0);
+    int a = 0, b = 0, c = 0, d = 0;
+    char end = 0;
+    if (std::sscanf(host.c_str(), "%d.%d.%d.%d%c", &a, &b, &c, &d, &end) == 4)  // IPv4: 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16
+        return !(a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254));
+    return true;
+}
+
+std::string httpsAddress(const std::string& url)
+{
+    NSURLComponents* parts = [NSURLComponents componentsWithString:ns(url)];
+    parts.scheme = @"https";
+    if (parts.port.intValue == 80)
+        parts.port = nil;
+    return str(parts.string);
 }
 
 NSString* downloadFileName(const URLResponse& response)
@@ -572,6 +599,31 @@ std::string errorPageHtml(const Error& error, bool dark)
     if (!sentence.empty())
         html += " " + sentence;
     return html + "</p></main></body></html>";
+}
+
+std::string httpWarningHtml(const std::string& url, const std::string& token, bool dark)
+{
+    const Palette p = palette(dark);
+    const std::string host = str([NSURL URLWithString:ns(url)].host);
+    // (No script element: Back and Forward write this page again as innerHTML, which runs none.)
+    const std::string post = "window.webkit.messageHandlers.motor.postMessage({action:'%',token:'" + escapeHtml(token) + "'})";
+    auto button = [&](const char* action, const char* label, const char* kind) {
+        std::string call = post;
+        call.replace(call.find('%'), 1, action);
+        return std::string("<button class=") + kind + " onclick=\"" + call + "\">" + label + "</button>";
+    };
+    std::string html = pageHead("Not Secure", dark,
+                                std::string("main{max-width:560px;margin:22vh auto 0;padding:0 32px;text-align:center;color:") + p.secondary +
+                                    "}h1{font-size:24px;font-weight:700;margin:0 0 12px;color:" + p.text +
+                                    "}p{font-size:14px;line-height:1.5;margin:0 0 22px;overflow-wrap:anywhere}"
+                                    "button{font:13px -apple-system,'Helvetica Neue',Helvetica,sans-serif;padding:6px 16px;margin:0 5px;"
+                                    "border-radius:7px;border:1px solid " + p.secondary + ";background:" + p.panel + ";color:" + p.text +
+                                    "}button.main{background:" + p.link + ";border-color:" + p.link + ";color:#fff}");
+    html += "<main><h1>This Site Is Not Secure</h1><p>The site \xE2\x80\x9C" + escapeHtml(host) +
+            "\xE2\x80\x9D does not support a secure connection. Other people on the network can read and change what you send and "
+            "receive.</p>" +
+            button("back", "Go Back", "main") + button("continue", "Continue to HTTP Site", "plain");
+    return html + "</main></body></html>";
 }
 
 std::string sourcePageHtml(const std::string& url, const std::string& source)

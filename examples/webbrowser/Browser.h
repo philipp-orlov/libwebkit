@@ -16,6 +16,11 @@ bool isDark(NSAppearance* appearance);
 
 /// What the address field holds, as a URL: a URL, a host name, or words to search for.
 std::string urlForInput(std::string text);
+/// HTTPS first: true for an http address whose host is not this computer (localhost) and not a private numeric
+/// address. The browser tries such an address with https, and asks before it uses http.
+bool needsHttpsFirst(const std::string& url);
+/// The https address for an http address (port 80 becomes the default port).
+std::string httpsAddress(const std::string& url);
 /// The name of the file for a download: from Content-Disposition, else from the address. It is one name, never a path.
 NSString* downloadFileName(const webkit::URLResponse& response);
 /// The host of a URL without "www." ("example.com"); the last path component of a file; empty when it has none.
@@ -24,9 +29,13 @@ NSString* displayHost(NSString* url);
 // The pages that the browser makes itself.
 extern const char* const kStartURL;    // "about:start"
 extern const char* const kHistoryURL;  // "about:history"
+extern const char* const kHttpWarningURL;  // "about:http-warning"
 std::string startPageHtml(bool dark, bool privateBrowsing);
 std::string historyPageHtml(bool dark);
 std::string errorPageHtml(const webkit::Error& error, bool dark);
+/// The page that asks before the browser uses http for `url`. Its buttons post {action, token} to the script message
+/// handler "motor": action is "back" or "continue".
+std::string httpWarningHtml(const std::string& url, const std::string& token, bool dark);
 std::string sourcePageHtml(const std::string& url, const std::string& source);
 
 /// The folder of the data of the browser: ~/Library/Application Support/Motor. It holds the history, the bookmarks,

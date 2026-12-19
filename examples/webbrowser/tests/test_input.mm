@@ -44,6 +44,18 @@ int main()
         CHECK_EQ(urlForInput("about:history"), std::string("about:history"));
         CHECK_EQ(urlForInput("   "), std::string());
 
+        // HTTPS first: an http address of a host that is not this computer and not a private numeric address.
+        for (const char* url : {"http://example.com/", "http://example.com:8080/x", "http://8.8.8.8/", "http://172.32.0.1/", "http://localhost.example.com/",
+                                "http://[2001:db8::1]/", "http://printer.local/"})
+            CHECK_EQ(std::string(url) + (needsHttpsFirst(url) ? " yes" : " no"), std::string(url) + " yes");
+        for (const char* url : {"https://example.com/", "http://localhost/", "http://localhost:8080/x", "http://app.localhost/", "http://127.0.0.1:3000/",
+                                "http://10.1.2.3/", "http://172.16.0.1/", "http://172.31.255.255/", "http://192.168.1.50/", "http://169.254.1.1/",
+                                "http://[::1]:8080/", "http://[fe80::1]/", "http://[fd00::1]/", "file:///tmp/x.html", "about:start", "ftp://example.com/", ""})
+            CHECK_EQ(std::string(url) + (needsHttpsFirst(url) ? " yes" : " no"), std::string(url) + " no");
+        CHECK_EQ(httpsAddress("http://example.com/a?b=c#d"), std::string("https://example.com/a?b=c#d"));
+        CHECK_EQ(httpsAddress("http://example.com:80/a"), std::string("https://example.com/a"));
+        CHECK_EQ(httpsAddress("http://example.com:8080/a"), std::string("https://example.com:8080/a"));
+
         // The name of a download: from the header, else from the address; never a path.
         CHECK_EQ(str(downloadFileName(response("https://a.test/files/report.pdf"))), std::string("report.pdf"));
         CHECK_EQ(str(downloadFileName(response("https://a.test/get", "attachment; filename=\"../../x.sh\""))), std::string("x.sh"));

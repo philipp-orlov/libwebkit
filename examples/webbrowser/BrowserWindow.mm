@@ -23,10 +23,18 @@ using namespace webkit;
 - (void)tabFinished:(BrowserTab*)tab;
 - (void)tab:(BrowserTab*)tab failed:(const Error&)error;
 - (void)tab:(BrowserTab*)tab hovers:(NSString*)url;
+- (void)pageMessage:(const ScriptMessage&)message;
 - (WebView*)tab:(BrowserTab*)tab opensWithConfiguration:(const WebViewConfiguration&)configuration;
 - (void)closeTab:(BrowserTab*)tab;
 - (NSView*)webContentView;
 @end
+
+/// The hosts that the user allowed with http ("Continue to HTTP Site"), for this run of the application.
+static NSMutableSet<NSString*>* httpHosts()
+{
+    static NSMutableSet<NSString*>* hosts = [NSMutableSet set];
+    return hosts;
+}
 
 /// Run an alert as a sheet of the window and wait for its answer (the page's script waits for it).
 static NSModalResponse runAlert(NSAlert* alert, NSWindow* window)
@@ -51,6 +59,7 @@ struct TabHost final : NavigationDelegate, UIDelegate, WebViewHost
 
     WebView view;
     __weak BrowserTab* tab = nil;
+    bool httpsAttempt = false;  ///< the load that starts now is the https attempt for an http address: the fallback stays
 
     // NavigationDelegate.
     void decidePolicyForNavigationAction(WebView&, const NavigationAction& action,
@@ -89,12 +98,16 @@ struct TabHost final : NavigationDelegate, UIDelegate, WebViewHost
 @property(nonatomic, strong) NSImage* icon;
 @property(nonatomic, copy) NSString* hoverURL;    ///< the link under the pointer
 @property(nonatomic, copy) NSString* pendingURL;  ///< the address asked for, shown until the page commits
-@property(nonatomic, copy) NSString* httpFallback;  ///< the http address to try when a typed address fails with https
+@property(nonatomic, copy) NSString* httpFallback;  ///< the http address to ask about when the load with https fails
+@property(nonatomic, copy) NSString* httpWarningURL;    ///< the http address of the warning page of this tab
+@property(nonatomic, copy) NSString* httpWarningToken;  ///< what the buttons of that warning page send
 @property(nonatomic) BOOL madePage;               ///< the load in progress is a page of the browser, with its content
 @property(nonatomic) BOOL errorLoading;           ///< the load in progress is the page of an error
 @property(nonatomic) BOOL showsError;             ///< the page is the page of an error: it is no visit
 - (instancetype)initWithConfiguration:(const WebViewConfiguration&)configuration;
 - (WebView&)webView;
+/// HTTPS first: load the https address for the http address of `request`, and keep the http address as the fallback.
+- (void)loadHttpsFirst:(const URLRequest&)request;
 - (NSView*)view;
 - (NSString*)url;    ///< empty for the start page
 - (NSString*)title;
@@ -130,9 +143,22 @@ struct TabHost final : NavigationDelegate, UIDelegate, WebViewHost
 - (WebView&)webView { return _host->view; }
 - (NSView*)view { return _view; }
 
+- (void)loadHttpsFirst:(const URLRequest&)request
+{
+    URLRequest secure = request;
+    secure.url = httpsAddress(request.url);
+    self.httpFallback = ns(request.url);
+    self.pendingURL = ns(secure.url);
+    _host->httpsAttempt = true;
+    _host->view.load(secure);
+    _host->httpsAttempt = false;
+}
+
 - (NSString*)url
 {
     const std::string url = _host->view.url();
+    if (url == kHttpWarningURL)
+        return _httpWarningURL ?: @"";  // (the address that the page asks about)
     return url == kStartURL || url == "about:blank" ? @"" : ns(url);
 }
 
@@ -163,15 +189,35 @@ struct TabHost final : NavigationDelegate, UIDelegate, WebViewHost
 namespace {
 
 /// A page that the browser makes itself. It can hold the history: a web page must not open it.
-bool isBrowserPage(const std::string& url) { return url == kStartURL || url == kHistoryURL || url == "about:source"; }
+bool isBrowserPage(const std::string& url)
+{
+    return url == kStartURL || url == kHistoryURL || url == kHttpWarningURL || url == "about:source";
+}
 
 void TabHost::decidePolicyForNavigationAction(WebView&, const NavigationAction& action,
                                               std::function<void(NavigationActionPolicy)> decision)
 {
     // The browser opens its pages with loadHTMLString, which asks for no decision. So a request for one of them comes
     // from Back or Forward, or from a web page (a link, `location`): only the first can go on.
-    const bool allowed = !isBrowserPage(action.request.url) || action.navigationType == NavigationType::BackForward;
-    decision(allowed ? NavigationActionPolicy::Allow : NavigationActionPolicy::Cancel);
+    const std::string& url = action.request.url;
+    if (isBrowserPage(url) && action.navigationType != NavigationType::BackForward) {
+        decision(NavigationActionPolicy::Cancel);
+        return;
+    }
+    BrowserTab* t = tab;
+    // HTTPS first: no http request goes to a host before the load with https failed and the user said "continue".
+    if (needsHttpsFirst(url) && ![httpHosts() containsObject:[NSURL URLWithString:ns(url)].host.lowercaseString]) {
+        decision(NavigationActionPolicy::Cancel);
+        const URLRequest request = action.request;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [t loadHttpsFirst:request];
+            [t.controller tabChanged:t];
+        });
+        return;
+    }
+    if (!httpsAttempt)
+        t.httpFallback = nil;
+    decision(NavigationActionPolicy::Allow);
 }
 
 void TabHost::didStartProvisionalNavigation(WebView&, const Navigation&) { [tab.controller tabChanged:tab]; }
@@ -488,6 +534,7 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
     NSTextField* _status;
     NSPopover* _downloadsPopover;
     NSMenu* _pageMenu;
+    std::unique_ptr<ScriptMessageHandler> _messages;  // the handler "motor" of the pages that the browser makes
 }
 
 - (instancetype)initPrivate:(BOOL)privateBrowsing
@@ -503,6 +550,15 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
     _private = privateBrowsing;
     if (_private)
         _configuration.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+    struct Messages final : ScriptMessageHandler
+    {
+        __weak BrowserWindowController* controller = nil;
+        void didReceiveScriptMessage(UserContentController&, const ScriptMessage& message) override { [controller pageMessage:message]; }
+    };
+    auto messages = std::make_unique<Messages>();
+    messages->controller = self;
+    _messages = std::move(messages);
+    _configuration.userContentController->addScriptMessageHandler(_messages.get(), "motor");
     _tabs = [NSMutableArray array];
     _selected = -1;
 
@@ -574,7 +630,11 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
     return self;
 }
 
-- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+- (void)dealloc
+{
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    _configuration.userContentController->removeScriptMessageHandler("motor");
+}
 
 - (BrowserTab*)tab { return _selected >= 0 && _selected < NSInteger(_tabs.count) ? _tabs[NSUInteger(_selected)] : nil; }
 - (NSView*)webContentView { return self.tab.view; }
@@ -769,23 +829,25 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
     tab.hoverURL = nil;
     // Back or Forward to a page of the browser gives its address without its content: write the content.
     const std::string address = tab.webView.url();
-    if ((address == kStartURL || address == kHistoryURL) && !tab.madePage) {
+    if ((address == kStartURL || address == kHistoryURL || (address == kHttpWarningURL && tab.httpWarningURL)) && !tab.madePage) {
         const bool dark = isDark(self.window.effectiveAppearance);
-        NSString* html = ns(address == kStartURL ? startPageHtml(dark, _private) : historyPageHtml(dark));
+        NSString* html = ns(address == kStartURL     ? startPageHtml(dark, _private)
+                            : address == kHistoryURL ? historyPageHtml(dark)
+                                                     : httpWarningHtml(str(tab.httpWarningURL), str(tab.httpWarningToken), dark));
         NSData* json = [NSJSONSerialization dataWithJSONObject:html options:NSJSONWritingFragmentsAllowed error:nil];
         tab.webView.evaluateJavaScript("(function (html) { var d = document; if (!d.documentElement) d.appendChild(d.createElement('html'));"
                                        " d.documentElement.innerHTML = html; })(" +
                                        str([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]) + ")");
     }
     tab.madePage = NO;
-    tab.showsError = tab.errorLoading;
+    tab.showsError = tab.errorLoading || address == kHttpWarningURL;
     tab.errorLoading = NO;
     NSString* url = tab.url;
     NSString* scheme = [NSURL URLWithString:url].scheme;
     if (!_private && !tab.showsError && ([scheme hasPrefix:@"http"] || [scheme isEqualToString:@"file"]))
         [BrowserData.shared addVisit:url title:ns(tab.webView.title())];
     tab.icon = [Favicons cachedIconForHost:[NSURL URLWithString:url].host];
-    if (!tab.icon)
+    if (!tab.icon && !tab.showsError)  // (no request to a site whose page did not load)
         [self loadIconOf:tab candidates:@[]];
     [self tabChanged:tab];
 }
@@ -817,8 +879,16 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
 - (void)tab:(BrowserTab*)tab failed:(const Error&)error
 {
     tab.pendingURL = nil;
-    if (NSString* fallback = tab.httpFallback; fallback && (error.code == ErrorNetwork || error.code == ErrorTimedOut)) {
-        [self openURL:str(fallback) inTab:tab];
+    // HTTPS first: the load with https failed, and the host has a name that resolves. Ask before http (decision D3).
+    if (NSString* fallback = tab.httpFallback; fallback && error.code != ErrorCanceled && error.code != ErrorFrameLoadInterrupted &&
+                                               error.code != ErrorCannotFindHost) {
+        tab.httpFallback = nil;
+        tab.httpWarningURL = fallback;
+        tab.httpWarningToken = NSUUID.UUID.UUIDString;
+        tab.errorLoading = YES;
+        tab.madePage = YES;
+        tab.webView.loadHTMLString(httpWarningHtml(str(fallback), str(tab.httpWarningToken), isDark(self.window.effectiveAppearance)), kHttpWarningURL);
+        [self tabChanged:tab];
         return;
     }
     if (error.code != ErrorCanceled && error.code != ErrorFrameLoadInterrupted) {
@@ -828,6 +898,42 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
                                    error.failingUrl.empty() ? std::string("about:blank") : error.failingUrl);
     }
     [self tabChanged:tab];
+}
+
+/// A message of a page to the handler "motor". Only the warning page of the browser can ask for something: the message
+/// must come from its address and carry the token that the browser gave to the warning page of one of the tabs.
+- (void)pageMessage:(const ScriptMessage&)message
+{
+    if (message.frameUrl != kHttpWarningURL)
+        return;
+    NSDictionary* body = [NSJSONSerialization JSONObjectWithData:[ns(message.body) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (![body isKindOfClass:NSDictionary.class])
+        return;
+    NSString* token = body[@"token"];
+    NSString* action = body[@"action"];
+    if (![token isKindOfClass:NSString.class] || ![action isKindOfClass:NSString.class])
+        return;
+    for (BrowserTab* tab in _tabs) {
+        if (![tab.httpWarningToken isEqualToString:token] || tab.webView.url() != kHttpWarningURL)
+            continue;
+        // (after the script of the page that posted the message)
+        __weak BrowserWindowController* weakSelf = self;
+        if ([action isEqualToString:@"continue"]) {
+            NSString* url = tab.httpWarningURL;
+            [httpHosts() addObject:[NSURL URLWithString:url].host.lowercaseString];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf openURL:str(url) inTab:tab];
+            });
+        } else if ([action isEqualToString:@"back"]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (tab.webView.canGoBack())
+                    tab.webView.goBack();
+                else
+                    [weakSelf openURL:kStartURL inTab:tab];
+            });
+        }
+        return;
+    }
 }
 
 - (void)tab:(BrowserTab*)tab hovers:(NSString*)url
@@ -947,7 +1053,7 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
     const std::string url = urlForInput(str(text));
     BrowserTab* tab = self.tab;
     [self openURL:url];
-    // An address typed without a scheme gets https; a site that has only http is tried next.
+    // An address typed without a scheme gets https. When that load fails, the browser asks before it uses http.
     NSString* typed = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (url == "https://" + str(typed))
         tab.httpFallback = ns("http://" + str(typed));
@@ -1145,6 +1251,8 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
     const std::string url = tab.webView.url();
     if (url == kStartURL || url == kHistoryURL)
         [self openURL:url];  // (a page of the browser: make it again)
+    else if (url == kHttpWarningURL)
+        [self openURL:str(tab.httpWarningURL)];  // (try the address again, with https first)
     else
         tab.webView.reload();
 }
