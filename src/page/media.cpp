@@ -81,8 +81,8 @@ void Page::mediaLoad(Element& element)
     }
     if (!has)
         return;
-    const Url url = doc_->completeUrl(src);
-    if (!src.empty() && url.valid) {
+    Url url = doc_->completeUrl(src);
+    if (!src.empty() && url.valid && checkRequest(url, "video").empty()) {  // (mixed content: the player gets https)
         std::vector<std::pair<std::string, std::string>> headers;
         if (url.scheme == "http" || url.scheme == "https") {
             headers.emplace_back("User-Agent", userAgent());

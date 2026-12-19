@@ -4,6 +4,7 @@
 // WebView against a local server on the headless platform: loads, scripts, subresources, forms, input, history,
 // the delegates, cookies and the data store.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -262,6 +263,12 @@ int main()
         std::lock_guard<std::mutex> lock(refMutex);
         refLog[std::string(c.request().queryString)] = std::string(c.request().headers.get("referer"));
         c.text("ok");
+    });
+    // A script that says that it ran; the log has its request.
+    server.onGet("/mixed.js", [](http::HttpContext& c) {
+        std::lock_guard<std::mutex> lock(refMutex);
+        refLog[std::string(c.request().queryString)] = "requested";
+        c.text("window.mixedRan = (window.mixedRan || 0) + 1;", "text/javascript");
     });
     server.onGet("/ref-redirect", [&server](http::HttpContext& c) {
         c.status(302).header("Location", "http://localhost:" + std::to_string(server.boundPort()) + "/ref-log?redirect").text("");
@@ -1611,6 +1618,52 @@ int main()
         loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track?z=3")); });
         eval(view, "document.head.innerHTML = '<meta name=referrer content=origin>'; document.body.innerHTML = '<img src=\"/ref-log?meta\">'; 0");
         CHECK_EQ(sent("meta"), base + "/");
+    }
+    {
+        // Mixed content. A page with https does not load a script or a fetch with http, and asks for an image with https.
+        // This computer (127.0.0.1) is not mixed content.
+        struct Console final : WebViewHost
+        {
+            std::vector<std::string> errors;
+            void consoleMessage(WebView&, int level, const std::string& text) override
+            {
+                if (level == 3)
+                    errors.push_back(text);
+            }
+        } console;
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.host = &console;
+        // (The same server by an address that is not a name of this computer.)
+        const std::string plain = "http://0.0.0.0:" + std::to_string(server.boundPort());
+        loadAndWait(view, d, [&] { view.loadHTMLString("<p>secure</p>", "https://secure.test/"); });
+        CHECK(view.hasOnlySecureContent());
+        eval(view, "window.ev = []; const add = (tag, src, name) => { const e = document.createElement(tag);"
+                   "e.onload = () => ev.push(name + ' load'); e.onerror = () => ev.push(name + ' error'); e.src = src; document.body.append(e) };"
+                   "add('script', '" + plain + "/mixed.js?mixed-script', 'script'); add('img', 'http://0.0.0.0:1/mixed.png', 'image');"
+                   "fetch('" + plain + "/mixed.js?mixed-fetch').then(() => ev.push('fetch load'), () => ev.push('fetch error')); 0");
+        runUntil([&] { return eval(view, "ev.length") == "3"; }, 5000);
+        CHECK_EQ(eval(view, "ev.sort().join()"), std::string("\"fetch error,image error,script error\""));
+        CHECK_EQ(eval(view, "window.mixedRan"), std::string());
+        CHECK(view.hasOnlySecureContent());
+        eval(view, "add('script', '" + base + "/mixed.js?mixed-local', 'local'); 0");
+        runUntil([&] { return eval(view, "ev.length") == "4"; }, 5000);
+        CHECK_EQ(eval(view, "ev.pop() + ' ' + window.mixedRan"), std::string("\"local load 1\""));
+        CHECK(!view.hasOnlySecureContent());  // (the script of this computer came with http)
+        {
+            std::lock_guard<std::mutex> lock(refMutex);
+            CHECK(refLog.count("mixed-local") == 1);
+            CHECK(refLog.count("mixed-script") == 0);
+            CHECK(refLog.count("mixed-fetch") == 0);
+        }
+        auto reported = [&](const std::string& text) { return std::find(console.errors.begin(), console.errors.end(), text) != console.errors.end(); };
+        CHECK(reported("Mixed Content: blocked " + plain + "/mixed.js?mixed-script"));
+        CHECK(reported("Mixed Content: blocked " + plain + "/mixed.js?mixed-fetch"));
+        CHECK(!reported("Mixed Content: blocked http://0.0.0.0:1/mixed.png"));  // (it went to https, to a port that is closed)
     }
     {
         // Tracking parameters: a navigation of the main frame loses them (a load of the application, a link, a redirect).

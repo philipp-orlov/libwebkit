@@ -1156,6 +1156,7 @@ void Bindings::Impl::loadGraph(Module* root, std::function<void(bool ok)> done)
         }
         ResourceRequest rq;
         rq.url = m->url;
+        rq.blocked = host.checkRequest(rq.url, "script");
         rq.headers.emplace_back("Accept", m->json ? "application/json" : "*/*");
         host.loader().load(std::move(rq), [this, alive, m, graph, readied, finishOne](ResourceResponse&& r) {
             if (!*alive)

@@ -645,6 +645,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                 return Value(false);
             ResourceRequest rq;
             rq.url = u;
+            rq.blocked = host.checkRequest(rq.url, "empty");
             rq.method = "POST";
             if (c.size() > 1 && !c.arg(1).isNullish())
                 rq.body = c.arg(1).isTypedArray() || c.arg(1).isArrayBuffer()
@@ -1209,6 +1210,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             ResourceRequest rq;
             rq.method = asciiUpper(c.arg(0).toString());
             rq.url = host.document().completeUrl(c.arg(1).toString());
+            rq.blocked = host.checkRequest(rq.url, "empty");
             Value headers = c.arg(2);
             const std::uint32_t n = headers.isObject() ? headers.length() : 0;
             for (std::uint32_t i = 0; i + 1 < n; i += 2)
@@ -1266,7 +1268,9 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         // __wsClose(id, code, reason). events(type, ...): ('open', protocol, extensions), ('message', a string or an
         // ArrayBuffer), ('close', code, reason, clean).
         method(g, "__wsOpen", [this](CallInfo& c) {
-            const Url url = Url::parse(c.arg(0).toString());
+            Url url = Url::parse(c.arg(0).toString());
+            if (const std::string blocked = host.checkRequest(url, "websocket"); !blocked.empty())
+                throwDom("SecurityError", "Failed to construct 'WebSocket': " + blocked);
             std::vector<std::string> protocols;
             const Value list = c.arg(1);
             for (std::uint32_t i = 0, n = list.isObject() ? list.length() : 0; i < n; ++i)

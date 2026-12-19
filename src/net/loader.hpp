@@ -34,6 +34,7 @@ struct ResourceRequest
     std::string referrer;  ///< the address of the page that asks; the loader makes the Referer of each hop from it
     ReferrerPolicy referrerPolicy = ReferrerPolicy::Default;
     bool credentials = true;  ///< send and store cookies
+    std::string blocked;      ///< not empty: a policy does not allow the request. The loader sends nothing; this is the error
     bool navigation = false;  ///< a navigation of the main frame: a redirect loses its tracking parameters
     int timeoutMs = 60000;
 };

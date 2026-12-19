@@ -193,6 +193,7 @@ struct Bindings::Impl::Worker final : ScriptHost
         return owner.host.databases(origin);
     }
     void consoleMessage(ConsoleLevel level, std::string_view text) override { owner.host.consoleMessage(level, text); }
+    std::string checkRequest(Url& url, const char* destination) override { return owner.host.checkRequest(url, destination); }
     void alert(const std::string&) override {}
     bool confirm(const std::string&) override { return false; }
     bool prompt(const std::string&, const std::string&, std::string&) override { return false; }
@@ -229,6 +230,7 @@ void Bindings::Impl::installWorkers()
         workers.emplace(id, std::move(made));
         ResourceRequest rq;
         rq.url = w->url;
+        rq.blocked = host.checkRequest(rq.url, "worker");
         rq.referrer = host.document().url.withoutFragment();
         rq.referrerPolicy = host.document().referrerPolicy;
         w->loading = true;
@@ -281,6 +283,7 @@ void Bindings::Impl::installWorkers()
     method(global, "__workerImport", [this](CallInfo& c) {
         ResourceRequest rq;
         rq.url = Url::parse(c.arg(0).toString());
+        rq.blocked = host.checkRequest(rq.url, "script");
         rq.referrer = host.document().url.withoutFragment();
         rq.referrerPolicy = host.document().referrerPolicy;
         ResourceResponse r = host.loader().loadNow(std::move(rq));

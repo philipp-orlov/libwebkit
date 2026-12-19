@@ -15,6 +15,7 @@
 
 #include "net/cookies.hpp"
 #include "net/loader.hpp"
+#include "net/mixed_content.hpp"
 #include "net/referrer.hpp"
 #include "net/tracking_params.hpp"
 #include "webkit/platform.hpp"
@@ -168,6 +169,29 @@ int main()
 #endif
     CHECK_EQ(results[7], "302 text/plain ");  // too many redirects: the last response
     CHECK_EQ(cookies.get(Url::parse(base + "/"), true), "a=1");
+    // Mixed content: what a page with https does with a request with http.
+    auto mixed = [](const char* page, const char* url, const char* destination) {
+        return mixedContentFor(Url::parse(page), Url::parse(url), destination);
+    };
+    CHECK(mixed("https://a.test/", "http://b.test/x.js", "script") == MixedContent::Block);
+    CHECK(mixed("https://a.test/", "http://a.test/x.css", "style") == MixedContent::Block);
+    CHECK(mixed("https://a.test/", "http://b.test/f", "empty") == MixedContent::Block);
+    CHECK(mixed("https://a.test/", "http://b.test/f", "iframe") == MixedContent::Block);
+    CHECK(mixed("https://a.test/", "ws://b.test/s", "websocket") == MixedContent::Block);
+    CHECK(mixed("https://a.test/", "http://b.test/i.png", "image") == MixedContent::Upgrade);
+    CHECK(mixed("https://a.test/", "http://b.test/v.mp4", "video") == MixedContent::Upgrade);
+    CHECK(mixed("https://a.test/", "http://b.test/a.mp3", "audio") == MixedContent::Upgrade);
+    CHECK(mixed("https://a.test/", "https://b.test/x.js", "script") == MixedContent::Allow);
+    CHECK(mixed("https://a.test/", "wss://b.test/s", "websocket") == MixedContent::Allow);
+    CHECK(mixed("https://a.test/", "data:text/plain,x", "script") == MixedContent::Allow);
+    CHECK(mixed("https://a.test/", "http://localhost:8080/x.js", "script") == MixedContent::Allow);
+    CHECK(mixed("https://a.test/", "http://app.localhost/x.js", "script") == MixedContent::Allow);
+    CHECK(mixed("https://a.test/", "http://127.0.0.1/x.js", "script") == MixedContent::Allow);
+    CHECK(mixed("https://a.test/", "http://[::1]/x.js", "script") == MixedContent::Allow);
+    CHECK(mixed("https://a.test/", "http://127.0.0.1.evil.test/x.js", "script") == MixedContent::Block);
+    CHECK(mixed("http://a.test/", "http://b.test/x.js", "script") == MixedContent::Allow);
+    CHECK(mixed("blob:https://a.test/1234", "http://b.test/x.js", "script") == MixedContent::Block);
+    CHECK(mixed("about:blank", "http://b.test/x.js", "script") == MixedContent::Allow);
     // The Referer of a request, by the policy.
     auto referrer = [](const char* from, const char* to, ReferrerPolicy policy = ReferrerPolicy::Default) {
         return referrerFor(Url::parse(from), Url::parse(to), policy);

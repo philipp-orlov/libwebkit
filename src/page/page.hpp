@@ -157,6 +157,9 @@ public:
     std::vector<std::pair<std::string, std::string>>& storage(const std::string& origin, bool session) override;
     std::vector<std::pair<std::string, std::string>>& databases(const std::string& origin) override;
     void consoleMessage(ConsoleLevel level, std::string_view text) override;
+    std::string checkRequest(Url& url, const char* destination) override;
+    /// True after the document, or a frame of it, got content with http while it has https itself.
+    bool showedInsecureContent() const { return insecureContent_; }
     void alert(const std::string& message) override;
     bool confirm(const std::string& message) override;
     bool prompt(const std::string& message, const std::string& defaultText, std::string& result) override;
@@ -367,6 +370,7 @@ private:
     std::unique_ptr<HtmlParser> parser_;
     std::uint64_t generation_ = 0;  ///< changes with each document: late callbacks of an older one do nothing
     std::uint64_t provisional_ = 0;
+    bool insecureContent_ = false;  ///< see showedInsecureContent
     std::optional<ReferrerPolicy> navigationReferrerPolicy_;  ///< of the navigation that started last (see startNavigation)
     std::string commitReferrer_;                              ///< what the next committed document gets: its referrer
     ReferrerPolicy commitReferrerPolicy_ = ReferrerPolicy::Default;  ///< and its Referrer-Policy header

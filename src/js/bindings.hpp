@@ -142,6 +142,9 @@ public:
     virtual std::vector<std::pair<std::string, std::string>>& databases(const std::string& origin) = 0;
 
     virtual void consoleMessage(ConsoleLevel level, std::string_view text) = 0;
+    /// The policies of the page for a request that script starts (mixed content). They can change the URL (http to https).
+    /// `destination`: as Sec-Fetch-Dest names it. The error that blocks the request; empty when it can start.
+    virtual std::string checkRequest(Url& url, const char* destination) { return std::string(); }
     virtual void alert(const std::string& message) = 0;
     virtual bool confirm(const std::string& message) = 0;
     virtual bool prompt(const std::string& message, const std::string& defaultText, std::string& result) = 0;

@@ -14,6 +14,7 @@
 #include "base/string.hpp"
 #include "dom/selector_query.hpp"
 #include "net/cookies.hpp"
+#include "net/mixed_content.hpp"
 #include "net/tracking_params.hpp"
 #include "paint/painter.hpp"
 #include "style/resolver.hpp"
@@ -451,6 +452,12 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
         commit(url, std::string(), "text/html", replace, historyIndex, type, request);
         return;
     }
+    if (parent_ && parent_->doc_ && mixedContentFor(parent_->doc_->url, url, "iframe") == MixedContent::Block) {
+        // Mixed content: a frame with http in a page with https stays empty.
+        consoleMessage(ConsoleLevel::Error, "Mixed Content: blocked " + url.href());
+        commit(Url::parse("about:blank"), std::string(), "text/html", replace, historyIndex, type, request);
+        return;
+    }
     loader_.setUserAgent(userAgent());
     ResourceRequest rq;
     rq.url = url;
@@ -625,6 +632,7 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
     tearDown();
     doc_ = Ref<Document>(new Document());
     doc_->url = url;
+    insecureContent_ = false;
     doc_->referrer = std::move(commitReferrer_);
     doc_->referrerPolicy = commitReferrerPolicy_;
     commitReferrer_.clear();
@@ -1083,6 +1091,7 @@ std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResp
     }
     ResourceRequest rq;
     rq.url = url;
+    rq.blocked = checkRequest(rq.url, destination);
     if (doc_->url.isHttp()) {
         rq.referrer = doc_->url.withoutFragment();
         rq.referrerPolicy = referrerPolicyOf(from);
@@ -1781,6 +1790,29 @@ std::vector<std::pair<std::string, std::string>>& Page::storage(const std::strin
 std::vector<std::pair<std::string, std::string>>& Page::databases(const std::string& origin)
 {
     return store_->indexedDatabases(origin);
+}
+
+std::string Page::checkRequest(Url& url, const char* destination)
+{
+    if (!doc_)
+        return std::string();
+    switch (mixedContentFor(doc_->url, url, destination)) {
+    case MixedContent::Block: {
+        std::string error = "Mixed Content: blocked " + url.href();
+        consoleMessage(ConsoleLevel::Error, error);
+        return error;
+    }
+    case MixedContent::Upgrade:
+        url.scheme = "https";
+        break;
+    case MixedContent::Allow:
+        // (Content of this computer with http in a page with https: the page is not all secure from here on.)
+        if ((url.scheme == "http" || url.scheme == "ws") && doc_->url.origin().rfind("https://", 0) == 0)
+            for (Page* page = this; page; page = page->parent_)
+                page->insecureContent_ = true;
+        break;
+    }
+    return std::string();
 }
 
 void Page::consoleMessage(ConsoleLevel level, std::string_view text)

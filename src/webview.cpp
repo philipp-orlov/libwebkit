@@ -328,7 +328,7 @@ double WebView::estimatedProgress() const { return page_->progress; }
 bool WebView::hasOnlySecureContent() const
 {
     Document* doc = page_->currentDocument();
-    return doc && doc->url.scheme == "https";
+    return doc && doc->url.scheme == "https" && !page_->showedInsecureContent();
 }
 
 void WebView::evaluateJavaScript(const std::string& source, std::function<void(const std::string&, const Error*)> completion)

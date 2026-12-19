@@ -365,6 +365,13 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
         pending->erase(it);
         done(std::move(r));
     };
+    if (!request.blocked.empty()) {
+        ResourceResponse r;
+        r.url = request.url;
+        r.error = request.blocked;
+        mainLoop.post([finish, r = std::move(r)]() mutable { finish(std::move(r)); });
+        return id;
+    }
     if (!request.url.isHttp()) {
         mainLoop.post([finish, r = localResponse(request.url)]() mutable { finish(std::move(r)); });
         return id;
@@ -377,6 +384,12 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
 
 ResourceResponse Loader::loadNow(ResourceRequest request)
 {
+    if (!request.blocked.empty()) {
+        ResourceResponse r;
+        r.url = request.url;
+        r.error = request.blocked;
+        return r;
+    }
     if (!request.url.isHttp())
         return localResponse(request.url);
     auto result = std::make_shared<std::promise<ResourceResponse>>();
