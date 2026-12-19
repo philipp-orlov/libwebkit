@@ -331,6 +331,10 @@ public:
             dt -= 2 * kPi;
         else if (sweep && dt < 0)
             dt += 2 * kPi;
+        if (!std::isfinite(dt) || !std::isfinite(t1) || !std::isfinite(cx) || !std::isfinite(cy)) {
+            line(x, y);  // (numbers out of the range of float: no arc to draw)
+            return;
+        }
         const int segments = std::max(1, int(std::ceil(std::abs(dt) / (kPi / 2) - 0.001f)));
         const float step = dt / float(segments);
         const float k = 4.f / 3 * std::tan(step / 4);

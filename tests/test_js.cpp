@@ -383,6 +383,9 @@ int main()
     {
         // The 2D context of a canvas: its state, its transform, paths and their points, gradients, image data. The
         // headless platform draws nothing: the pixels stay transparent.
+        // An arc whose numbers go out of the range of float (found by fuzz_svg_path, UndefinedBehaviorSanitizer): a line.
+        CHECK_EQ(Host("<p>x</p>").run("console.log(typeof new Path2D('M0 0 A1 1 0 0 1 1e38 1e38 Z'), typeof new Path2D('M0 0 A1e-30 1e-30 0 0 1 1 1'))"),
+                 std::string("object object"));
         Host h("<p>x</p>");
         CHECK_EQ(h.run("const c = document.createElement('canvas'); const x = c.getContext('2d');"
                        " console.log(x === c.getContext('2d'), c.getContext('webgl'), x.canvas === c, String(x), c.width, c.height);"
