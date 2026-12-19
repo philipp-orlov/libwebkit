@@ -306,9 +306,10 @@ private:
                     j = matching(t(), j, e);
                 ++j;
             }
+            j = std::min(j, e);  // (a function that does not close ends at e: the ++ above went past it)
             if (isRule) {
                 std::size_t close = matching(t(), j, e);
-                nested.emplace_back(k, close + 1);
+                nested.emplace_back(k, std::min(close + 1, e));
                 k = close + 1;
                 continue;
             }
@@ -342,6 +343,7 @@ private:
                 k = matching(t(), k, e);
             ++k;
         }
+        k = std::min(k, e);  // (as in block)
         const std::size_t preludeBegin = b + 1, preludeEnd = k;
         if (k >= e || t()[k].type == TokenType::Semicolon) {
             if (name == "import" && !parentSelector)
@@ -457,6 +459,7 @@ private:
                     j = matching(t(), j, e);
                 ++j;
             }
+            j = std::min(j, e);  // (as in block)
             const std::size_t d = skipSpace(t(), k, j);
             std::size_t colon = d < j ? skipSpace(t(), d + 1, j) : j;
             if (d < j && t()[d].type == TokenType::Ident && colon < j && t()[colon].type == TokenType::Colon) {
@@ -516,6 +519,7 @@ private:
                             j = matching(t(), j, close);
                         ++j;
                     }
+                    j = std::min(j, close);  // (as in block)
                     reader.declaration(d, j);
                     d = j + 1;
                 }
@@ -565,6 +569,7 @@ private:
             }
             k = skipSpace(t(), k, e);
         }
+        k = std::min(k, e);  // (a function that does not close ends at e)
         parseMediaQueryList(t().data() + k, e - k, rule.media);
         if (rule.url.valid)
             s_.imports.push_back(std::move(rule));
@@ -656,6 +661,7 @@ private:
                     j = matching(t(), j, e);
                 ++j;
             }
+            j = std::min(j, e);  // (as in block)
             if (k < j && t()[k].type == TokenType::Ident) {
                 std::string prop = asciiLower(t()[k].text);
                 std::size_t v = k + 1;

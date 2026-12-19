@@ -49,6 +49,15 @@ struct Page
 int main()
 {
     {
+        // A function or a block that does not close at the end of the sheet: the parser reads no token after the last
+        // one (found by fuzz_css; AddressSanitizer sees it, tests/data/regress/css).
+        for (const char* css : {"p{color:rgb(1", "p{color:red;margin:f([", "@import f(", "@media (x{p{a:b(", "p{a{b:c(", "@import url(a) f(x",
+                                "@keyframes k{from{a:f(", "@property --x{syntax:f(", "@font-face{src:url(x) f("}) {
+            Page p("<p>x</p>", css);
+            CHECK_EQ(p.value("p", "display"), "block");
+        }
+    }
+    {
         Page p("<h1>T</h1><p>x</p><a href=/>l</a><b>b</b><div hidden>h</div><pre>p</pre>");
         CHECK_EQ(p.value("h1", "font-size"), "32px");
         CHECK_EQ(p.value("h1", "font-weight"), "700");
