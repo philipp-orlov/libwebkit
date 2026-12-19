@@ -157,6 +157,8 @@ bool refusedByNosniff(const ResourceResponse& response, bool script);
 /// The text of a resource as UTF-8: the byte order mark, then `charset`, then (for HTML) a <meta charset> in the first
 /// bytes; UTF-8, UTF-16, ISO-8859-1 and windows-1252 are known. Bad UTF-8 becomes U+FFFD.
 std::string decodeText(std::string_view bytes, std::string_view charset, bool html);
+/// A Content-Type value: the MIME type and the charset parameter, in lower case.
+void splitContentType(std::string_view value, std::string& mime, std::string& charset);
 
 /// The type of a file by its extension, for file: URLs.
 std::string mimeTypeForPath(std::string_view path);

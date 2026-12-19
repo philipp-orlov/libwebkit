@@ -54,6 +54,8 @@ void logRequest(const std::string& method, const Url& url)
         std::fprintf(stderr, "[request] %s %s\n", method.c_str(), url.href().c_str());
 }
 
+}  // namespace
+
 void splitContentType(std::string_view value, std::string& mime, std::string& charset)
 {
     const std::size_t semi = value.find(';');
@@ -76,6 +78,8 @@ void splitContentType(std::string_view value, std::string& mime, std::string& ch
         at = next + 1;
     }
 }
+
+namespace {
 
 std::string decodeBase64(std::string_view s)
 {

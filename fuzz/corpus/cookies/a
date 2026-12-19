@@ -1,0 +1,5 @@
+a=1; Path=/; Secure; HttpOnly; SameSite=None; Max-Age=3600
+__Host-b=2; Path=/; Secure
+__Secure-c=3
+d=4; Domain=.example.com; Expires=Wed, 21 Oct 2037 07:28:00 GMT
+e=5; SameSite=Strict; Partitioned
