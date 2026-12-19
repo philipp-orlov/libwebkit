@@ -41,8 +41,17 @@ std::size_t platform::Font::offsetForX(std::string_view utf8, float x)
 
 platform::Font* fontFor(const ComputedStyle& style, platform::Platform& platform)
 {
+    // (Small caps: the smaller font for the lowercase letters, see smallCapsParts().)
+    const auto withSmallCaps = [&](platform::Font* font) {
+        if (style.smallCaps && font && !font->smallCaps) {
+            platform::FontDescription small = font->description;
+            small.size *= 0.7f;
+            font->smallCaps = platform.fonts().font(small);
+        }
+        return font;
+    };
     if (style.font)
-        return style.font;
+        return withSmallCaps(style.font);
     platform::FontDescription d;
     d.family = style.fontFamily ? style.fontFamily : "serif";
     d.size = style.fontSize;
@@ -55,7 +64,7 @@ platform::Font* fontFor(const ComputedStyle& style, platform::Platform& platform
         d.size *= style.fontSizeAdjust / (style.font->metrics.xHeight / d.size);
         style.font = platform.fonts().font(d);
     }
-    return style.font;
+    return withSmallCaps(style.font);
 }
 
 namespace {
@@ -88,11 +97,39 @@ std::uint64_t wordKey(const platform::Font* font, std::string_view text)
 
 }  // namespace
 
+bool smallCapsParts(platform::Font& font, std::string_view text, const ComputedStyle& style,
+                    const std::function<void(std::string_view, platform::Font&, float)>& part)
+{
+    if (!style.smallCaps || !font.smallCaps)
+        return false;
+    ComputedStyle plain = style;  // (for the letter and word spacing)
+    plain.smallCaps = false;
+    const auto lower = [](char c) { return c >= 'a' && c <= 'z'; };
+    std::string capitals;
+    for (std::size_t i = 0; i < text.size();) {
+        std::size_t end = i + 1;
+        while (end < text.size() && lower(text[end]) == lower(text[i]))
+            ++end;
+        if (lower(text[i])) {
+            capitals.assign(text.substr(i, end - i));
+            for (char& c : capitals)
+                c = toAsciiUpper(c);
+            part(capitals, *font.smallCaps, measureText(*font.smallCaps, capitals, plain));
+        } else {
+            part(text.substr(i, end - i), font, measureText(font, text.substr(i, end - i), plain));
+        }
+        i = end;
+    }
+    return true;
+}
+
 float measureText(platform::Font& font, std::string_view text, const ComputedStyle& style)
 {
     if (text.empty())
         return 0;
-    float width;
+    float width = 0;
+    if (smallCapsParts(font, text, style, [&](std::string_view, platform::Font&, float w) { width += w; }))
+        return width;
     if (text.size() <= 64) {
         const std::uint64_t key = wordKey(&font, text);
         WordCacheEntry& e = wordCache()[key & (kWordCacheSize - 1)];
@@ -108,10 +145,12 @@ float measureText(platform::Font& font, std::string_view text, const ComputedSty
     }
     if (style.letterSpacing != 0 || style.wordSpacing != 0) {
         std::size_t points = 0, spaces = 0;
-        for (char c : text) {
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            const char c = text[i];
             if ((static_cast<unsigned char>(c) & 0xC0) != 0x80)
                 ++points;
-            if (c == ' ')
+            // (A no-break space separates words too, as in Safari.)
+            if (c == ' ' || (c == '\xA0' && i > 0 && text[i - 1] == '\xC2'))
                 ++spaces;
         }
         width += style.letterSpacing * float(points) + style.wordSpacing * float(spaces);

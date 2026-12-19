@@ -48,6 +48,11 @@ LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform
 platform::Font* fontFor(const ComputedStyle& style, platform::Platform& platform);
 /// The width of text in a font, with the letter and word spacing of the style. Words are cached.
 float measureText(platform::Font& font, std::string_view text, const ComputedStyle& style);
+/// The parts of a text in small caps (font-variant: small-caps): the lowercase letters are capitals in a smaller
+/// font, the rest is as it is. `part` gets the text of each part, its font and its width. False (and no call) when
+/// the style has no small caps.
+bool smallCapsParts(platform::Font& font, std::string_view text, const ComputedStyle& style,
+                    const std::function<void(std::string_view, platform::Font&, float)>& part);
 
 struct HitResult
 {

@@ -984,6 +984,60 @@ int main()
         CHECK_EQ(q.rect("#e"), "0,16 800x16");
     }
     {
+        // CSS counters (a character is 8px wide): counter-reset, counter-increment and counter-set count in the order of
+        // the tree; counter() gives the innermost counter in a counter style, counters() all of them. A counter ends
+        // with the parent of the element that made it. An element with no box does not count.
+        Page p("<!doctype html><style>body{margin:0;counter-reset:s} b,u{display:inline-block} b{counter-increment:s}"
+               "b::before{content:counter(s, upper-roman)} .h{display:none}"
+               "ol{counter-reset:i;list-style:none;margin:0;padding:0} li{counter-increment:i} u::before{content:counters(i, '.') '-' counter(none)}"
+               "i{display:inline-block;counter-set:s 26} i::before{counter-increment:s 2;content:'<' counter(s, lower-alpha) '>'}</style>"
+               "<b id=a></b><b id=b></b><b class=h></b><b id=c></b>"
+               "<ol><li><u id=d></u></li><li><ol><li></li><li><u id=e></u></li></ol><u id=f></u></li></ol><i id=g></i><b id=h></b>");
+        CHECK_EQ(p.rect("#a"), "0,0 8x16");    // I
+        CHECK_EQ(p.rect("#b"), "8,0 16x16");   // II
+        CHECK_EQ(p.rect("#c"), "24,0 24x16");  // III
+        CHECK_EQ(p.rect("#d"), "0,16 24x16");  // 1-0
+        CHECK_EQ(p.rect("#e"), "0,32 40x16");  // 2.2-0
+        CHECK_EQ(p.rect("#f"), "0,48 40x16");  // 2.2-0: the counter of the inner list lives to the end of the item
+        CHECK_EQ(p.rect("#g").substr(p.rect("#g").find(' ')), " 32x16");  // <ab>: 26 and 2
+        CHECK_EQ(p.rect("#h").substr(p.rect("#h").find(' ')), " 32x16");  // XXIX
+    }
+    {
+        // font-variant: small-caps: the lowercase letters are capitals at 70% of the font size (a character is half an
+        // em wide: 8px, and 5.6px for a small one).
+        Page p("<!doctype html><body style='margin:0;font-variant:small-caps'><span id=a>abc</span><span id=b>Ab 1c</span>"
+               "<span id=c style='font-variant:normal'>abc</span><span id=d style='letter-spacing:1px'>ab</span>");
+        CHECK_EQ(p.rect("#a"), "0,0 16.8x16");
+        CHECK_EQ(p.rect("#b"), "16.8,0 35.2x16");
+        CHECK_EQ(p.rect("#c"), "52,0 24x16");
+        CHECK_EQ(p.rect("#d"), "76,0 13.2x16");
+        DisplayList list;
+        PaintOptions options;
+        options.viewportWidth = 200;
+        options.viewportHeight = 100;
+        paintDocument(p.result.root, platform::headlessPlatform(), options, list);
+        std::string texts;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Text)
+                texts += list.text.substr(item.textOffset, item.textLength) + "@" + formatNumber(std::round(double(item.x) * 10) / 10) + "|";
+        CHECK_EQ(texts, "ABC@0|A@16.8|B@24.8| 1@30.4|C@46.4|abc@52|AB@76|");
+    }
+    {
+        // word-spacing: a space and a no-break space get it; the painter gives a text item for each word.
+        Page p("<!doctype html><body style='margin:0;word-spacing:4px'><span id=a>a b&nbsp;c</span>");
+        CHECK_EQ(p.rect("#a"), "0,0 48x16");
+        DisplayList list;
+        PaintOptions options;
+        options.viewportWidth = 200;
+        options.viewportHeight = 100;
+        paintDocument(p.result.root, platform::headlessPlatform(), options, list);
+        std::string at;
+        for (const DisplayItem& item : list.items)
+            if (item.kind == DisplayItem::Kind::Text)
+                at += formatNumber(item.x) + "|";
+        CHECK_EQ(at, "0|20|40|");
+    }
+    {
         // cullDisplayList: what is outside the viewport or its clip goes, with the groups that then draw nothing; a
         // layer of opacity gets the bounds of its content.
         Page p("<!doctype html><style>body{margin:0} div{height:50px}</style>"

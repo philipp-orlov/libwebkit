@@ -64,7 +64,7 @@ namespace webkit::css {
     X(Translate, "translate", false) X(Rotate, "rotate", false) X(Scale, "scale", false)                                \
     X(BorderSpacing, "border-spacing", true) X(TableLayout, "table-layout", false) X(CaptionSide, "caption-side", true) \
     X(ObjectFit, "object-fit", false) X(AspectRatio, "aspect-ratio", false) X(Direction, "direction", true)          \
-    X(Quotes, "quotes", true) X(CounterReset, "counter-reset", false) X(CounterIncrement, "counter-increment", false) \
+    X(Quotes, "quotes", true) X(CounterReset, "counter-reset", false) X(CounterIncrement, "counter-increment", false) X(CounterSet, "counter-set", false) \
     X(UserSelect, "user-select", true) X(Resize, "resize", false) X(Appearance, "appearance", false)                  \
     X(ColumnCount, "column-count", false) X(Filter, "filter", false) X(ClipPath, "clip-path", false) X(Clip, "clip", false)                 \
     X(Isolation, "isolation", false) X(Contain, "contain", false) X(ContentVisibility, "content-visibility", false)   \

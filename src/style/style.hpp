@@ -462,6 +462,10 @@ struct ComputedStyle
     bool gridAutoFlowColumn = false;
     const char* content = nullptr;  ///< ::before and ::after: the text; null: none
     const char* contentImage = nullptr;
+    /// counter-reset, counter-increment, counter-set: names and values with a space between ("a 0 b 2"); null: none.
+    const char* counterReset = nullptr;
+    const char* counterIncrement = nullptr;
+    const char* counterSet = nullptr;
     const Shadow* boxShadow = nullptr;
     const Transform* transform = nullptr;
     const Transform* translate = nullptr;  ///< the translate, rotate and scale properties; null for none

@@ -195,6 +195,8 @@ static std::string dateTimeLabel(std::string_view type, const std::string& value
     return hasDate && hasTime ? d + ", " + t : d + t;
 }
 
+std::string ordinalText(int ordinal, ListStyleType type);
+
 std::string markerText(const LayoutBox* li, const Element* e)
 {
     const ComputedStyle& s = *li->style;
@@ -237,8 +239,13 @@ std::string markerText(const LayoutBox* li, const Element* e)
         if (e->hasAttribute(names::value))
             ordinal = int(integerOr(e->attribute(names::value), ordinal));
     }
+    return ordinalText(ordinal, s.listStyleType) + ".";
+}
+
+std::string ordinalText(int ordinal, ListStyleType type)
+{
     std::string n;
-    switch (s.listStyleType) {
+    switch (type) {
     case ListStyleType::DecimalLeadingZero:
         n = (ordinal < 10 && ordinal >= 0 ? "0" : "") + std::to_string(ordinal);
         break;
@@ -247,7 +254,7 @@ std::string markerText(const LayoutBox* li, const Element* e)
         int v = ordinal;
         while (v > 0) {
             --v;
-            n.insert(n.begin(), char((s.listStyleType == ListStyleType::LowerAlpha ? 'a' : 'A') + v % 26));
+            n.insert(n.begin(), char((type == ListStyleType::LowerAlpha ? 'a' : 'A') + v % 26));
             v /= 26;
         }
         break;
@@ -263,7 +270,7 @@ std::string markerText(const LayoutBox* li, const Element* e)
                 n += text;
                 v -= value;
             }
-        if (s.listStyleType == ListStyleType::UpperRoman)
+        if (type == ListStyleType::UpperRoman)
             n = asciiUpper(n);
         break;
     }
@@ -279,7 +286,30 @@ std::string markerText(const LayoutBox* li, const Element* e)
     }
     default: n = std::to_string(ordinal); break;
     }
-    return n + ".";
+    // (A value that the system cannot write is a decimal number.)
+    return n.empty() ? std::to_string(ordinal) : n;
+}
+
+/// The text of a counter value in a counter style of content: counter().
+std::string counterText(int value, std::string_view style)
+{
+    static const std::pair<const char*, ListStyleType> styles[] = {
+        {"decimal-leading-zero", ListStyleType::DecimalLeadingZero}, {"lower-alpha", ListStyleType::LowerAlpha},
+        {"lower-latin", ListStyleType::LowerAlpha},                  {"upper-alpha", ListStyleType::UpperAlpha},
+        {"upper-latin", ListStyleType::UpperAlpha},                  {"lower-roman", ListStyleType::LowerRoman},
+        {"upper-roman", ListStyleType::UpperRoman},                  {"lower-greek", ListStyleType::LowerGreek}};
+    if (style == "none")
+        return std::string();
+    if (style == "disc")
+        return "\xE2\x80\xA2";
+    if (style == "circle")
+        return "\xE2\x97\xA6";
+    if (style == "square")
+        return "\xE2\x96\xAA";
+    for (const auto& [name, type] : styles)
+        if (style == name)
+            return ordinalText(value, type);
+    return std::to_string(value);
 }
 
 class Builder
@@ -679,7 +709,8 @@ private:
         }
         b->anonymous = false;
         b->element = nullptr;
-        std::string text = processText(ps->content, *ps);
+        count(*ps);
+        std::string text = processText(std::strchr(ps->content, '\1') ? withCounters(ps->content) : std::string(ps->content), *ps);
         if (!text.empty()) {
             LayoutBox* t = newBox(ctx_, BoxKind::Text, ps, nullptr);
             t->anonymous = true;
@@ -691,11 +722,100 @@ private:
         parent->append(b);
     }
 
+    // ---------------------------------------------------------------------------------------- counters ---
+
+    /// counter-reset, counter-increment and counter-set of an element or a pseudo-element that the builder comes to.
+    /// A counter lives from the element that makes it to the end of the parent of that element (CSS Lists 4.4).
+    void count(const ComputedStyle& s)
+    {
+        if (!s.counterReset && !s.counterIncrement && !s.counterSet)
+            return;
+        const auto each = [&](const char* list, auto&& apply) {
+            std::string_view rest = list ? list : "";
+            while (!rest.empty()) {
+                const std::string_view name = rest.substr(0, rest.find(' '));
+                rest.remove_prefix(name.size() + 1);
+                const std::size_t end = std::min(rest.find(' '), rest.size());
+                apply(name, int(std::strtol(std::string(rest.substr(0, end)).c_str(), nullptr, 10)));
+                rest.remove_prefix(std::min(end + 1, rest.size()));
+            }
+        };
+        const auto innermost = [&](std::string_view name) -> Counter& {
+            for (std::size_t i = counters_.size(); i-- > 0;)
+                if (counters_[i].name == name)
+                    return counters_[i];
+            counters_.push_back({name, 0, depth_});
+            return counters_.back();
+        };
+        each(s.counterReset, [&](std::string_view name, int value) {
+            // (A counter of an earlier sibling with this name goes: this one takes its place.)
+            for (std::size_t i = counters_.size(); i-- > 0 && counters_[i].depth == depth_;)
+                if (counters_[i].name == name) {
+                    counters_[i].value = value;
+                    return;
+                }
+            counters_.push_back({name, value, depth_});
+        });
+        each(s.counterIncrement, [&](std::string_view name, int value) { innermost(name).value += value; });
+        each(s.counterSet, [&](std::string_view name, int value) { innermost(name).value = value; });
+    }
+
+    /// The content of a pseudo-element with the values of its counters (see content() of the style resolver).
+    std::string withCounters(std::string_view content) const
+    {
+        std::string out;
+        for (std::size_t i = 0; i < content.size();) {
+            const std::size_t end = std::min(content.find('\1', i + 1), content.size());
+            if (content[i] != '\1') {
+                out += content.substr(i, end - i);
+                i = end;
+                continue;
+            }
+            const std::string_view part = content.substr(i + 1, end - i - 1);
+            const std::size_t a = part.find('\2'), b = part.find('\2', a + 1);
+            const std::string_view name = part.substr(0, a);
+            const std::string_view style = part.substr(a + 1, b == std::string_view::npos ? b : b - a - 1);
+            if (b == std::string_view::npos) {
+                // counter(): the innermost one; 0 when there is none.
+                int value = 0;
+                for (std::size_t k = counters_.size(); k-- > 0;)
+                    if (counters_[k].name == name) {
+                        value = counters_[k].value;
+                        break;
+                    }
+                out += counterText(value, style);
+            } else {
+                // counters(): all of them, from the outermost one.
+                bool any = false;
+                for (const Counter& c : counters_)
+                    if (c.name == name) {
+                        out += (any ? std::string(part.substr(b + 1)) : std::string()) + counterText(c.value, style);
+                        any = true;
+                    }
+                if (!any)
+                    out += counterText(0, style);
+            }
+            i = end + 1;
+        }
+        return out;
+    }
+
     void children(Element& e, LayoutBox* parent)
     {
         if (parent->kind == BoxKind::Replaced || (parent->control != Control::None && parent->control != Control::Button) ||
             (parent->control == Control::Button && !(parent->element && parent->element->hasTag(names::button))))
             return;
+        // (The counters that the children make end with this element.)
+        ++depth_;
+        struct Leave {
+            Builder& b;
+            ~Leave()
+            {
+                --b.depth_;
+                while (!b.counters_.empty() && b.counters_.back().depth > b.depth_)
+                    b.counters_.pop_back();
+            }
+        } leave{*this};
         pseudo(e, e.beforeStyle, parent);
         if (e.isHtml() && e.hasTag(names::details) && !e.hasAttribute(names::open)) {
             // A closed <details> shows only its first <summary>: the rest is in a slot that is not rendered, whatever
@@ -733,6 +853,7 @@ private:
         const ComputedStyle* s = e->style;
         if (s->display == Display::None)
             return;
+        count(*s);
         if (s->display == Display::Contents) {
             children(*e, parent);
             return;
@@ -999,6 +1120,14 @@ private:
 
     LayoutContext& ctx_;
     std::vector<Element*> topLayer_;
+    struct Counter
+    {
+        std::string_view name;  // (in the text of the style)
+        int value;
+        int depth;  ///< of the element that made it
+    };
+    std::vector<Counter> counters_;
+    int depth_ = 0;
 };
 
 }  // namespace

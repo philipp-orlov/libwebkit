@@ -1084,14 +1084,32 @@ private:
             }
             if (t.empty())
                 continue;
-            if (s.textShadow) {
-                DisplayItem sh = textItem(font, s, t, x + f.x + s.textShadow->x, y + f.baseline + s.textShadow->y);
-                sh.color = rgba(s.textShadow->color);
-                out_.items.push_back(sh);
-            }
-            DisplayItem item = textItem(font, s, t, x + f.x, y + f.baseline);
-            item.color = color;
-            out_.items.push_back(item);
+            // (Small caps: a text item for each part, the lowercase letters as capitals in the smaller font.)
+            const auto draw = [&](float tx, float ty, RGBA c) {
+                float at = tx;
+                const auto part = [&](std::string_view text, platform::Font& partFont, float width) {
+                    DisplayItem item = textItem(&partFont, s, text, at, ty);
+                    item.color = c;
+                    out_.items.push_back(item);
+                    at += width;
+                };
+                // (word-spacing: the platform draws a text item with the spaces of the font: an item for each word.)
+                std::string_view rest = t;
+                while (!rest.empty()) {
+                    std::size_t n = rest.size();
+                    if (s.wordSpacing != 0) {
+                        n = std::min(rest.find(' '), rest.find("\xC2\xA0"));
+                        n = n == std::string_view::npos ? rest.size() : n + (rest[n] == ' ' ? 1 : 2);
+                    }
+                    const std::string_view word = rest.substr(0, n);
+                    if (!smallCapsParts(*font, word, s, part))
+                        part(word, *font, n < rest.size() ? measureText(*font, word, s) : 0);
+                    rest.remove_prefix(n);
+                }
+            };
+            if (s.textShadow)
+                draw(x + f.x + s.textShadow->x, y + f.baseline + s.textShadow->y, rgba(s.textShadow->color));
+            draw(x + f.x, y + f.baseline, color);
             if (s.decorationsInEffect != DecorationNone) {
                 const float thickness = std::max(1.f, s.fontSize / 16);
                 const RGBA color = rgba(s.decorationColorInEffect.a ? s.decorationColorInEffect : s.color);

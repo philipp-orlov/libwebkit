@@ -76,6 +76,8 @@ public:
     virtual float measure(std::string_view utf8) = 0;
     /// The byte offset in `utf8` that is nearest to `x` (for the caret and selection).
     virtual std::size_t offsetForX(std::string_view utf8, float x);
+    /// For the engine: this font at 70% of its size, which draws the lowercase letters of font-variant: small-caps.
+    Font* smallCaps = nullptr;
 };
 
 class FontBackend

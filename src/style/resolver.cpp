@@ -1296,6 +1296,38 @@ bool gridLine(Ctx& c, const Token* t, std::size_t n, GridLine& out, const char**
     return true;
 }
 
+/// counter-reset, counter-increment and counter-set: names, each with a whole number or `initial` for it.
+bool counterList(Ctx& c, const Token* t, std::size_t n, int initial, const char*& out)
+{
+    if (keyword(t, n, {"none"}) == 0) {
+        out = nullptr;
+        return true;
+    }
+    std::string text;
+    bool named = false;  // a name without its number yet
+    for (std::size_t k = 0; k <= n; ++k) {
+        if (k < n && isWs(t[k]))
+            continue;
+        const bool number = k < n && t[k].type == TokenType::Number && t[k].number == std::floor(t[k].number);
+        if (named)
+            text += ' ' + std::to_string(number ? int(t[k].number) : initial);
+        if (k == n)
+            break;
+        if (number && !named)
+            return false;
+        if (!number) {
+            if (t[k].type != TokenType::Ident)
+                return false;
+            text += (text.empty() ? "" : " ") + std::string(t[k].text);
+        }
+        named = !number;
+    }
+    if (text.empty())
+        return false;
+    out = arenaString(c.arena, text);
+    return true;
+}
+
 bool content(Ctx& c, const Token* t, std::size_t n)
 {
     switch (keyword(t, n, {"normal", "none"})) {
@@ -1329,7 +1361,26 @@ bool content(Ctx& c, const Token* t, std::size_t n)
             }
         } else if (tok.type == TokenType::Function &&
                    (equalsIgnoringCase(tok.text, "counter") || equalsIgnoringCase(tok.text, "counters"))) {
-            // Counters are not kept.
+            // A counter: the box tree builder knows its value. The text holds \1 name \2 style \1 for counter() and
+            // \1 name \2 style \2 separator \1 for counters().
+            const bool all = equalsIgnoringCase(tok.text, "counters");
+            std::string name, style = "decimal", separator;
+            int part = 0;
+            for (std::size_t j = k + 1; j + 1 < e; ++j) {
+                if (t[j].type == TokenType::Comma)
+                    ++part;
+                else if (t[j].type == TokenType::Ident && part == 0)
+                    name = std::string(t[j].text);
+                else if (t[j].type == TokenType::String && part == 1 && all)
+                    separator = std::string(t[j].text);
+                else if (t[j].type == TokenType::Ident && part == (all ? 2 : 1))
+                    style = asciiLower(t[j].text);
+                else if (!isWs(t[j]))
+                    return false;
+            }
+            if (name.empty())
+                return false;
+            text += '\1' + name + '\2' + style + (all ? '\2' + separator : std::string()) + '\1';
         } else if (isIdent(tok, "open-quote")) {
             text += "\xE2\x80\x9C";
         } else if (isIdent(tok, "close-quote")) {
@@ -2387,15 +2438,16 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         s.clipEmpty = count == 4 && (v[1] <= v[3] || v[2] <= v[0]);
         return true;
     }
-    case P::Quotes:
     case P::CounterReset:
+        return counterList(c, t, n, 0, s.counterReset);
+    case P::CounterIncrement:
+        return counterList(c, t, n, 1, s.counterIncrement);
+    case P::CounterSet:
+        return counterList(c, t, n, 0, s.counterSet);
     case P::Appearance:
         s.appearanceNone = keyword(t, n, {"none"}) == 0;
         s.appearanceTextfield = keyword(t, n, {"textfield"}) == 0;
         return true;
-    case P::CounterIncrement:
-    case P::Resize:
-    case P::ColumnCount:
     case P::ColorScheme: {
         // normal, or light and dark in the order of preference (only: the page's choice stays).
         std::uint8_t bits = 0;
@@ -2412,6 +2464,9 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         s.colorScheme = bits;
         return true;
     }
+    case P::Quotes:
+    case P::Resize:
+    case P::ColumnCount:
     case P::Isolation:
     case P::Contain:
     case P::ContentVisibility:
@@ -2675,6 +2730,9 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::GridRowStart: d.gridRowStart = s.gridRowStart, d.gridRowStartName = s.gridRowStartName; break;
     case P::GridRowEnd: d.gridRowEnd = s.gridRowEnd, d.gridRowEndName = s.gridRowEndName; break;
     case P::Content: d.content = s.content, d.contentImage = s.contentImage; break;
+    case P::CounterReset: d.counterReset = s.counterReset; break;
+    case P::CounterIncrement: d.counterIncrement = s.counterIncrement; break;
+    case P::CounterSet: d.counterSet = s.counterSet; break;
     case P::Cursor: d.cursor = s.cursor; break;
     case P::PointerEvents: d.pointerEventsNone = s.pointerEventsNone; break;
     case P::ScrollbarWidth: d.scrollbarsNone = s.scrollbarsNone; break;
@@ -4925,7 +4983,8 @@ bool sameLayout(const ComputedStyle& before, const ComputedStyle& now)
          {&ComputedStyle::fontFamily, &ComputedStyle::listStyleString, &ComputedStyle::listStyleImage, &ComputedStyle::fontFeatures,
           &ComputedStyle::fontVariantNumeric, &ComputedStyle::fontVariations, &ComputedStyle::gridAreas,
           &ComputedStyle::gridColumnStartName, &ComputedStyle::gridColumnEndName, &ComputedStyle::gridRowStartName,
-          &ComputedStyle::gridRowEndName, &ComputedStyle::content, &ComputedStyle::contentImage, &ComputedStyle::containerName})
+          &ComputedStyle::gridRowEndName, &ComputedStyle::content, &ComputedStyle::contentImage, &ComputedStyle::containerName,
+          &ComputedStyle::counterReset, &ComputedStyle::counterIncrement, &ComputedStyle::counterSet})
         if (sameText(t.*text, a.*text))
             t.*text = a.*text;
     for (Length ComputedStyle::* length :
@@ -5261,7 +5320,29 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
         static const char* n[] = {"baseline", "sub", "super", "top", "text-top", "middle", "bottom", "text-bottom"};
         return s.verticalAlign == VerticalAlign::Length ? lengthText(s.verticalAlignLength) : n[int(s.verticalAlign)];
     }
-    case P::Content: return s.content ? "\"" + std::string(s.content) + "\"" : "none";
+    case P::Content: {
+        if (!s.content)
+            return "none";
+        // (A counter is between two \1: see content().)
+        std::string out;
+        const std::string_view text = s.content;
+        for (std::size_t i = 0; i < text.size();) {
+            const bool counter = text[i] == '\1';
+            const std::size_t end = std::min(text.find('\1', i + 1), text.size());
+            std::string part(text.substr(i + (counter ? 1 : 0), end - i - (counter ? 1 : 0)));
+            if (counter) {
+                const std::size_t a = part.find('\2'), b = part.find('\2', a + 1);
+                const std::string style = part.substr(a + 1, b == std::string::npos ? b : b - a - 1);
+                part = (b == std::string::npos ? "counter(" + part.substr(0, a) : "counters(" + part.substr(0, a) + ", \"" + part.substr(b + 1) + "\"") +
+                       (style == "decimal" ? "" : ", " + style) + ")";
+            } else {
+                part = "\"" + part + "\"";
+            }
+            out += (out.empty() ? "" : " ") + part;
+            i = end + (counter ? 1 : 0);
+        }
+        return out.empty() ? "\"\"" : out;
+    }
     case P::Custom: {
         if (const CustomProperty* p = findCustomProperty(s.vars, std::string_view(property))) {
             std::string out;
@@ -5344,7 +5425,7 @@ const std::vector<std::pair<std::string_view, std::string_view>>& unusedInitials
         {"break-inside", "auto"}, {"break-before", "auto"}, {"break-after", "auto"}, {"page-break-inside", "auto"},
         {"orphans", "2"}, {"widows", "2"}, {"unicode-bidi", "normal"}, {"text-align-last", "auto"}, {"text-wrap", "wrap"},
         {"white-space-collapse", "collapse"}, {"line-break", "auto"}, {"image-rendering", "auto"}, {"shape-outside", "none"},
-        {"offset-path", "none"}, {"counter-set", "none"}, {"mask-type", "luminance"}, {"paint-order", "normal"},
+        {"offset-path", "none"}, {"mask-type", "luminance"}, {"paint-order", "normal"},
         {"shape-rendering", "auto"}, {"clip-rule", "nonzero"}, {"-webkit-tap-highlight-color", "rgba(0, 0, 0, 0.4)"},
         {"-webkit-text-size-adjust", "auto"}, {"-webkit-overflow-scrolling", "auto"}, {"-webkit-box-orient", "horizontal"},
         {"-webkit-text-stroke-width", "0px"}, {"-webkit-text-stroke", ""}, {"-webkit-text-stroke-color", ""},
@@ -5554,8 +5635,9 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
     case P::ClipPath:
     case P::Resize:
     case P::Contain:
-    case P::CounterReset:
-    case P::CounterIncrement: return "none";
+    case P::CounterReset: return s.counterReset ? s.counterReset : "none";
+    case P::CounterIncrement: return s.counterIncrement ? s.counterIncrement : "none";
+    case P::CounterSet: return s.counterSet ? s.counterSet : "none";
     case P::UserSelect: return s.userSelectNone ? "none" : "auto";
     case P::OverflowWrap: return s.overflowWrapAnywhere ? "anywhere" : "normal";
     case P::Hyphens: return "manual";
