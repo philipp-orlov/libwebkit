@@ -53,6 +53,8 @@ struct TabHost final : NavigationDelegate, UIDelegate, WebViewHost
     __weak BrowserTab* tab = nil;
 
     // NavigationDelegate.
+    void decidePolicyForNavigationAction(WebView&, const NavigationAction& action,
+                                         std::function<void(NavigationActionPolicy)> decision) override;
     void didStartProvisionalNavigation(WebView&, const Navigation&) override;
     void didCommitNavigation(WebView&, const Navigation&) override;
     void didFinishNavigation(WebView&, const Navigation&) override;
@@ -160,6 +162,18 @@ struct TabHost final : NavigationDelegate, UIDelegate, WebViewHost
 
 namespace {
 
+/// A page that the browser makes itself. It can hold the history: a web page must not open it.
+bool isBrowserPage(const std::string& url) { return url == kStartURL || url == kHistoryURL || url == "about:source"; }
+
+void TabHost::decidePolicyForNavigationAction(WebView&, const NavigationAction& action,
+                                              std::function<void(NavigationActionPolicy)> decision)
+{
+    // The browser opens its pages with loadHTMLString, which asks for no decision. So a request for one of them comes
+    // from Back or Forward, or from a web page (a link, `location`): only the first can go on.
+    const bool allowed = !isBrowserPage(action.request.url) || action.navigationType == NavigationType::BackForward;
+    decision(allowed ? NavigationActionPolicy::Allow : NavigationActionPolicy::Cancel);
+}
+
 void TabHost::didStartProvisionalNavigation(WebView&, const Navigation&) { [tab.controller tabChanged:tab]; }
 void TabHost::didCommitNavigation(WebView&, const Navigation&) { [tab.controller tabCommitted:tab]; }
 void TabHost::didFinishNavigation(WebView&, const Navigation&) { [tab.controller tabFinished:tab]; }
@@ -198,8 +212,10 @@ void TabHost::didReceiveDownload(WebView&, const URLResponse& response, const st
         NSBeep();
 }
 
-WebView* TabHost::createWebView(WebView&, const WebViewConfiguration& configuration, const NavigationAction&, const WindowFeatures&)
+WebView* TabHost::createWebView(WebView&, const WebViewConfiguration& configuration, const NavigationAction& action, const WindowFeatures&)
 {
+    if (isBrowserPage(action.request.url))
+        return nullptr;
     return [tab.controller tab:tab opensWithConfiguration:configuration];
 }
 
