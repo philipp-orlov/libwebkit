@@ -202,9 +202,13 @@ void TabHost::didReceiveDownload(WebView&, const URLResponse& response, const st
         name = @"download";
     NSURL* folder = [NSFileManager.defaultManager URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
     NSURL* target = [folder URLByAppendingPathComponent:name];
-    for (int i = 2; [NSFileManager.defaultManager fileExistsAtPath:target.path]; ++i)
-        target = [folder URLByAppendingPathComponent:[NSString stringWithFormat:@"%@ %d.%@", name.stringByDeletingPathExtension, i,
-                                                                                 name.pathExtension]];
+    NSString* stem = name.stringByDeletingPathExtension;
+    NSString* extension = name.pathExtension;
+    for (int i = 2; [NSFileManager.defaultManager fileExistsAtPath:target.path]; ++i) {
+        // (a name with no extension gets no dot: "LICENSE 2")
+        NSString* next = extension.length ? [NSString stringWithFormat:@"%@ %d.%@", stem, i, extension] : [NSString stringWithFormat:@"%@ %d", stem, i];
+        target = [folder URLByAppendingPathComponent:next];
+    }
     NSData* data = [NSData dataWithBytes:body.data() length:body.size()];
     if ([data writeToURL:target atomically:YES])
         [(AppDelegate*)NSApp.delegate addDownload:target];
