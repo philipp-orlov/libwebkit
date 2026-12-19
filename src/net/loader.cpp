@@ -5,9 +5,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <future>
 #include <sstream>
@@ -123,7 +125,13 @@ ResourceResponse fileUrl(const Url& url)
     ResourceResponse r;
     r.url = url;
     const std::string path = percentDecode(url.path);
+#ifdef _WIN32
+    // (file:///C:/dir/a.html is the file C:/dir/a.html; the path is UTF-8, which only the wide API of Windows reads.)
+    const bool drive = path.size() >= 3 && path[0] == '/' && std::isalpha(static_cast<unsigned char>(path[1])) && path[2] == ':';
+    std::ifstream in(std::filesystem::u8path(drive ? path.substr(1) : path), std::ios::binary);
+#else
     std::ifstream in(path, std::ios::binary);
+#endif
     if (!in) {
         r.error = "cannot open " + path;
         return r;
