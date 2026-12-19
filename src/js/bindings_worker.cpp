@@ -195,6 +195,7 @@ struct Bindings::Impl::Worker final : ScriptHost
     }
     void consoleMessage(ConsoleLevel level, std::string_view text) override { owner.host.consoleMessage(level, text); }
     std::string checkRequest(Url& url, const char* destination) override { return owner.host.checkRequest(url, destination); }
+    bool runtimeCodeAllowed() override { return owner.host.runtimeCodeAllowed(); }
     void alert(const std::string&) override {}
     bool confirm(const std::string&) override { return false; }
     bool prompt(const std::string&, const std::string&, std::string&) override { return false; }

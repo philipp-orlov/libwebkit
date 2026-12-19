@@ -550,7 +550,7 @@ void Element::attributeChanged(Atom name, std::string_view value, bool removed)
             css::destroyDeclarationBlock(inlineStyle_);
             inlineStyle_ = nullptr;
         }
-        if (!removed && !value.empty())
+        if (!removed && !value.empty() && !document().styleAttributesBlocked)
             inlineStyle_ = css::parseDeclarationBlock(value, document());
     }
 }

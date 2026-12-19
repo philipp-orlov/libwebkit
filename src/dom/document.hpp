@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 #include "base/url.hpp"
@@ -57,6 +58,9 @@ public:
     std::string characterSet = "UTF-8";
     std::string referrer;  ///< the Referer that the request for the document had
     ReferrerPolicy referrerPolicy = ReferrerPolicy::Default;  ///< of the Referrer-Policy header, then of <meta name="referrer">
+    /// Content-Security-Policy of the page: a style attribute does not apply; a <base> must pass this check.
+    bool styleAttributesBlocked = false;
+    std::function<bool(const Url&)> baseUrlAllowed;
     std::string lastModified;
     ReadyState readyState = ReadyState::Loading;
     bool quirksMode = false;
@@ -102,6 +106,23 @@ private:
     AtomTable atoms_;
     std::uint32_t guards_ = 0;
     bool tornDown_ = false;
+};
+
+/// While it lives, a style attribute applies also under a policy that refuses style attributes: the write comes from
+/// script through the style object, which the policy allows.
+struct StyleObjectWrite
+{
+    explicit StyleObjectWrite(Document& document) : document_(document), blocked_(document.styleAttributesBlocked)
+    {
+        document_.styleAttributesBlocked = false;
+    }
+    ~StyleObjectWrite() { document_.styleAttributesBlocked = blocked_; }
+    StyleObjectWrite(const StyleObjectWrite&) = delete;
+    StyleObjectWrite& operator=(const StyleObjectWrite&) = delete;
+
+private:
+    Document& document_;
+    bool blocked_;
 };
 
 }  // namespace webkit

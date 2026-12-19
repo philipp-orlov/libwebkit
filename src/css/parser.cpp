@@ -1414,6 +1414,7 @@ void setInlineProperty(Element& element, std::string_view name, std::string_view
             text += " !important";
         text += ';';
     }
+    StyleObjectWrite allow(element.document());
     element.setAttribute(names::style_attr, text);
 }
 
@@ -1421,6 +1422,7 @@ void removeInlineProperty(Element& element, std::string_view name)
 {
     if (!element.inlineStyle())
         return;
+    StyleObjectWrite allow(element.document());
     element.setAttribute(names::style_attr, withoutProperty(*element.inlineStyle(), name));
 }
 

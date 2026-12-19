@@ -27,10 +27,10 @@ const char kTargetKey = 0;
 
 namespace {
 
-script::Context::Options contextOptions()
+script::Context::Options contextOptions(bool runtimeCode)
 {
     script::Context::Options o;
-    o.runtimeCode = true;  // eval and new Function: pages use them
+    o.runtimeCode = runtimeCode;  // eval and new Function: pages use them, unless their Content-Security-Policy says no
     o.language = script::Language::JavaScript;
     o.stackLimit = 2000;
     return o;
@@ -78,23 +78,23 @@ Atom atomOf(Document& doc, std::string_view s) { return doc.atoms().intern(s); }
 
 // ------------------------------------------------------------------------------------------------------ wrappers ---
 
-ScriptGroup::ScriptGroup() : ctx(contextOptions()) {}
+ScriptGroup::ScriptGroup(bool runtimeCode) : ctx(contextOptions(runtimeCode)) {}
 
 namespace {
 
 /// The context of a new document: that of `peer` with a new realm in it, or a new one (also when the context of
 /// `peer` has no room for one more realm).
-std::shared_ptr<ScriptGroup> groupFor(Bindings::Impl* peer, script::Context::Realm& realm)
+std::shared_ptr<ScriptGroup> groupFor(Bindings::Impl* peer, script::Context::Realm& realm, ScriptHost& host)
 {
     if (peer && (realm = peer->ctx.createRealm()) != 0)
         return peer->group;
-    return std::make_shared<ScriptGroup>();
+    return std::make_shared<ScriptGroup>(host.runtimeCodeAllowed());
 }
 
 }  // namespace
 
 Bindings::Impl::Impl(Bindings& b, ScriptHost& h, Impl* peer)
-    : self(b), host(h), group(groupFor(peer, realm)), ctx(group->ctx), scriptDepth(group->scriptDepth), deadline(group->deadline)
+    : self(b), host(h), group(groupFor(peer, realm, h)), ctx(group->ctx), scriptDepth(group->scriptDepth), deadline(group->deadline)
 {
     Here here(*this);
     global = ctx.global();
@@ -487,6 +487,8 @@ Value Bindings::Impl::compileHandler(Element* element, EventTarget& target, Atom
     std::string source = "(function(" + std::string(isError ? "event, source, lineno, colno, error" : "event") +
                          ") {\n" + std::string(body) + "\n})";
     Value fn;
+    if (!host.inlineHandlerAllowed())
+        return Value::null();
     if (!guarded([&] { fn = ctx.eval(source, "on" + std::string(type.view()), script::Language::JavaScript); }))
         return Value::null();
     for (Listener& l : target.listeners()) {
@@ -1337,7 +1339,7 @@ void Bindings::Impl::timerFired(int id)
     guarded([&] {
         if (callback.isFunction())
             callback.callWithThis(global, args);
-        else if (callback.isString())
+        else if (callback.isString() && host.runtimeCodeAllowed())
             ctx.eval(callback.toString(), "<timer>", script::Language::JavaScript);
     });
     leave();

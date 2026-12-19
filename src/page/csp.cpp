@@ -4,13 +4,84 @@
 #include "page/csp.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 
 #include "base/string.hpp"
+#include "hash/digests.hpp"
 
 namespace webkit::csp {
 
 namespace {
+
+std::string base64(const std::uint8_t* bytes, std::size_t size)
+{
+    static const char kDigits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    for (std::size_t i = 0; i < size; i += 3) {
+        const std::uint32_t n = (std::uint32_t(bytes[i]) << 16) | (i + 1 < size ? std::uint32_t(bytes[i + 1]) << 8 : 0) |
+                                (i + 2 < size ? std::uint32_t(bytes[i + 2]) : 0);
+        out += kDigits[(n >> 18) & 63];
+        out += kDigits[(n >> 12) & 63];
+        out += i + 1 < size ? kDigits[(n >> 6) & 63] : '=';
+        out += i + 2 < size ? kDigits[n & 63] : '=';
+    }
+    return out;
+}
+
+/// Is the source 'sha256-...' (or sha384, sha512) the hash of `content`?
+bool hashMatches(std::string_view source, std::string_view content)
+{
+    if (source.size() < 10 || source.front() != '\'' || source.back() != '\'')
+        return false;
+    source = source.substr(1, source.size() - 2);
+    const std::size_t dash = source.find('-');
+    if (dash == std::string_view::npos)
+        return false;
+    const std::string algorithm = asciiLower(source.substr(0, dash));
+    std::string wanted(source.substr(dash + 1));
+    std::replace(wanted.begin(), wanted.end(), '-', '+');  // (the URL form of base64)
+    std::replace(wanted.begin(), wanted.end(), '_', '/');
+    std::uint8_t digest[64];
+    std::size_t size = 0;
+    if (algorithm == "sha256") {
+        hash::Sha256 h;
+        h.update(content.data(), content.size());
+        h.finish(digest);
+        size = 32;
+    } else if (algorithm == "sha384" || algorithm == "sha512") {
+        size = algorithm == "sha384" ? 48 : 64;
+        hash::Sha512 h(size);
+        h.update(content.data(), content.size());
+        h.finish(digest);
+    } else {
+        return false;
+    }
+    return base64(digest, size) == wanted;
+}
+
+bool isNonce(std::string_view source) { return source.size() > 8 && startsWithIgnoringCase(source, "'nonce-") && source.back() == '\''; }
+bool isHash(std::string_view source)
+{
+    return startsWithIgnoringCase(source, "'sha256-") || startsWithIgnoringCase(source, "'sha384-") || startsWithIgnoringCase(source, "'sha512-");
+}
+bool nonceMatches(std::string_view source, std::string_view nonce)
+{
+    return !nonce.empty() && isNonce(source) && source.substr(7, source.size() - 8) == nonce;
+}
+bool has(const std::vector<std::string>& sources, std::string_view keyword)
+{
+    return std::any_of(sources.begin(), sources.end(), [&](const std::string& s) { return equalsIgnoringCase(s, keyword); });
+}
+
+/// The directive as the message of a violation shows it.
+std::string shown(const std::pair<std::string, std::vector<std::string>>& directive)
+{
+    std::string out = directive.first;
+    for (const std::string& s : directive.second)
+        out += " " + s;
+    return out;
+}
 
 /// Does a scheme of a source allow the scheme of a URL? http allows https, and ws allows wss.
 bool schemeAllows(std::string_view source, const std::string& scheme)
@@ -96,6 +167,105 @@ bool directive(std::string_view policy, std::string_view name, std::vector<std::
         return true;  // (the first directive of a name counts)
     }
     return false;
+}
+
+void PolicyList::add(std::string_view header)
+{
+    for (std::size_t at = 0; at <= header.size();) {
+        const std::size_t end = std::min(header.find(',', at), header.size());
+        const std::string_view policy = header.substr(at, end - at);
+        at = end + 1;
+        Policy made;
+        for (std::size_t from = 0; from <= policy.size();) {
+            const std::size_t stop = std::min(policy.find(';', from), policy.size());
+            const std::string_view text = trimSpace(policy.substr(from, stop - from));
+            from = stop + 1;
+            const std::string name = asciiLower(text.substr(0, text.find_first_of(" \t\n\f\r")));
+            const bool known = std::any_of(made.directives.begin(), made.directives.end(), [&](const auto& d) { return d.first == name; });
+            std::vector<std::string> sources;
+            if (!name.empty() && !known && directive(text, name, sources))  // (the first directive of a name counts)
+                made.directives.emplace_back(name, std::move(sources));
+        }
+        if (!made.directives.empty())
+            policies_.push_back(std::move(made));
+    }
+}
+
+const std::pair<std::string, std::vector<std::string>>* PolicyList::Policy::sourcesFor(std::string_view directive, bool element) const
+{
+    // The order in which a directive falls back to another one.
+    std::vector<std::string_view> order;
+    if (directive == "script-src" || directive == "style-src") {
+        order = {directive == "script-src" ? (element ? "script-src-elem" : "script-src-attr") : (element ? "style-src-elem" : "style-src-attr"),
+                 directive, "default-src"};
+    } else if (directive == "frame-src") {
+        order = {"frame-src", "child-src", "default-src"};
+    } else if (directive == "worker-src") {
+        order = {"worker-src", "child-src", "script-src", "default-src"};
+    } else if (directive == "base-uri" || directive == "form-action") {
+        order = {directive};
+    } else {
+        order = {directive, "default-src"};
+    }
+    for (std::string_view name : order)
+        for (const auto& d : directives)
+            if (d.first == name)
+                return &d;
+    return nullptr;
+}
+
+std::string PolicyList::checkUrl(std::string_view directive, const Url& url, const Url& self, std::string_view nonce, bool fromScript) const
+{
+    const bool script = directive == "script-src" || directive == "worker-src";
+    for (const Policy& policy : policies_) {
+        const auto* list = policy.sourcesFor(directive, true);
+        if (!list)
+            continue;
+        const std::vector<std::string>& sources = list->second;
+        const bool byNonce = (script || directive == "style-src") &&
+                             std::any_of(sources.begin(), sources.end(), [&](const std::string& s) { return nonceMatches(s, nonce); });
+        bool allowed = byNonce;
+        if (!allowed && script && has(sources, "'strict-dynamic'")) {
+            allowed = fromScript;  // (the sources for hosts do not count; script that runs can load more script)
+        } else if (!allowed) {
+            allowed = std::any_of(sources.begin(), sources.end(), [&](const std::string& s) { return matchesSource(s, url, self); });
+        }
+        if (!allowed)
+            return shown(*list);
+    }
+    return std::string();
+}
+
+std::string PolicyList::checkInline(std::string_view directive, bool element, std::string_view nonce, std::string_view content) const
+{
+    for (const Policy& policy : policies_) {
+        const auto* list = policy.sourcesFor(directive, element);
+        if (!list)
+            continue;
+        const std::vector<std::string>& sources = list->second;
+        bool allowed = false;
+        if (element)
+            allowed = std::any_of(sources.begin(), sources.end(),
+                                  [&](const std::string& s) { return nonceMatches(s, nonce) || hashMatches(s, content); });
+        // 'unsafe-inline' does not count in a list that has a nonce or a hash, or 'strict-dynamic'.
+        const bool strict = std::any_of(sources.begin(), sources.end(), [](const std::string& s) { return isNonce(s) || isHash(s); }) ||
+                            (directive == "script-src" && has(sources, "'strict-dynamic'"));
+        if (!allowed && !strict)
+            allowed = has(sources, "'unsafe-inline'");
+        if (!allowed)
+            return shown(*list);
+    }
+    return std::string();
+}
+
+bool PolicyList::allowsEval() const
+{
+    for (const Policy& policy : policies_) {
+        const auto* list = policy.sourcesFor("script-src", true);
+        if (list && !has(list->second, "'unsafe-eval'"))
+            return false;
+    }
+    return true;
 }
 
 std::string checkFrameAncestors(const ResourceResponse& response, const std::vector<Url>& ancestors)

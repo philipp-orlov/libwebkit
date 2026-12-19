@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "css/parser.hpp"
@@ -22,6 +23,7 @@
 #include "mem/arena.hpp"
 #include "net/loader.hpp"
 #include "page/animations.hpp"
+#include "page/csp.hpp"
 #include "page/image_resource.hpp"
 #include "paint/painter.hpp"
 #include "style/resolver.hpp"
@@ -157,7 +159,11 @@ public:
     std::vector<std::pair<std::string, std::string>>& storage(const std::string& origin, bool session) override;
     std::vector<std::pair<std::string, std::string>>& databases(const std::string& origin) override;
     void consoleMessage(ConsoleLevel level, std::string_view text) override;
-    std::string checkRequest(Url& url, const char* destination) override;
+    std::string checkRequest(Url& url, const char* destination) override { return checkRequest(url, destination, nullptr); }
+    /// `from`: the element that asks (its nonce can allow the request).
+    std::string checkRequest(Url& url, const char* destination, const Element* from);
+    bool runtimeCodeAllowed() override { return csp_.allowsEval(); }
+    bool inlineHandlerAllowed() override { return inlineAllowed("script-src", nullptr, std::string_view(), "an event handler attribute"); }
     std::string firstParty() override;
     /// True after the document, or a frame of it, got content with http while it has https itself.
     bool showedInsecureContent() const { return insecureContent_; }
@@ -237,6 +243,11 @@ private:
     void runUserScripts(UserScriptInjectionTime time);
     /// refusedByNosniff, with a message for the console.
     bool typeRefused(const ResourceResponse& response, bool script);
+    /// Content-Security-Policy for inline content, with a message for the console when the policy refuses it. `element`:
+    /// the <script> or <style> that has the content; null for an attribute. `what`: the thing, for the message.
+    bool inlineAllowed(const char* directive, const Element* element, std::string_view content, const char* what);
+    /// Tell the document what its policy says (after the policy changed).
+    void applyPolicy();
     void metaChanged(Element& meta);  ///< a <meta> element is in the document: what it says to the page
 
     // Subresources.
@@ -375,6 +386,10 @@ private:
     std::uint64_t generation_ = 0;  ///< changes with each document: late callbacks of an older one do nothing
     std::uint64_t provisional_ = 0;
     bool insecureContent_ = false;  ///< see showedInsecureContent
+    csp::PolicyList csp_;                               ///< the Content-Security-Policy of the document
+    std::vector<std::string> commitCsp_;                ///< what the next committed document gets: its policy headers
+    std::unordered_set<std::string> cspApprovedScripts_;  ///< the URLs of the <script> elements that the policy allowed
+    bool baseRefused_ = false;                          ///< the console has the message about a <base> that is refused
     std::optional<ReferrerPolicy> navigationReferrerPolicy_;  ///< of the navigation that started last (see startNavigation)
     std::string navigationFirstParty_;                        ///< and the host of the page that started it; empty: the application
     std::string commitReferrer_;                              ///< what the next committed document gets: its referrer

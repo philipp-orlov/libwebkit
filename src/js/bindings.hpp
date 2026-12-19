@@ -147,6 +147,11 @@ public:
     /// The policies of the page for a request that script starts (mixed content). They can change the URL (http to https).
     /// `destination`: as Sec-Fetch-Dest names it. The error that blocks the request; empty when it can start.
     virtual std::string checkRequest(Url& url, const char* destination) { return std::string(); }
+    /// Content-Security-Policy: can script compile a string (eval, new Function, a timer with a string)? The context of
+    /// a new page gets the answer when it is made.
+    virtual bool runtimeCodeAllowed() { return true; }
+    /// Content-Security-Policy: can the code of an event handler attribute (onclick="...") run?
+    virtual bool inlineHandlerAllowed() { return true; }
     virtual void alert(const std::string& message) = 0;
     virtual bool confirm(const std::string& message) = 0;
     virtual bool prompt(const std::string& message, const std::string& defaultText, std::string& result) = 0;

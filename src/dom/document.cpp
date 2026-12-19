@@ -119,7 +119,7 @@ Url Document::baseUrl() const
         Element* e = toElement(n);
         if (e && e->hasTag(names::base) && e->hasAttribute(names::href)) {
             Url u = Url::parse(e->attribute(names::href), &url);
-            if (u.valid)
+            if (u.valid && (!baseUrlAllowed || baseUrlAllowed(u)))
                 return u;
             break;
         }

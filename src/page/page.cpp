@@ -354,7 +354,7 @@ void Page::startNavigation(URLRequest request, NavigationType type, bool replace
         return;
     }
     if (url.scheme == "javascript") {
-        if (bindings_ && config_.javaScriptEnabled) {
+        if (bindings_ && config_.javaScriptEnabled && inlineAllowed("script-src", nullptr, std::string_view(), "a javascript: URL")) {
             bindings_->runScript(percentDecode(request.url.substr(request.url.find(':') + 1)), "javascript:");
             invalidate();
         }
@@ -455,9 +455,8 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
         commit(url, std::string(), "text/html", replace, historyIndex, type, request);
         return;
     }
-    if (parent_ && parent_->doc_ && mixedContentFor(parent_->doc_->url, url, "iframe") == MixedContent::Block) {
-        // Mixed content: a frame with http in a page with https stays empty.
-        consoleMessage(ConsoleLevel::Error, "Mixed Content: blocked " + url.href());
+    if (Url asked = url; parent_ && parent_->doc_ && !parent_->checkRequest(asked, "iframe").empty()) {
+        // Mixed content, or the Content-Security-Policy of the parent (frame-src): the frame stays empty.
         commit(Url::parse("about:blank"), std::string(), "text/html", replace, historyIndex, type, request);
         return;
     }
@@ -554,6 +553,10 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
                 shownMime = "text/html";
             }
             commitReferrer_ = response->referrer;
+            commitCsp_.clear();
+            for (const auto& h : response->headers)
+                if (equalsIgnoringCase(h.first, "content-security-policy"))
+                    commitCsp_.push_back(h.second);
             commitReferrerPolicy_ = parseReferrerPolicy(response->header("referrer-policy"), ReferrerPolicy::Default);
             commit(response->url, html, shownMime, replace, historyIndex, type, request);
         };
@@ -624,6 +627,7 @@ void Page::tearDown()
         doc_->client = nullptr;
         doc_->window = nullptr;
         doc_->page = nullptr;
+        doc_->baseUrlAllowed = nullptr;
     }
     players_.clear();
     resolver_.reset();
@@ -650,6 +654,17 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
     doc_ = Ref<Document>(new Document());
     doc_->url = url;
     insecureContent_ = false;
+    // The Content-Security-Policy: of the response; a document with a local address (about:, blob:, data:) in a frame
+    // has that of its parent.
+    csp_ = csp::PolicyList();
+    for (const std::string& header : commitCsp_)
+        csp_.add(header);
+    commitCsp_.clear();
+    if (parent_ && !url.isHttp() && url.scheme != "file")
+        csp_ = parent_->csp_;
+    cspApprovedScripts_.clear();
+    baseRefused_ = false;
+    applyPolicy();
     doc_->referrer = std::move(commitReferrer_);
     doc_->referrerPolicy = commitReferrerPolicy_;
     commitReferrer_.clear();
@@ -917,6 +932,28 @@ void Page::prepareScript(Element& script, bool parserInserted)
             p->url.hasFragment = true;
         }
     }
+    if (!csp_.empty()) {
+        // Content-Security-Policy: the element itself, with its nonce. (The request for its file is not checked again.)
+        const std::string_view nonce = script.attribute(doc_->atoms().intern("nonce"));
+        const std::string refused = external ? csp_.checkUrl("script-src", p->url, doc_->url, nonce, !parserInserted)
+                                             : csp_.checkInline("script-src", true, nonce, p->source);
+        if (!refused.empty()) {
+            consoleMessage(ConsoleLevel::Error, "Refused to run " + (external ? "the script " + p->url.href() : std::string("an inline script")) +
+                                                    ": it violates the Content-Security-Policy directive \"" + refused + "\"");
+            if (external) {
+                Ref<Element> keep(&script);
+                auto alive = alive_;
+                const std::uint64_t gen = generation_;
+                platform_.runLoop().post([this, alive, gen, keep] {
+                    if (*alive && gen == generation_)
+                        fireSimpleEvent(*keep, "error");
+                });
+            }
+            return;
+        }
+        if (external)
+            cspApprovedScripts_.insert(p->url.href());
+    }
     const bool asyncAttr = script.hasAttribute(names::async);
 
     // Modules: their imports load first; they run after parsing, or when ready with async.
@@ -1062,6 +1099,12 @@ bool Page::typeRefused(const ResourceResponse& response, bool script)
 
 void Page::metaChanged(Element& meta)
 {
+    // <meta http-equiv="Content-Security-Policy" content="...">: one more policy for the document from here on.
+    if (meta.isConnected() && equalsIgnoringCase(meta.attribute(names::http_equiv), "content-security-policy") &&
+        !meta.attribute(names::content).empty()) {
+        csp_.add(meta.attribute(names::content));
+        applyPolicy();
+    }
     // <meta name="referrer" content="...">: the referrer policy of the document from here on.
     if (meta.isConnected() && equalsIgnoringCase(meta.attribute(names::name), "referrer"))
         doc_->referrerPolicy = parseReferrerPolicy(meta.attribute(names::content), doc_->referrerPolicy);
@@ -1117,7 +1160,7 @@ std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResp
     }
     ResourceRequest rq;
     rq.url = url;
-    rq.blocked = checkRequest(rq.url, destination);
+    rq.blocked = checkRequest(rq.url, destination, from);
     rq.firstParty = firstParty();
     if (doc_->url.isHttp()) {
         rq.referrer = doc_->url.withoutFragment();
@@ -1165,8 +1208,10 @@ void Page::loadStyleSheet(Element& link)
     if (preload) {
         // (Pages wait for it to make the link a stylesheet: <link rel=preload as=style onload="this.rel='stylesheet'">.)
         Ref<Element> keep(&link);
+        const std::string as = asciiLower(trimSpace(link.attribute(names::as)));
+        const char* destination = as == "style" ? "style" : as == "script" ? "script" : as == "font" ? "font" : as == "image" ? "image" : "empty";
         loadResource(url, [this, keep](ResourceResponse&& r) { fireSimpleEvent(*keep, r.status == 0 || r.status >= 400 ? "error" : "load"); },
-                     true, "empty", &link);
+                     true, destination, &link);
         return;
     }
     ElementRare& rare = link.rare();
@@ -1406,6 +1451,16 @@ void Page::collectSheets(std::vector<std::shared_ptr<css::StyleSheet>>& out)
         if (e->hasTag(names::style)) {
             std::string text = e->textContent();
             ElementRare& r = e->rare();
+            if (!csp_.empty() && !text.empty()) {
+                // Content-Security-Policy: a <style> that the policy refuses is empty. (One message, when it is new.)
+                const std::string refused = csp_.checkInline("style-src", true, e->attribute(doc_->atoms().intern("nonce")), text);
+                if (!refused.empty()) {
+                    if (!r.sheet)
+                        consoleMessage(ConsoleLevel::Error, "Refused to apply an inline style: it violates the Content-Security-Policy directive \"" +
+                                                                refused + "\"");
+                    text.clear();
+                }
+            }
             if (r.sheetEdited && r.editedFrom == text)
                 text = r.editedSheet;
             if (!r.sheet || r.sheet->source != text) {
@@ -1827,10 +1882,56 @@ std::string Page::firstParty()
     return top->doc_ && top->doc_->url.isHttp() ? top->doc_->url.host : std::string();
 }
 
-std::string Page::checkRequest(Url& url, const char* destination)
+bool Page::inlineAllowed(const char* directive, const Element* element, std::string_view content, const char* what)
+{
+    if (csp_.empty())
+        return true;
+    const std::string_view nonce = element ? element->attribute(doc_->atoms().intern("nonce")) : std::string_view();
+    const std::string refused = csp_.checkInline(directive, element != nullptr, nonce, content);
+    if (refused.empty())
+        return true;
+    consoleMessage(ConsoleLevel::Error, std::string("Refused to run ") + what + ": it violates the Content-Security-Policy directive \"" + refused + "\"");
+    return false;
+}
+
+void Page::applyPolicy()
+{
+    if (!doc_)
+        return;
+    doc_->styleAttributesBlocked = !csp_.checkInline("style-src", false, std::string_view(), std::string_view()).empty();
+    if (csp_.empty()) {
+        doc_->baseUrlAllowed = nullptr;
+        return;
+    }
+    doc_->baseUrlAllowed = [this](const Url& base) {
+        const std::string refused = csp_.checkUrl("base-uri", base, doc_->url);
+        if (!refused.empty() && !baseRefused_) {
+            baseRefused_ = true;
+            consoleMessage(ConsoleLevel::Error, "Refused to use the base URL " + base.href() + ": it violates the Content-Security-Policy directive \"" +
+                                                    refused + "\"");
+        }
+        return refused.empty();
+    };
+}
+
+std::string Page::checkRequest(Url& url, const char* destination, const Element* from)
 {
     if (!doc_)
         return std::string();
+    if (!csp_.empty() && url.scheme != "about") {
+        // Content-Security-Policy. (A <script> element had its check in prepareScript.)
+        const std::string_view d = destination;
+        const char* directive = d == "script" ? "script-src" : d == "style" ? "style-src" : d == "image" ? "img-src" : d == "font" ? "font-src"
+                                : d == "video" || d == "audio" ? "media-src" : d == "iframe" ? "frame-src" : d == "worker" ? "worker-src"
+                                                                                                                              : "connect-src";
+        const bool approved = d == "script" && (from || cspApprovedScripts_.count(url.href()));
+        const std::string_view nonce = from ? from->attribute(doc_->atoms().intern("nonce")) : std::string_view();
+        if (const std::string refused = approved ? std::string() : csp_.checkUrl(directive, url, doc_->url, nonce, from == nullptr); !refused.empty()) {
+            std::string error = "Refused to load " + url.href() + ": it violates the Content-Security-Policy directive \"" + refused + "\"";
+            consoleMessage(ConsoleLevel::Error, error);
+            return error;
+        }
+    }
     switch (mixedContentFor(doc_->url, url, destination)) {
     case MixedContent::Block: {
         std::string error = "Mixed Content: blocked " + url.href();
@@ -2048,6 +2149,11 @@ void Page::submitForm(Element& form, Element* submitter)
     Url target = action.empty() ? doc_->url : doc_->completeUrl(action);
     if (!target.valid)
         return;
+    if (const std::string refused = csp_.checkUrl("form-action", target, doc_->url); !refused.empty()) {
+        consoleMessage(ConsoleLevel::Error, "Refused to send a form to " + target.href() + ": it violates the Content-Security-Policy directive \"" +
+                                                refused + "\"");
+        return;
+    }
     const std::string method = asciiLower(attr("formmethod", names::method));
     const std::string enctype = asciiLower(attr("formenctype", names::enctype));
     const std::string targetName = attr("formtarget", names::target);

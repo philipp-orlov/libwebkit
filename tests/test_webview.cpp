@@ -267,6 +267,19 @@ int main()
         refLog[std::string(c.request().queryString)] = std::string(c.request().headers.get("referer"));
         c.text("ok");
     });
+    // A page with the Content-Security-Policy of its query "p" and the body of its query "b" (both percent-encoded).
+    server.onGet("/csp", [](http::HttpContext& c) {
+        const std::string policy = webkit::percentDecode(c.query("p"));
+        if (!policy.empty())
+            c.header("Content-Security-Policy", policy);
+        c.text("<!DOCTYPE html><html><head></head><body>" + webkit::percentDecode(c.query("b")) + "</body></html>", "text/html");
+    });
+    // A script that uses eval, and tells what it got.
+    server.onGet("/csp-eval.js", [](http::HttpContext& c) {
+        c.text("try { window.evalResult = String(eval('40 + 2')) } catch (e) { window.evalResult = e.name }"
+               "try { window.functionResult = String(new Function('return 7')()) } catch (e) { window.functionResult = e.name }",
+               "text/javascript");
+    });
     // Documents that say who can have them in a frame; each tells its parent when it loaded. And a script and a style
     // sheet with a type that is not theirs: with "?nosniff", the response says that the type is final.
     {
@@ -1734,6 +1747,151 @@ int main()
         CHECK(sources.size() == 2 && sources[0] == "'self'" && sources[1] == "https://x.test");
         CHECK(!csp::directive("default-src 'self'", "frame-ancestors", sources));
         CHECK(csp::directive("frame-ancestors", "frame-ancestors", sources) && sources.empty());
+    }
+    {
+        // Content-Security-Policy.
+        struct Console final : WebViewHost
+        {
+            std::vector<std::string> errors;
+            void consoleMessage(WebView&, int level, const std::string& text) override
+            {
+                if (level == 3)
+                    errors.push_back(text);
+            }
+        } console;
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.host = &console;
+        const std::string other = "http://localhost:" + std::to_string(server.boundPort());
+        auto enc = [](const std::string& text) {
+            static const char kHex[] = "0123456789ABCDEF";
+            std::string out;
+            for (unsigned char ch : text) {
+                if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+                    out += char(ch);
+                } else {
+                    out += '%';
+                    out += kHex[ch >> 4];
+                    out += kHex[ch & 15];
+                }
+            }
+            return out;
+        };
+        // Load a page with the policy and the body; `add(tag, name, attributes, text)` puts an element in and keeps its events.
+        auto open = [&](const std::string& policy, const std::string& body = std::string()) {
+            console.errors.clear();
+            loadAndWait(view, d, [&] { view.load(URLRequest(base + "/csp?p=" + enc(policy) + "&b=" + enc(body))); });
+            eval(view, "window.ev = []; window.O = '" + other + "'; window.add = (tag, name, attributes, text) => { const e = document.createElement(tag);"
+                       "e.onload = () => ev.push(name + ' load'); e.onerror = () => ev.push(name + ' error');"
+                       "for (const k in attributes) e.setAttribute(k, attributes[k]); if (text) e.textContent = text;"
+                       "(tag == 'link' || tag == 'style' ? document.head : document.body).append(e); return e }; 0");
+        };
+        auto events = [&](int count) {
+            runUntil([&] { return eval(view, "ev.length") == std::to_string(count); }, 4000);
+            return eval(view, "ev.sort().join()");
+        };
+        auto logged = [&](const std::string& key) {
+            std::lock_guard<std::mutex> lock(refMutex);
+            return refLog.count(key) != 0;
+        };
+        auto refusals = [&](const std::string& directive) {
+            return std::count_if(console.errors.begin(), console.errors.end(), [&](const std::string& e) {
+                return e.find("Content-Security-Policy directive \"" + directive) != std::string::npos;
+            });
+        };
+
+        // script-src 'self': a script of the page's origin runs. One of another origin, an inline script, an event handler
+        // attribute, a javascript: URL and eval do not.
+        open("script-src 'self'", "<script>window.parserInline = 1</script><button id=b onclick='window.clicked = 1'>b</button>"
+                                   "<a id=j href='javascript:window.viaLink = 1'>j</a>");
+        eval(view, "add('script', 'own', {src: '/mixed.js?csp-own'}); add('script', 'far', {src: O + '/mixed.js?csp-far'});"
+                   "add('script', 'inline', {}, 'window.scriptInline = 1'); add('script', 'eval', {src: '/csp-eval.js'});"
+                   "document.getElementById('b').click(); document.getElementById('j').click(); 0");
+        CHECK_EQ(events(3), std::string("\"eval load,far error,own load\""));
+        CHECK_EQ(eval(view, "[window.mixedRan, window.parserInline, window.scriptInline, window.clicked, window.viaLink, window.evalResult, window.functionResult].join()"),
+                 std::string("\"1,,,,,EvalError,EvalError\""));
+        CHECK(logged("csp-own") && !logged("csp-far"));
+        CHECK(refusals("script-src 'self'") == 5);  // the far script, two inline scripts, the handler, the javascript: URL
+        // With 'unsafe-inline' and 'unsafe-eval', they run.
+        open("script-src 'self' 'unsafe-inline' 'unsafe-eval'", "<script>window.parserInline = 1</script><button id=b onclick='window.clicked = 1'>b</button>");
+        eval(view, "add('script', 'eval', {src: '/csp-eval.js'}); document.getElementById('b').click(); 0");
+        CHECK_EQ(events(1), std::string("\"eval load\""));
+        CHECK_EQ(eval(view, "[window.parserInline, window.clicked, window.evalResult, window.functionResult].join()"), std::string("\"1,1,42,7\""));
+        CHECK(console.errors.empty());
+
+        // A nonce allows the element that has it, also a script of another origin. 'unsafe-inline' does not count then.
+        open("script-src 'nonce-abc' 'unsafe-inline'", "<script nonce=abc>window.withNonce = 1</script><script>window.noNonce = 1</script>"
+                                                        "<script nonce=other>window.wrongNonce = 1</script>");
+        eval(view, "add('script', 'far', {src: O + '/mixed.js?csp-nonce', nonce: 'abc'}); add('script', 'own', {src: '/mixed.js?csp-no-nonce'}); 0");
+        CHECK_EQ(events(2), std::string("\"far load,own error\""));
+        CHECK_EQ(eval(view, "[window.withNonce, window.noNonce, window.wrongNonce, window.mixedRan].join()"), std::string("\"1,,,1\""));
+        CHECK(logged("csp-nonce") && !logged("csp-no-nonce"));
+
+        // A hash allows the inline script with that text.
+        open("script-src 'sha256-cg2JpTCV9Uu+UL0c70kKf1QYFBgkR6PrJ9PqTSnjAvw='", "<script>window.hashed = 1</script><script>window.hashed = 2</script>");
+        CHECK_EQ(eval(view, "window.hashed"), std::string("1"));
+        open("script-src 'sha384-bqw9Nfa8dq4T4kTc01SVpeIl2T6WT8ONzwgax3r3sP6p6h/6C1LKrPbaRdv7vGw7'", "<script>window.hashed = 1</script>");
+        CHECK_EQ(eval(view, "window.hashed"), std::string("1"));
+
+        // 'strict-dynamic': a script that script made loads from each origin; a script of the parser needs the nonce.
+        open("script-src 'nonce-n' 'strict-dynamic' https: 'self'", "<script src='/mixed.js?csp-parser'></script><script nonce=n>window.trusted = 1</script>");
+        eval(view, "add('script', 'made', {src: O + '/mixed.js?csp-made'}); 0");
+        CHECK_EQ(events(1), std::string("\"made load\""));
+        CHECK_EQ(eval(view, "[window.trusted, window.mixedRan].join()"), std::string("\"1,1\""));
+        CHECK(logged("csp-made") && !logged("csp-parser"));
+
+        // style-src 'self': a style sheet of the origin applies; <style> and a style attribute do not. Script can set a style.
+        open("style-src 'self'", "<style>#a { color: rgb(9, 9, 9) }</style><p id=a>a</p><p id=b style='color: rgb(7, 7, 7)'>b</p>"
+                                  "<p id=typed-csp>c</p><p id=d>d</p>");
+        eval(view, "add('link', 'sheet', {rel: 'stylesheet', href: '/sniff.css?typed-csp'}); add('link', 'far', {rel: 'stylesheet', href: O + '/sniff.css?typed-far'});"
+                   "document.getElementById('d').style.color = 'rgb(8, 8, 8)'; document.getElementById('a').setAttribute('style', 'color: rgb(6, 6, 6)'); 0");
+        CHECK_EQ(events(2), std::string("\"far error,sheet load\""));
+        CHECK_EQ(eval(view, "['a', 'b', 'typed-csp', 'd'].map(id => getComputedStyle(document.getElementById(id)).color).join(';')"),
+                 std::string("\"rgb(0, 0, 0);rgb(0, 0, 0);rgb(1, 2, 3);rgb(8, 8, 8)\""));
+        CHECK(refusals("style-src 'self'") >= 2);
+        open("style-src 'unsafe-inline'", "<style>#a { color: rgb(9, 9, 9) }</style><p id=a>a</p><p id=b style='color: rgb(7, 7, 7)'>b</p>");
+        CHECK_EQ(eval(view, "['a', 'b'].map(id => getComputedStyle(document.getElementById(id)).color).join(';')"),
+                 std::string("\"rgb(9, 9, 9);rgb(7, 7, 7)\""));
+        open("style-src 'nonce-s'", "<style nonce=s>#a { color: rgb(9, 9, 9) }</style><style>#b { color: rgb(7, 7, 7) }</style><p id=a>a</p><p id=b>b</p>");
+        CHECK_EQ(eval(view, "['a', 'b'].map(id => getComputedStyle(document.getElementById(id)).color).join(';')"),
+                 std::string("\"rgb(9, 9, 9);rgb(0, 0, 0)\""));
+
+        // img-src, connect-src, frame-src; default-src is the fallback.
+        open("img-src 'self' data:; connect-src 'self'; frame-src 'none'");
+        eval(view, "add('img', 'own', {src: '/mixed.js?csp-img-own'}); add('img', 'far', {src: O + '/mixed.js?csp-img-far'});"
+                   "add('iframe', 'frame', {src: '/mixed.js?csp-frame'});"
+                   "fetch(O + '/cors-open?csp-connect').then(() => ev.push('fetch load'), () => ev.push('fetch error'));"
+                   "fetch('/mixed.js?csp-connect-own').then(() => ev.push('own-fetch load'), () => ev.push('own-fetch error')); 0");
+        CHECK_EQ(events(5), std::string("\"far error,fetch error,frame load,own error,own-fetch load\""));  // (own: the file is not a picture)
+        CHECK(logged("csp-img-own") && !logged("csp-img-far") && !logged("csp-frame") && !logged("csp-connect") && logged("csp-connect-own"));
+        CHECK(refusals("img-src 'self' data:") == 1 && refusals("connect-src 'self'") == 1 && refusals("frame-src 'none'") == 1);
+        open("default-src 'none'");
+        eval(view, "add('img', 'own', {src: '/mixed.js?csp-default'}); 0");
+        CHECK_EQ(events(1), std::string("\"own error\""));
+        CHECK(!logged("csp-default") && refusals("default-src 'none'") == 1);
+
+        // Each policy must allow the thing: two headers in one, and a <meta> after the header.
+        open("img-src *, img-src 'none'");
+        eval(view, "add('img', 'own', {src: '/mixed.js?csp-two'}); 0");
+        CHECK_EQ(events(1), std::string("\"own error\""));
+        CHECK(!logged("csp-two"));
+        open("");
+        eval(view, "document.head.innerHTML = '<meta http-equiv=\"Content-Security-Policy\" content=\"img-src \\'none\\'\">'; add('img', 'own', {src: '/mixed.js?csp-meta'}); 0");
+        CHECK_EQ(events(1), std::string("\"own error\""));
+        CHECK(!logged("csp-meta"));
+
+        // form-action and base-uri.
+        open("form-action 'self'; base-uri 'none'", "<form id=f action='" + other + "/track'><input name=q value=1></form>");
+        eval(view, "document.head.innerHTML = '<base href=\"" + other + "/\">'; 0");
+        CHECK_EQ(eval(view, "document.baseURI.split('?')[0]"), "\"" + base + "/csp\"");
+        eval(view, "document.getElementById('f').submit(); 0");
+        runUntil([] { return false; }, 300);
+        CHECK(view.url().rfind(base + "/csp", 0) == 0);
+        CHECK(refusals("form-action 'self'") == 1 && refusals("base-uri 'none'") == 1);
     }
     {
         // Who can have a document in a frame: X-Frame-Options and frame-ancestors of Content-Security-Policy.

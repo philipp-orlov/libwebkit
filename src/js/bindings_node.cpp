@@ -1413,7 +1413,9 @@ void Bindings::Impl::installNodes()
             StyleRef& r = ref(c);
             if (r.computed)
                 throwDom("NoModificationAllowedError", "The computed style cannot be changed.");
-            static_cast<Element*>(r.element.get())->setAttribute(names::style, c.arg(0).toString());
+            Element* e = static_cast<Element*>(r.element.get());
+            StyleObjectWrite allow(e->document());
+            e->setAttribute(names::style, c.arg(0).toString());
             return Value::undefined();
         });
         auto declaredNames = [](StyleRef& r) {
@@ -1501,6 +1503,7 @@ void Bindings::Impl::installNodes()
             self.defineProperty("__style", v, script::PropertyFlags::None);
             return v;
         }, [elementThis](CallInfo& c) {
+            StyleObjectWrite allow(elementThis(c).document());
             elementThis(c).setAttribute(names::style, c.arg(0).toString());
             return Value::undefined();
         });
