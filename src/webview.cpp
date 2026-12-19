@@ -223,6 +223,60 @@ void WebsiteDataStore::save()
     }
 }
 
+// The sites of a storage key ("site^origin"): the site of the top page and the site of the origin.
+static std::vector<std::string> sitesOfStorageKey(const std::string& key)
+{
+    std::vector<std::string> sites;
+    const std::size_t caret = key.find('^');
+    if (caret == std::string::npos)
+        return sites;
+    const std::string top = key.substr(0, caret);
+    if (!top.empty() && top != "null" && top.find("://") == std::string::npos)
+        sites.push_back(top);
+    const std::string host = Url::parse(key.substr(caret + 1)).host;
+    if (!host.empty())
+        sites.push_back(registrableDomain(host));
+    return sites;
+}
+
+std::vector<std::string> WebsiteDataStore::sitesWithData()
+{
+    std::set<std::string> sites;
+    for (const Cookie& c : jar_->all()) {
+        sites.insert(registrableDomain(c.domain));
+        if (!c.partition.empty())
+            sites.insert(c.partition);
+    }
+    for (const auto* areas : {&local_, &databases_})
+        for (const auto& [key, area] : *areas)
+            if (!area.empty())
+                for (std::string& site : sitesOfStorageKey(key))
+                    sites.insert(std::move(site));
+    return std::vector<std::string>(sites.begin(), sites.end());
+}
+
+void WebsiteDataStore::removeData(const std::set<std::string>& sites)
+{
+    for (const Cookie& c : jar_->all())
+        if (sites.count(registrableDomain(c.domain)) || (!c.partition.empty() && sites.count(c.partition)))
+            jar_->remove(c.domain, c.name, c.path);
+    for (auto* areas : {&local_, &databases_})
+        for (auto it = areas->begin(); it != areas->end();) {
+            const std::vector<std::string> of = sitesOfStorageKey(it->first);
+            const bool match = std::any_of(of.begin(), of.end(), [&](const std::string& s) { return sites.count(s) > 0; });
+            it = match ? areas->erase(it) : std::next(it);
+        }
+    const std::int64_t now = std::time(nullptr);
+    std::vector<HstsList::Entry> keep;
+    for (const HstsList::Entry& e : hsts_->all(now))
+        if (!sites.count(registrableDomain(e.host)))
+            keep.push_back(e);
+    hsts_->clear();
+    for (const HstsList::Entry& e : keep)
+        hsts_->insert(e);
+    save();
+}
+
 void WebsiteDataStore::removeAllData(std::function<void()> completion)
 {
     jar_->clear();

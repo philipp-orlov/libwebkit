@@ -16,6 +16,7 @@
 
 #include <http/server.hpp>
 
+#include "net/cookies.hpp"
 #include "net/hsts.hpp"
 #include "page/csp.hpp"
 #include "page/download.hpp"
@@ -1814,6 +1815,36 @@ int main()
         CHECK(sources.size() == 2 && sources[0] == "'self'" && sources[1] == "https://x.test");
         CHECK(!csp::directive("default-src 'self'", "frame-ancestors", sources));
         CHECK(csp::directive("frame-ancestors", "frame-ancestors", sources) && sources.empty());
+    }
+    {
+        // The sites with data, and removing the data of one site (P7.5): cookies (also those of a third party under
+        // the site), web storage, IndexedDB, and HSTS.
+        WebsiteDataStore store;
+        store.cookieJar().set(Url::parse("https://www.a.test/"), "x=1; Max-Age=600");
+        store.cookieJar().set(Url::parse("https://b.test/"), "y=2; Max-Age=600");
+        Cookie tracker;
+        tracker.name = "t";
+        tracker.value = "3";
+        tracker.domain = "c.test";
+        tracker.path = "/";
+        tracker.partition = "a.test";
+        store.cookieJar().insert(tracker);
+        store.localStorage("a.test^https://www.a.test").push_back({"k", "v"});
+        store.localStorage("d.test^https://frame.e.test").push_back({"k", "v"});
+        store.indexedDatabases("b.test^https://b.test").push_back({"db", "{}"});
+        store.hstsList().set("www.a.test", "max-age=600", std::time(nullptr));
+        auto joined = [](const std::vector<std::string>& v) {
+            std::string s;
+            for (const auto& x : v)
+                s += (s.empty() ? "" : " ") + x;
+            return s;
+        };
+        CHECK_EQ(joined(store.sitesWithData()), std::string("a.test b.test c.test d.test e.test"));
+        store.removeData({"a.test", "e.test"});
+        CHECK_EQ(joined(store.sitesWithData()), std::string("b.test"));  // (the only data under d.test was that of e.test)
+        CHECK(store.cookieJar().all().size() == 1);
+        CHECK(!store.hstsList().has("www.a.test", std::time(nullptr)));
+        CHECK(store.indexedDatabases("b.test^https://b.test").size() == 1);
     }
     {
         // Downloads (P7.1): the engine writes the file as it comes, first as <name>.download, with progress. A cancel

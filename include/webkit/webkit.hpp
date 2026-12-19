@@ -306,6 +306,11 @@ public:
     void removeAllData(std::function<void()> completion = nullptr);
     /// Write the data to the folder now (it is also written when the store goes away).
     void save();
+    /// The sites (registrable domains) that have cookies, web storage or IndexedDB data in the store, sorted.
+    std::vector<std::string> sitesWithData();
+    /// Remove the cookies, the web storage, the IndexedDB data and the HSTS entries of these sites. The data of a third
+    /// party under one of these sites goes too (partitioned cookies, storage of frames).
+    void removeData(const std::set<std::string>& sites);
 
     CookieJar& cookieJar() { return *jar_; }
     /// The hosts that must get https (HSTS). A persistent store saves it with the cookies.
