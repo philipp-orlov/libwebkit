@@ -648,7 +648,6 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         nav.set("maxTouchPoints", Value(0));
         nav.set("pdfViewerEnabled", Value(false));
         nav.set("hardwareConcurrency", Value(4));
-        nav.set("deviceMemory", Value(8));
         method(nav, "javaEnabled", [](CallInfo&) { return Value(false); });
         method(nav, "vibrate", [](CallInfo&) { return Value(false); }, 1);
         method(nav, "sendBeacon", [this](CallInfo& c) {

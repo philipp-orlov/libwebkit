@@ -2359,14 +2359,8 @@ navigator.clipboard = {
     read: () => Promise.resolve([]),
 };
 navigator.permissions = { query: (d) => Promise.resolve({ name: d?.name, state: 'prompt', onchange: null }) };
-navigator.geolocation = {
-    getCurrentPosition: (ok, fail) => fail && setTimeout(() => fail({ code: 1, message: 'Geolocation is not available.', PERMISSION_DENIED: 1 }), 0),
-    watchPosition: () => 0,
-    clearWatch: () => {},
-};
 navigator.storage = { estimate: () => Promise.resolve({ quota: 10 << 20, usage: 0 }), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) };
 navigator.userActivation = { hasBeenActive: true, isActive: false };
-navigator.connection = { effectiveType: '4g', downlink: 10, rtt: 50, saveData: false, addEventListener() {}, removeEventListener() {} };
 navigator.share = () => Promise.reject(new DOMException('Sharing is not supported.', 'NotAllowedError'));
 navigator.canShare = () => false;
 navigator.getGamepads = () => [];

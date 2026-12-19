@@ -1796,6 +1796,26 @@ int main()
         CHECK(csp::directive("frame-ancestors", "frame-ancestors", sources) && sources.empty());
     }
     {
+        // Interfaces that identify the device do not exist; those that remain tell little.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/csp")); });
+        CHECK_EQ(eval(view, "[...new Set([...Object.getOwnPropertyNames(navigator), ...Object.getOwnPropertyNames(Object.getPrototypeOf(navigator))])]"
+                            ".filter((n) => n !== 'constructor' && n !== '__proto__' && !(n in Object.prototype)).sort().join()"),
+                 std::string("\"appCodeName,appName,appVersion,canShare,clipboard,cookieEnabled,doNotTrack,getGamepads,globalPrivacyControl,"
+                             "hardwareConcurrency,javaEnabled,language,languages,maxTouchPoints,mimeTypes,onLine,pdfViewerEnabled,permissions,"
+                             "platform,plugins,product,productSub,registerProtocolHandler,sendBeacon,serviceWorker,share,storage,"
+                             "userActivation,userAgent,vendor,vendorSub,vibrate,webdriver\""));
+        CHECK_EQ(eval(view, "['RTCPeerConnection', 'webkitRTCPeerConnection', 'Notification', 'BatteryManager', 'NetworkInformation', 'Bluetooth', 'USB',"
+                            " 'MediaDevices', 'Geolocation'].filter((n) => n in window).join()"),
+                 std::string("\"\""));
+        CHECK(eval(view, "navigator.hardwareConcurrency <= 8") == "true");
+    }
+    {
         // Tracker blocking: a request of a third party to a host of the list fails with "blocked" and sends nothing. A
         // request of the first party and a top-level navigation go. A site of the exceptions has no blocking.
         WebViewConfiguration cfg;
