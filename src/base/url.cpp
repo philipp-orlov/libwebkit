@@ -438,7 +438,7 @@ Url Url::parse(std::string_view raw, const Url* base)
             if (close + 1 < authority.size() && authority[close + 1] == ':')
                 portColon = close + 1;
         } else {
-            portColon = authority.rfind(':');
+            portColon = authority.find(':');  // (the port starts at the first colon: "h:1:2" has no valid port)
         }
         if (portColon != std::string_view::npos) {
             hostPart = authority.substr(0, portColon);

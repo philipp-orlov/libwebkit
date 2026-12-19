@@ -9,6 +9,15 @@ using webkit::Url;
 
 int main()
 {
+    {
+        // The href of a URL is a URL that has the same href (found by fuzz_url: tests/data/regress/url).
+        for (const char* s : {"fine://-C:-C:/a//a/b", "x://a:b/", "x://a:/c", "x://h:99999/"}) {
+            const Url u = Url::parse(s);
+            const Url again = Url::parse(u.href());
+            CHECK_EQ(std::string(s) + " " + (u.valid ? u.href() : "invalid") + " " + (again.valid ? again.href() : "invalid"),
+                     std::string(s) + " " + (u.valid ? u.href() : "invalid") + " " + (u.valid ? u.href() : "invalid"));
+        }
+    }
     CHECK_EQ(Url::parse("HTTP://Example.COM:80/a/./b/../c?x=1#top").href(), "http://example.com/a/c?x=1#top");
     CHECK_EQ(Url::parse("https://example.com").href(), "https://example.com/");
     CHECK_EQ(Url::parse("../d/e?q", "http://h/a/b/c").href(), "http://h/a/d/e?q");
