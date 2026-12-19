@@ -114,6 +114,30 @@ void Bindings::Impl::installCrypto()
                 return Value::null();
             return out(opened.data(), n);
         }
+        if (op == "cbc-encrypt" || op == "cbc-decrypt") {
+            // With the padding of the standard (PKCS #7): 1 to 16 bytes, each with their count.
+            const Span key = bytes(1), iv = bytes(2), data = bytes(3);
+            need((key.size == 16 || key.size == 32) && iv.size == 16);
+            crypto::AesCbc cbc(key.data, key.size, iv.data);
+            if (op == "cbc-encrypt") {
+                const std::size_t pad = 16 - data.size % 16;
+                std::vector<std::uint8_t> result(data.size + pad, std::uint8_t(pad));
+                std::memcpy(result.data(), data.data, data.size);
+                cbc.encrypt(result.data(), result.data(), result.size());
+                return out(result.data(), result.size());
+            }
+            if (data.size == 0 || data.size % 16 != 0)
+                return Value::null();
+            std::vector<std::uint8_t> result(data.size);
+            cbc.decrypt(result.data(), data.data, data.size);
+            const std::size_t pad = result.back();
+            if (pad < 1 || pad > 16)
+                return Value::null();
+            for (std::size_t i = result.size() - pad; i < result.size(); ++i)
+                if (result[i] != pad)
+                    return Value::null();
+            return out(result.data(), result.size() - pad);
+        }
         if (op == "ctr") {
             const Span key = bytes(1), counter = bytes(2), data = bytes(4);
             const int length = c.arg(3).toInt();

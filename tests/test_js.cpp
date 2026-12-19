@@ -272,7 +272,7 @@ int main()
                        " crypto.subtle.digest('SHA-384', new DataView(abc.buffer)), crypto.subtle.digest('SHA-512', new Uint8Array(0))])"
                        ".then((r) => console.log(r.map((b) => hex(b).slice(0, 16) + ':' + b.byteLength).join(' ')));"
                        " crypto.subtle.digest('MD5', abc).catch((e) => console.log(e.name));"
-                       " crypto.subtle.importKey('raw', abc, 'AES-CBC', false, []).catch((e) => console.log(e.name))"),
+                       " crypto.subtle.importKey('raw', abc, 'AES-KW', false, []).catch((e) => console.log(e.name))"),
                  "NotSupportedError|NotSupportedError|ba7816bf8f01cfea:32 a9993e364706816a:20 cb00753f45a35e8b:48 cf83e1357eefb8bd:64");
     }
     {
@@ -350,6 +350,35 @@ int main()
                  " e5564300c360ac729086e2cc806e828a true false 302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a true"
                  " 4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742 true false true 2048 true false true"
                  " true verify/sign true InvalidAccessError InvalidAccessError InvalidAccessError DataError NotSupportedError SyntaxError TypeError");
+    }
+    {
+        // crypto.subtle AES-CBC: SP 800-38A F.2.1 (the first block, then the block of padding) and a value of OpenSSL
+        // for a key of 256 bits; data that is not whole blocks, a changed last block and an iv of 12 bytes are refused.
+        Host h("<p>x</p>");
+        CHECK_EQ(h.run("const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');"
+                       " const unhex = (t) => Uint8Array.from(t.match(/../g), (h) => parseInt(h, 16));"
+                       " const err = (p) => p.then(() => 'none', (e) => e.name);"
+                       " const s = crypto.subtle, r = [];"
+                       " (async () => {"
+                       " const iv = unhex('000102030405060708090a0b0c0d0e0f'), cbc = { name: 'AES-CBC', iv };"
+                       " const k = await s.importKey('raw', unhex('2b7e151628aed2a6abf7158809cf4f3c'), 'AES-CBC', true, ['encrypt', 'decrypt']);"
+                       " const plain = unhex('6bc1bee22e409f96e93d7e117393172a');"
+                       " const sealed = await s.encrypt(cbc, k, plain);"
+                       " r.push(hex(sealed), hex(await s.decrypt(cbc, k, sealed)) === hex(plain), (await s.exportKey('jwk', k)).alg);"
+                       " const big = await s.importKey('raw', unhex('603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4'), { name: 'aes-cbc' }, false, ['encrypt', 'decrypt']);"
+                       " const small = await s.encrypt(cbc, big, new TextEncoder().encode('abc'));"
+                       " r.push(hex(small), new TextDecoder().decode(await s.decrypt(cbc, big, small)), big.algorithm.name + big.algorithm.length);"
+                       " const g = await s.generateKey({ name: 'AES-CBC', length: 256 }, true, ['encrypt', 'decrypt']);"
+                       " const empty = await s.encrypt(cbc, g, new Uint8Array(0));"
+                       " r.push(empty.byteLength, (await s.decrypt(cbc, g, empty)).byteLength, (await s.exportKey('raw', g)).byteLength);"
+                       " const bad = new Uint8Array(sealed).slice(); bad[31] ^= 1;"
+                       " r.push(await err(s.decrypt(cbc, k, bad)), await err(s.decrypt(cbc, k, new Uint8Array(17))), await err(s.decrypt(cbc, k, new Uint8Array(0))),"
+                       "        await err(s.encrypt({ name: 'AES-CBC', iv: new Uint8Array(12) }, k, plain)));"
+                       " console.log(r.join(' '));"
+                       " })().catch((e) => console.log('failed', e.name, e.message));"),
+                 "7649abac8119b246cee98e9b12e9197d8964e0b149c10b7b682e6e39aaeb731c true A128CBC"
+                 " 83286afe49594ce405a251bdb203750f abc AES-CBC256"
+                 " 16 0 32 OperationError OperationError OperationError OperationError");
     }
     {
         // The 2D context of a canvas: its state, its transform, paths and their points, gradients, image data. The

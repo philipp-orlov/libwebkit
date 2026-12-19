@@ -3294,9 +3294,9 @@ define('structuredClone', function structuredClone(value) {
 
 // --------------------------------------------------------------------------------------------- SubtleCrypto ---
 // On libcrypt (bindings_crypto.cpp): digest (SHA-1, SHA-256, SHA-384, SHA-512); HMAC; AES-GCM (an iv of 12 bytes, a
-// tag of 128 bits) and AES-CTR, with keys of 128 or 256 bits; Ed25519; X25519; the verification of ECDSA (P-256 with
+// tag of 128 bits), AES-CTR and AES-CBC, with keys of 128 or 256 bits; Ed25519; X25519; the verification of ECDSA (P-256 with
 // SHA-256, P-384 with SHA-384, P-521 with SHA-512) and of RSASSA-PKCS1-v1_5 (SHA-256, SHA-512); PBKDF2 and HKDF. Each
-// key takes the formats raw, jwk, spki and pkcs8 as the standard gives them. Other algorithms (AES-CBC, AES-KW, ECDH,
+// key takes the formats raw, jwk, spki and pkcs8 as the standard gives them. Other algorithms (AES-KW, ECDH,
 // RSA-PSS, RSA-OAEP), the signing of ECDSA and RSA, and their key generation reject with NotSupportedError.
 {
     const native = global.__crypto;
@@ -3314,7 +3314,7 @@ define('structuredClone', function structuredClone(value) {
         };
         const blockBits = { 'SHA-1': 512, 'SHA-256': 512, 'SHA-384': 1024, 'SHA-512': 1024 };
         const hashBits = { 'SHA-1': 160, 'SHA-256': 256, 'SHA-384': 384, 'SHA-512': 512 };
-        const supported = ['AES-GCM', 'AES-CTR', 'HMAC', 'Ed25519', 'X25519', 'ECDSA', 'RSASSA-PKCS1-v1_5', 'PBKDF2', 'HKDF'];
+        const supported = ['AES-GCM', 'AES-CTR', 'AES-CBC', 'HMAC', 'Ed25519', 'X25519', 'ECDSA', 'RSASSA-PKCS1-v1_5', 'PBKDF2', 'HKDF'];
         const names = {};
         for (const n of [...supported, ...Object.keys(blockBits)]) names[n.toUpperCase()] = n;
         const hashOf = (h) => {
@@ -3355,6 +3355,7 @@ define('structuredClone', function structuredClone(value) {
         const usagesOf = {
             'AES-GCM': { secret: ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'] },
             'AES-CTR': { secret: ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'] },
+            'AES-CBC': { secret: ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'] },
             HMAC: { secret: ['sign', 'verify'] },
             Ed25519: { private: ['sign'], public: ['verify'] },
             X25519: { private: ['deriveKey', 'deriveBits'], public: [] },
@@ -3448,7 +3449,7 @@ define('structuredClone', function structuredClone(value) {
 
         // importKey, the part of each algorithm: → the key.
         const jwkAlg = {
-            'AES-GCM': (bits) => `A${bits}GCM`, 'AES-CTR': (bits) => `A${bits}CTR`,
+            'AES-GCM': (bits) => `A${bits}GCM`, 'AES-CTR': (bits) => `A${bits}CTR`, 'AES-CBC': (bits) => `A${bits}CBC`,
             HMAC: (bits, hash) => 'HS' + hash.slice(4),
             'RSASSA-PKCS1-v1_5': (bits, hash) => 'RS' + hash.slice(4),
         };
@@ -3460,7 +3461,7 @@ define('structuredClone', function structuredClone(value) {
                 if (Array.isArray(jwk.key_ops) && usages.some((u) => !jwk.key_ops.includes(u))) throw dataError();
             }
             const want = (kty) => { if (jwk.kty !== kty) throw dataError(); };
-            if (name === 'AES-GCM' || name === 'AES-CTR' || name === 'HMAC') {
+            if (name === 'AES-GCM' || name === 'AES-CTR' || name === 'AES-CBC' || name === 'HMAC') {
                 if (format !== 'raw' && format !== 'jwk') throw notSupported(`The format '${format}' for ${name}`);
                 if (name === 'HMAC' && a.hash === undefined) throw new TypeError('The algorithm has no hash.');
                 if (jwk) want('oct');
@@ -3597,7 +3598,7 @@ define('structuredClone', function structuredClone(value) {
             const a = normalize(algorithm), name = a.name;
             usages = [...usages].map(String);
             const random = (bytes) => new Uint8Array(native('random', bytes));
-            if (name === 'AES-GCM' || name === 'AES-CTR') {
+            if (name === 'AES-GCM' || name === 'AES-CTR' || name === 'AES-CBC') {
                 const bits = Number(a.length);
                 if (bits === 192) throw notSupported('An AES key of 192 bits');
                 if (bits !== 128 && bits !== 256) throw fail('OperationError', 'The length of an AES key must be 128, 192 or 256 bits.');
@@ -3665,6 +3666,13 @@ define('structuredClone', function structuredClone(value) {
                 if (counter.length !== 16 || !(length >= 1 && length <= 128)) throw fail('OperationError', 'The counter or its length is not valid.');
                 return native('ctr', m.bytes, counter, length, data);
             }
+            if (a.name === 'AES-CBC') {
+                const iv = copy(a.iv);
+                if (iv.length !== 16) throw fail('OperationError', 'The iv must have 16 bytes.');
+                const r = native(seal ? 'cbc-encrypt' : 'cbc-decrypt', m.bytes, iv, data);
+                if (r === null) throw fail('OperationError', 'The data could not be decrypted.');
+                return r;
+            }
             throw notSupported(`Encryption with ${a.name}`);
         };
 
@@ -3702,7 +3710,7 @@ define('structuredClone', function structuredClone(value) {
         };
         const lengthOf = (algorithm) => {
             const a = normalize(algorithm);
-            if (a.name === 'AES-GCM' || a.name === 'AES-CTR') return Number(a.length);
+            if (a.name === 'AES-GCM' || a.name === 'AES-CTR' || a.name === 'AES-CBC') return Number(a.length);
             if (a.name === 'HMAC') return a.length === undefined ? blockBits[hashOf(a.hash)] : Number(a.length);
             throw notSupported(`Deriving a key of ${a.name}`);
         };
