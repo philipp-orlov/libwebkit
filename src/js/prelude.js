@@ -830,6 +830,7 @@ hidden(global, '__makeFontFaceSet', () => {
         const face = new FontFace(f.family, '');
         face.weight = f.weight;
         face.style = f.style;
+        face.unicodeRange = f.unicodeRange;
         return face;
     }).concat(added);
     set.add = (face) => { if (!added.includes(face)) added.push(face); return set; };
@@ -840,7 +841,10 @@ hidden(global, '__makeFontFaceSet', () => {
     return set;
 });
 define('FontFace', class FontFace {
-    constructor(family, source) { this.family = family; this.source = source; this.status = 'loaded'; this.loaded = Promise.resolve(this); }
+    constructor(family, source, descriptors) {
+        this.family = family; this.source = source; this.status = 'loaded'; this.loaded = Promise.resolve(this);
+        this.unicodeRange = (descriptors && descriptors.unicodeRange) || 'U+0-10FFFF';
+    }
     load() { return Promise.resolve(this); }
 });
 define('CSS', {

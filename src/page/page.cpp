@@ -1145,7 +1145,20 @@ void Page::loadFonts(const std::shared_ptr<css::StyleSheet>& sheet)
     for (const css::FontFaceRule& face : sheet->fontFaces) {
         const std::string key = face.family + "|" + std::to_string(face.weight) + (face.italic ? "i|" : "|") +
                                 (face.sources.empty() ? std::string() : face.sources[0].href());
-        if (!fontsRequested_.insert(key).second)
+        // (The unicode-range as FontFace.unicodeRange gives it: "U+0-ff, U+131".)
+        std::string range;
+        for (const auto& [first, last] : face.ranges) {
+            char text[32];
+            if (first == last)
+                std::snprintf(text, sizeof text, "U+%x", unsigned(first));
+            else
+                std::snprintf(text, sizeof text, "U+%x-%x", unsigned(first), unsigned(last));
+            range += (range.empty() ? "" : ", ") + std::string(text);
+        }
+        // (The weight as FontFace.weight gives it: "normal" without a font-weight, "100 900" for a range.)
+        const std::string weight = face.weightMax < 0 ? "normal"
+                                   : std::to_string(face.weight) + (face.weightMax > face.weight ? " " + std::to_string(face.weightMax) : "");
+        if (!fontsRequested_.emplace(key, weight + "\n" + (range.empty() ? "U+0-10FFFF" : range)).second)
             continue;
         // The sources in order, until the system takes one. (document.fonts.ready waits for each face.)
         ++fontsPending_;

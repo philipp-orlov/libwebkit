@@ -3315,15 +3315,20 @@ void Bindings::Impl::installNodes()
         // (For document.fonts: the faces that the style sheets of the page declare.)
         method(p, "__fontFaces", [this](CallInfo&) {
             Value a = ctx.array();
-            for (const std::string& key : host.fontFaceKeys()) {
+            for (const std::string& entry : host.fontFaceKeys()) {
+                // ("family|weight[i]|url", then the weight as text and the unicode-range, each after a new line.)
+                const std::size_t line = entry.rfind('\n');
+                const std::size_t weightAt = line == std::string::npos || line == 0 ? line : entry.rfind('\n', line - 1);
+                const std::string key = entry.substr(0, weightAt);
                 const std::size_t p1 = key.find('|'), p2 = key.find('|', p1 + 1);
-                if (p2 == std::string::npos)
+                if (p2 == std::string::npos || weightAt == std::string::npos)
                     continue;
                 const bool italic = key[p2 - 1] == 'i';
                 Value face = ctx.object();
                 face.set("family", str(key.substr(0, p1)));
-                face.set("weight", str(key.substr(p1 + 1, p2 - p1 - 1 - (italic ? 1 : 0))));
+                face.set("weight", str(entry.substr(weightAt + 1, line - weightAt - 1)));
                 face.set("style", str(italic ? "italic" : "normal"));
+                face.set("unicodeRange", str(entry.substr(line + 1)));
                 a.push(face);
             }
             return a;

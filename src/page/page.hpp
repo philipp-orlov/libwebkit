@@ -10,7 +10,6 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "css/parser.hpp"
@@ -129,7 +128,13 @@ public:
     void focusElement(Element* element) override;
     void setPointerCapture(Element* element) override { capture_ = element; }
     Element* pointerCapture() override { return capture_.get(); }
-    std::vector<std::string> fontFaceKeys() override { return {fontsRequested_.begin(), fontsRequested_.end()}; }
+    std::vector<std::string> fontFaceKeys() override
+    {
+        std::vector<std::string> keys;
+        for (const auto& [key, weightAndRange] : fontsRequested_)
+            keys.push_back(key + "\n" + weightAndRange);
+        return keys;
+    }
     int fontsPending() override { return fontsPending_; }
     Element* focusedElement() override { return focused_.get(); }
     void scheduleAnimationFrame() override { scheduleFrame(); }
@@ -367,7 +372,7 @@ private:
     bool restoreScroll_ = false;    ///< back or forward: the scroll position of the entry after the load
     float restoreX_ = 0, restoreY_ = 0;
     int loadsStarted_ = 0, loadsDone_ = 0;
-    std::unordered_set<std::string> fontsRequested_;
+    std::unordered_map<std::string, std::string> fontsRequested_;  ///< the faces asked for, with their weight and unicode-range as text
     int fontsPending_ = 0;  ///< font faces whose file has not come yet (document.fonts.ready waits for them)
     std::unordered_map<std::string, std::shared_ptr<ImageResource>> images_;
     std::vector<ImageWaiter> imageWaiters_;

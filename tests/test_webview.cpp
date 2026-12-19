@@ -860,11 +860,17 @@ int main()
         CHECK_EQ(eval(view, "pv"), std::string("\"auto,manual,false,false,true,true,fixed,false,true,true,false,true,true,false,true,"
                                                "NotSupportedError|before:open,before:closed,toggle:closed\""));
         // document.fonts.ready waits for the font files of the page (here one that does not come).
-        eval(view, "window.fr = null; document.head.insertAdjacentHTML('beforeend', '<style>@font-face { font-family: Late; src: url(/nofont.woff2) }</style>');"
+        eval(view, "window.fr = null; document.head.insertAdjacentHTML('beforeend', '<style>@font-face { font-family: Late; src: url(/nofont.woff2) }"
+                   " @font-face { font-family: Part; src: url(/nopart.woff2); font-weight: 200 700; unicode-range: U+0-FF, U+131, U+2000-206F }</style>');"
                    " getComputedStyle(document.body).color; const st = document.fonts.status;"
                    " document.fonts.ready.then((s) => { fr = st + ' ' + (s === document.fonts) + ' ' + document.fonts.status; }); 0");
         runUntil([&] { return eval(view, "fr !== null") == "true"; }, 2000);
         CHECK_EQ(eval(view, "fr"), std::string("\"loading true loaded\""));
+        // FontFace.unicodeRange: the range of the rule, or all characters.
+        CHECK_EQ(eval(view, "[...document.fonts].map((f) => f.family + ' ' + f.weight + ' ' + f.unicodeRange).sort().join('; ')"),
+                 std::string("\"Late normal U+0-10FFFF; Part 200 700 U+0-ff, U+131, U+2000-206f\""));
+        CHECK_EQ(eval(view, "new FontFace('A', 'url(a.woff2)', { unicodeRange: 'U+41-5A' }).unicodeRange + ' ' + new FontFace('A', '').unicodeRange"),
+                 std::string("\"U+41-5A U+0-10FFFF\""));
         // A change of a link's media loads nothing again: the sheet that sets media from its load event loads once.
         eval(view, "window.ml = 0; document.body.insertAdjacentHTML('beforeend', '<i id=ml style=display:block></i>"
                    "<link rel=stylesheet media=print onload=\"this.media=\\'all\\'; ++ml\" href=/media.css>'); 0");
