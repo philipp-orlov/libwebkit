@@ -1198,6 +1198,43 @@ public:
         return true;
     }
 
+    bool renderInto(const DisplayList& list, std::uint8_t* pixels, int width, int height, std::size_t stride, float scale,
+                    const std::vector<PixelRect>& rects) override
+    {
+        if (!pixels || width <= 0 || height <= 0 || scale <= 0 || stride < std::size_t(width) * 4)
+            return false;
+        CF<CGColorSpaceRef> space(CGColorSpaceCreateWithName(kCGColorSpaceSRGB));
+        CF<CGContextRef> context(CGBitmapContextCreate(pixels, std::size_t(width), std::size_t(height), 8, stride, space,
+                                                       kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little));
+        if (!context)
+            return false;
+        CGContextTranslateCTM(context, 0, height);
+        CGContextScaleCTM(context, scale, -scale);
+        if (rects.empty()) {
+            CGContextClearRect(context, CGRectMake(0, 0, width / CGFloat(scale), height / CGFloat(scale)));
+            drawDisplayList(context, list);
+        } else {
+            const CGRect whole = CGRectMake(0, 0, width, height);
+            std::vector<DisplayItem> items;
+            for (const PixelRect& r : rects) {
+                const CGRect device = CGRectIntersection(whole, CGRectMake(r.x, r.y, r.w, r.h));
+                if (CGRectIsEmpty(device))
+                    continue;
+                // (The clip is in whole device pixels, as the view has it.)
+                const CGRect part = CGRectMake(device.origin.x / scale, device.origin.y / scale, device.size.width / scale,
+                                               device.size.height / scale);
+                CGContextSaveGState(context);
+                CGContextClipToRect(context, part);
+                CGContextClearRect(context, part);
+                displayItemsIn(list, DamageRect{float(part.origin.x), float(part.origin.y), float(part.size.width), float(part.size.height)}, items);
+                drawDisplayItems(context, list, items);
+                CGContextRestoreGState(context);
+            }
+        }
+        CGContextFlush(context);
+        return true;
+    }
+
     bool scrollbarsAlwaysShow() override { return NSScroller.preferredScrollerStyle == NSScrollerStyleLegacy; }
 
     MacPlatform()

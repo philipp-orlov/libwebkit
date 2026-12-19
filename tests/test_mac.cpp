@@ -153,6 +153,34 @@ int main()
         if (bitmap && bitmap->width == 50)
             CHECK_EQ(pixel(*bitmap, 25, 25), "0,0,255");
     });
+    // Into memory of the caller (a content process draws into shared memory): the pixels of the snapshot, premultiplied
+    // B, G, R, A, in rows with padding.
+    {
+        const int w = 400, h = 200;
+        const std::size_t stride = w * 4 + 64;
+        std::vector<std::uint8_t> memory(stride * h, 0x55);
+        const auto at = [&](int x, int y) {
+            const std::uint8_t* p = &memory[std::size_t(y) * stride + std::size_t(x) * 4];
+            return std::to_string(p[2]) + "," + std::to_string(p[1]) + "," + std::to_string(p[0]) + "," + std::to_string(p[3]);
+        };
+        CHECK(mac.renderInto(view.displayList(), memory.data(), w, h, stride, 2, {}));
+        int differ = 0;
+        for (int y = 0; y < h && shot.width == w; ++y)
+            for (int x = 0; x < w; ++x)
+                for (int k = 0; k < 4; ++k)
+                    differ += memory[std::size_t(y) * stride + std::size_t(x) * 4 + std::size_t(k == 3 ? 3 : 2 - k)] !=
+                              shot.pixels[(std::size_t(y) * w + std::size_t(x)) * 4 + std::size_t(k)];
+        CHECK(differ == 0);
+        CHECK(memory[w * 4] == 0x55);  // (the padding)
+        // A part: the pixels outside it stay.
+        std::fill(memory.begin(), memory.end(), 0x55);
+        CHECK(mac.renderInto(view.displayList(), memory.data(), w, h, stride, 2, {platform::PixelRect{0, 0, 100, 100}, platform::PixelRect{240, 40, 20, 20}}));
+        CHECK_EQ(at(50, 50), "255,0,0,255");
+        CHECK_EQ(at(150, 50), "85,85,85,85");
+        CHECK_EQ(at(250, 50), "0,0,255,255");
+        CHECK_EQ(at(239, 50), "85,85,85,85");
+        CHECK(!mac.renderInto(view.displayList(), memory.data(), w, h, w * 4 - 4, 2, {}));
+    }
     // A bold that the family does not have is the regular glyph with more ink: the stem of an "l" is full, and wider.
     {
         auto stem = [&](const char* weight) {

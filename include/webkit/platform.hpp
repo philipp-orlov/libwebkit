@@ -163,6 +163,12 @@ struct Bitmap
     std::vector<std::uint8_t> pixels;
 };
 
+/// A rectangle of device pixels, from the top left.
+struct PixelRect
+{
+    int x = 0, y = 0, w = 0, h = 0;
+};
+
 // -------------------------------------------------------------------------------------------------- canvas ---
 
 /// A 2D transform: x' = a x + c y + e, y' = b x + d y + f.
@@ -278,6 +284,15 @@ public:
     /// Draw a display list into a bitmap (snapshots). `scale`: device pixels per CSS px. A view draws the list into
     /// its window directly: the copy to the bitmap costs more than the drawing of most frames.
     virtual bool render(const DisplayList& list, int width, int height, float scale, Bitmap& out) = 0;
+    /// Draw the parts `rects` of a display list into `pixels`, which the caller owns: `height` rows of `stride` bytes,
+    /// each pixel premultiplied B, G, R, A in memory (the format of a view). No rects: all of it. Each part is cleared
+    /// first. For a process that draws into shared memory (a content process of a browser). False when the platform
+    /// cannot draw.
+    virtual bool renderInto(const DisplayList& list, std::uint8_t* pixels, int width, int height, std::size_t stride, float scale,
+                            const std::vector<PixelRect>& rects)
+    {
+        return false;
+    }
     /// The default fonts of the generic families.
     virtual std::string genericFamily(std::string_view generic) = 0;
     /// The system shows scroll bars at all times, not only during a scroll.
