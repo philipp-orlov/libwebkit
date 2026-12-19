@@ -1672,6 +1672,7 @@ function fetch(input, init) {
         for (const [k, v] of request.headers) headers.push(k, v);
         const credentials = request.credentials === 'include' || (request.credentials === 'same-origin' && sameOrigin(request.url));
         let done = false;
+        // (The engine does the checks of CORS for the mode: see __load.)
         const id = global.__load(request.method, request.url, headers, request.__bytes, credentials,
             (status, statusText, list, bytes, url, redirected, error) => {
                 if (done) return;
@@ -1680,9 +1681,10 @@ function fetch(input, init) {
                 const h = new Headers();
                 for (let i = 0; i + 1 < list.length; i += 2) h.append(list[i], list[i + 1]);
                 const r = new Response(null, { status, statusText, headers: h });
-                r.__bytes = bytes; r.__url = url; r.__redirected = redirected; r.__type = sameOrigin(url) ? 'basic' : 'cors';
+                r.__bytes = bytes; r.__url = url; r.__redirected = redirected;
+                r.__type = status === 0 ? 'opaque' : sameOrigin(url) ? 'basic' : 'cors';
                 resolve(r);
-            });
+            }, request.mode);
         if (signal) {
             signal.addEventListener('abort', () => {
                 if (done) return;

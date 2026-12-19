@@ -532,6 +532,15 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
                 Url next = Url::parse(location, &ex->request.url);
                 if (ex->request.navigation)
                     removeTrackingParameters(next);
+                if (next.valid && next.isHttp() && ex->request.sameOriginRedirects && next.origin() != ex->request.url.origin()) {
+                    r.status = 0;
+                    r.error = "a redirect to another origin";
+                    r.headers.clear();
+                    r.body.clear();
+                    *send = nullptr;
+                    ex->done(std::move(r));
+                    return;
+                }
                 if (next.valid && next.isHttp()) {
                     ++ex->redirects;
                     if (s == 303 || ((s == 301 || s == 302) && ex->request.method == "POST")) {

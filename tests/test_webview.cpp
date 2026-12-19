@@ -266,6 +266,46 @@ int main()
         refLog[std::string(c.request().queryString)] = std::string(c.request().headers.get("referer"));
         c.text("ok");
     });
+    // CORS. Each request to a /cors- path is in the log by its query: the method and some of its headers.
+    //   /cors-open     everybody can read it; it shows the header X-Shown and not X-Secret
+    //   /cors-closed   no CORS header
+    //   /cors-cred     the origin of the request can read it, with credentials
+    //   /cors-pre      a preflight allows PUT and the header X-Custom
+    //   /cors-nopre    a preflight allows nothing
+    server.onRequest([](http::HttpContext& c, std::function<void()> done) {
+        const http::HttpRequest& rq = c.request();
+        const std::string path(rq.path);
+        const auto& h = rq.headers;
+        {
+            std::lock_guard<std::mutex> lock(refMutex);
+            refLog[std::string(rq.queryString)] = std::string(http::methodName(rq.method)) + " origin=" + std::string(h.get("origin")) +
+                                                  " cookie=" + std::string(h.get("cookie")) + " referer=" + std::string(h.get("referer")) +
+                                                  " custom=" + std::string(h.get("x-custom")) + " agent=" +
+                                                  (h.get("user-agent") == "evil" ? "evil" : "ok") + " site=" + std::string(h.get("sec-fetch-site")) +
+                                                  " ask=" + std::string(h.get("access-control-request-method")) + "/" +
+                                                  std::string(h.get("access-control-request-headers"));
+        }
+        const std::string origin(h.get("origin"));
+        if (path == "/cors-open") {
+            c.header("Access-Control-Allow-Origin", "*").header("Access-Control-Expose-Headers", "X-Shown");
+            c.header("X-Shown", "yes").header("X-Secret", "no").text("open");
+        } else if (path == "/cors-closed") {
+            c.text("closed");
+        } else if (path == "/cors-cred") {
+            c.header("Access-Control-Allow-Origin", origin).header("Access-Control-Allow-Credentials", "true").text("cred");
+        } else if (path == "/cors-pre") {
+            c.header("Access-Control-Allow-Origin", origin);
+            if (rq.method == http::HttpMethod::Options)
+                c.header("Access-Control-Allow-Methods", "PUT").header("Access-Control-Allow-Headers", "X-Custom").status(204).text("");
+            else
+                c.text("pre " + std::string(http::methodName(rq.method)));
+        } else if (path == "/cors-nopre") {
+            c.header("Access-Control-Allow-Origin", origin).text("nopre");
+        } else {
+            c.status(404).text("Not Found");
+        }
+        done();
+    });
     // A page that sets the cookie tp to its query, with a picture whose request the log keeps with its Cookie header.
     server.onGet("/tp-frame", [](http::HttpContext& c) {
         const std::string value(c.request().queryString);
@@ -1633,6 +1673,85 @@ int main()
         loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track?z=3")); });
         eval(view, "document.head.innerHTML = '<meta name=referrer content=origin>'; document.body.innerHTML = '<img src=\"/ref-log?meta\">'; 0");
         CHECK_EQ(sent("meta"), base + "/");
+    }
+    {
+        // CORS: the engine does the checks, not the script of fetch. Script of the page cannot go around them.
+        struct Console final : WebViewHost
+        {
+            std::vector<std::string> errors;
+            void consoleMessage(WebView&, int level, const std::string& text) override
+            {
+                if (level == 3)
+                    errors.push_back(text);
+            }
+        } console;
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.host = &console;
+        const std::string other = "http://localhost:" + std::to_string(server.boundPort());
+        auto logged = [&](const std::string& key) {
+            std::lock_guard<std::mutex> lock(refMutex);
+            auto it = refLog.find(key);
+            return it == refLog.end() ? std::string("(no request)") : it->second;
+        };
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track?cors")); });
+        // `run(name, promise)` keeps what the promise gave, or "error: ...".
+        eval(view, "window.out = {}; window.O = '" + other + "';"
+                   "window.run = (name, p) => p.then(v => { out[name] = v }, e => { out[name] = 'error: ' + e.name }); 0");
+        auto result = [&](const std::string& name) {
+            runUntil([&] { return eval(view, "'" + name + "' in out") == "true"; }, 4000);
+            return eval(view, "String(out['" + name + "'])");
+        };
+        // A read that the server allows: the body, and only the headers that it shows.
+        eval(view, "run('open', fetch(O + '/cors-open?open').then(async r => [r.type, await r.text(), r.headers.get('x-shown'), r.headers.get('x-secret')].join())); 0");
+        CHECK_EQ(result("open"), std::string("\"cors,open,yes,\""));
+        CHECK_EQ(logged("open"), "GET origin=" + base + " cookie= referer=" + base + "/ custom= agent=ok site=cross-site ask=/");
+        // A read that the server does not allow: an error, for fetch and for XMLHttpRequest.
+        eval(view, "run('closed', fetch(O + '/cors-closed?closed').then(r => r.text())); 0");
+        CHECK_EQ(result("closed"), std::string("\"error: TypeError\""));
+        eval(view, "run('xhr', new Promise(done => { const x = new XMLHttpRequest(); x.open('GET', O + '/cors-closed?xhr');"
+                   "x.onerror = () => done('error ' + x.status + ' [' + x.responseText + ']'); x.onload = () => done('load ' + x.responseText); x.send() })); 0");
+        CHECK_EQ(result("xhr"), std::string("\"error 0 []\""));
+        // The native function of fetch, called by the page: the same check.
+        eval(view, "run('native', new Promise(done => __load('GET', O + '/cors-closed?native', [], null, true,"
+                   "(status, text, headers, bytes, url, redirected, error) => done([status, bytes ? bytes.length : 0, headers ? headers.length : 0, !!error].join())))); 0");
+        CHECK_EQ(result("native"), std::string("\"0,0,0,true\""));
+        CHECK(logged("native").rfind("GET origin=" + base, 0) == 0);
+        // no-cors: a response that script cannot read.
+        eval(view, "run('opaque', fetch(O + '/cors-closed?opaque', {mode: 'no-cors'}).then(async r => [r.type, r.status, (await r.text()).length, [...r.headers].length].join())); 0");
+        CHECK_EQ(result("opaque"), std::string("\"opaque,0,0,0\""));
+        eval(view, "run('same', fetch(O + '/cors-open?same-mode', {mode: 'same-origin'}).then(r => r.text())); 0");
+        CHECK_EQ(result("same"), std::string("\"error: TypeError\""));
+        CHECK_EQ(logged("same-mode"), std::string("(no request)"));
+        // Credentials: the server must name the origin and allow credentials. "*" is not enough.
+        eval(view, "run('cred', fetch(O + '/cors-cred?cred', {credentials: 'include'}).then(r => r.text())); 0");
+        CHECK_EQ(result("cred"), std::string("\"cred\""));
+        eval(view, "run('star', fetch(O + '/cors-open?star', {credentials: 'include'}).then(r => r.text())); 0");
+        CHECK_EQ(result("star"), std::string("\"error: TypeError\""));
+        // A preflight for a method and a header that are not simple.
+        eval(view, "run('pre', fetch(O + '/cors-pre?pre', {method: 'PUT', headers: {'X-Custom': '7'}, body: 'b'}).then(r => r.text())); 0");
+        CHECK_EQ(result("pre"), std::string("\"pre PUT\""));
+        CHECK(logged("pre").rfind("PUT origin=" + base, 0) == 0);
+        CHECK(logged("pre").find(" custom=7 ") != std::string::npos);
+        eval(view, "run('nopre', fetch(O + '/cors-nopre?nopre', {method: 'PUT'}).then(r => r.text())); 0");
+        CHECK_EQ(result("nopre"), std::string("\"error: TypeError\""));
+        CHECK(logged("nopre").rfind("OPTIONS origin=" + base, 0) == 0);  // (only the preflight went out)
+        CHECK(logged("nopre").find(" ask=PUT/") != std::string::npos);
+        eval(view, "run('header', fetch(O + '/cors-nopre?header', {headers: {'X-Custom': '7'}}).then(r => r.text())); 0");
+        CHECK_EQ(result("header"), std::string("\"error: TypeError\""));
+        CHECK(logged("header").find(" ask=GET/x-custom") != std::string::npos);
+        // Headers that script cannot set.
+        eval(view, "run('forbidden', fetch('/cors-closed?forbidden', {headers: {'Cookie': 'evil=1', 'Referer': 'http://evil.test/', 'User-Agent': 'evil',"
+                   "'Sec-Fetch-Site': 'none', 'Origin': 'http://evil.test', 'Host': 'evil.test', 'X-Custom': 'kept'}}).then(r => r.text())); 0");
+        CHECK_EQ(result("forbidden"), std::string("\"closed\""));
+        CHECK_EQ(logged("forbidden"), "GET origin= cookie= referer=" + base + "/track?cors custom=kept agent=ok site=same-origin ask=/");
+        CHECK(std::find_if(console.errors.begin(), console.errors.end(), [](const std::string& e) {
+            return e.find("CORS") != std::string::npos && e.find("/cors-closed?closed") != std::string::npos;
+        }) != console.errors.end());
     }
     {
         // Cookies of a third party: a frame of another site has its cookies in the partition of the page. The site

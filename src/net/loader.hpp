@@ -39,6 +39,7 @@ struct ResourceRequest
     /// application started the load, so the URL is its own first party.
     std::string firstParty;
     bool topLevelNavigation = false;  ///< the request is for the document of the main frame
+    bool sameOriginRedirects = false; ///< a redirect to another origin ends the load (a request that had a preflight)
     std::string blocked;      ///< not empty: a policy does not allow the request. The loader sends nothing; this is the error
     bool navigation = false;  ///< a navigation of the main frame: a redirect loses its tracking parameters
     int timeoutMs = 60000;

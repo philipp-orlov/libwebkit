@@ -19,6 +19,7 @@
 #include "dom/rare.hpp"
 #include "hash/digests.hpp"
 #include "js/bindings_internal.hpp"
+#include "net/cors.hpp"
 #include "net/loader.hpp"
 #include "wasm/js.hpp"
 #include "webkit/platform.hpp"
@@ -1204,8 +1205,11 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
     }
 
     // The load primitive under fetch and XMLHttpRequest (in the prelude):
-    // __load(method, url, [name, value, ...], body, credentials, callback) → id;
+    // __load(method, url, [name, value, ...], body, credentials, callback, mode) → id;
     // callback(status, statusText, [name, value, ...], bytes, url, redirected, error).
+    // mode: "cors" (the default), "no-cors" or "same-origin". The checks of CORS are here, where the script of a page
+    // cannot change them: the headers that script cannot set, the preflight, and the check of the response before its
+    // body goes to script. A no-cors response of another origin arrives empty, with the status 0 and no error.
     {
         method(g, "__load", [this](CallInfo& c) {
             ResourceRequest rq;
@@ -1215,8 +1219,15 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             rq.firstParty = host.firstParty();
             Value headers = c.arg(2);
             const std::uint32_t n = headers.isObject() ? headers.length() : 0;
-            for (std::uint32_t i = 0; i + 1 < n; i += 2)
-                rq.headers.emplace_back(headers.get(i).toString(), headers.get(i + 1).toString());
+            std::vector<std::string> unsafeHeaders;  // (the names that need a preflight)
+            for (std::uint32_t i = 0; i + 1 < n; i += 2) {
+                std::string name = headers.get(i).toString(), value = headers.get(i + 1).toString();
+                if (cors::isForbiddenRequestHeader(name))
+                    continue;
+                if (!cors::isSimpleRequestHeader(name, value))
+                    unsafeHeaders.push_back(asciiLower(name));
+                rq.headers.emplace_back(std::move(name), std::move(value));
+            }
             const Value body = c.arg(3);
             if (body.isTypedArray() || body.isArrayBuffer() || body.isDataView()) {
                 Value::Bytes b = body.bytes();
@@ -1224,13 +1235,31 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             } else if (!body.isNullish()) {
                 rq.body = body.toString();
             }
-            rq.credentials = c.arg(4).toBool();
+            const bool credentials = c.arg(4).toBool();
+            rq.credentials = credentials;
             rq.referrer = host.document().url.withoutFragment();
             rq.referrerPolicy = host.document().referrerPolicy;
+            const std::string mode = c.size() > 6 && c.arg(6).isString() ? c.arg(6).toString() : std::string("cors");
+            const std::string origin = host.document().url.origin();
+            const bool crossOrigin = rq.url.isHttp() && rq.url.origin() != origin;
+            const bool simple = cors::isSimpleMethod(rq.method) && unsafeHeaders.empty();
+            bool preflight = false;
+            if (crossOrigin && rq.blocked.empty()) {
+                if (mode == "same-origin") {
+                    rq.blocked = "the request mode is same-origin";
+                } else if (mode == "no-cors") {
+                    if (!simple)
+                        rq.blocked = "a no-cors request cannot have this method or these headers";
+                } else {
+                    rq.headers.emplace_back("Origin", origin);
+                    preflight = !simple;
+                }
+            }
+            rq.sameOriginRedirects = !simple;  // (the other origin did not get a preflight)
             if (rq.url.isHttp()) {
                 rq.headers.emplace_back("Sec-Fetch-Dest", "empty");
-                rq.headers.emplace_back("Sec-Fetch-Mode", "cors");
-                rq.headers.emplace_back("Sec-Fetch-Site", host.document().url.origin() == rq.url.origin() ? "same-origin" : "cross-site");
+                rq.headers.emplace_back("Sec-Fetch-Mode", mode == "no-cors" || mode == "same-origin" ? mode : std::string("cors"));
+                rq.headers.emplace_back("Sec-Fetch-Site", crossOrigin ? "cross-site" : "same-origin");
             }
             Value callback = c.arg(5);
             if (!rq.url.valid) {
@@ -1243,9 +1272,28 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                 return Value(0);
             }
             auto aliveFlag = alive;
-            const std::uint64_t id = host.loader().load(std::move(rq), [this, aliveFlag, callback](ResourceResponse&& r) {
+            // A response that script must not read becomes an error, with a message for the console.
+            auto refuse = [this](const Url& url, const std::string& error) {
+                host.consoleMessage(ConsoleLevel::Error, "CORS: blocked " + url.href() + ": " + error);
+                ResourceResponse failed;
+                failed.error = "blocked by CORS: " + error;
+                return failed;
+            };
+            const bool noCors = mode == "no-cors";
+            std::function<void(ResourceResponse&&)> deliver = [this, aliveFlag, callback, origin, credentials, noCors, refuse](ResourceResponse&& r) {
                 if (!*aliveFlag)
                     return;
+                bool opaque = false;
+                if (r.status != 0 && r.url.isHttp() && r.url.origin() != origin) {  // (the URL after the redirects)
+                    if (noCors) {
+                        r = ResourceResponse();
+                        opaque = true;
+                    } else if (const std::string error = cors::checkResponse(r, origin, credentials); !error.empty()) {
+                        r = refuse(r.url, error);
+                    } else {
+                        cors::filterResponseHeaders(r, credentials);
+                    }
+                }
                 Value headersOut = ctx.array();
                 for (const auto& h : r.headers) {
                     if (equalsIgnoringCase(h.first, "set-cookie") || equalsIgnoringCase(h.first, "set-cookie2"))
@@ -1258,14 +1306,50 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                     std::memcpy(bytes.bytes().data, r.body.data(), r.body.size());
                 enter();
                 guarded([&] {
-                    callback.call({Value(r.status), str(r.statusText), headersOut, bytes, str(r.url.href()),
-                                   Value(r.redirected), r.status == 0 ? str(r.error.empty() ? "Network error" : r.error) : Value::null()});
+                    callback.call({Value(r.status), str(r.statusText), headersOut, bytes, str(opaque ? std::string() : r.url.href()),
+                                   Value(r.redirected),
+                                   r.status == 0 && !opaque ? str(r.error.empty() ? "Network error" : r.error) : Value::null()});
                 });
                 leave();
                 microtaskCheckpoint();
-            });
+            };
+            if (!preflight)
+                return Value(double(host.loader().load(std::move(rq), deliver)));
+            // The preflight: ask the server if it allows the method and the headers. The request goes out after its answer.
+            ResourceRequest ask;
+            ask.url = rq.url;
+            ask.method = "OPTIONS";
+            ask.credentials = false;
+            ask.firstParty = rq.firstParty;
+            ask.referrer = rq.referrer;
+            ask.referrerPolicy = rq.referrerPolicy;
+            ask.sameOriginRedirects = true;
+            ask.headers.emplace_back("Origin", origin);
+            ask.headers.emplace_back("Access-Control-Request-Method", rq.method);
+            std::sort(unsafeHeaders.begin(), unsafeHeaders.end());
+            unsafeHeaders.erase(std::unique(unsafeHeaders.begin(), unsafeHeaders.end()), unsafeHeaders.end());
+            if (!unsafeHeaders.empty()) {
+                std::string names;
+                for (const std::string& name : unsafeHeaders)
+                    names += (names.empty() ? "" : ",") + name;
+                ask.headers.emplace_back("Access-Control-Request-Headers", names);
+            }
+            ask.headers.emplace_back("Sec-Fetch-Dest", "empty");
+            ask.headers.emplace_back("Sec-Fetch-Mode", "cors");
+            ask.headers.emplace_back("Sec-Fetch-Site", "cross-site");
+            auto actual = std::make_shared<ResourceRequest>(std::move(rq));
+            const std::uint64_t id = host.loader().load(
+                std::move(ask), [this, aliveFlag, actual, deliver, refuse, origin, credentials, unsafeHeaders](ResourceResponse&& answer) {
+                    if (!*aliveFlag)
+                        return;
+                    const std::string error = cors::checkPreflight(answer, origin, credentials, actual->method, unsafeHeaders);
+                    if (!error.empty())
+                        deliver(refuse(actual->url, error));
+                    else
+                        host.loader().load(std::move(*actual), deliver);
+                });
             return Value(double(id));
-        }, 6);
+        }, 7);
         // WebSockets (the prelude's WebSocket): __wsOpen(url, [protocol, ...], events) → id, __wsSend(id, data),
         // __wsClose(id, code, reason). events(type, ...): ('open', protocol, extensions), ('message', a string or an
         // ArrayBuffer), ('close', code, reason, clean).
