@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <future>
 #include <sstream>
@@ -22,6 +23,7 @@
 
 #include "base/string.hpp"
 #include "net/cookies.hpp"
+#include "net/hsts.hpp"
 #include "net/tracking_params.hpp"
 #include "webkit/platform.hpp"
 
@@ -446,10 +448,17 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
     ex->done = std::move(done);
     Network* network = net_.get();
     CookieJar* cookies = &cookies_;
+    HstsList* hsts = hsts_;
     const std::string userAgent = userAgent_;
     // One hop: send the request, then follow a redirect or finish.
     auto send = std::make_shared<std::function<void()>>();
-    *send = [ex, network, cookies, userAgent, send]() {
+    *send = [ex, network, cookies, hsts, userAgent, send]() {
+        if (Url& to = ex->request.url; hsts && to.scheme == "http" && hsts->has(to.host, std::time(nullptr))) {
+            // HSTS: the host said that requests to it must use https.
+            to.scheme = "https";
+            if (to.port == 80)
+                to.port = -1;
+        }
         const ResourceRequest& rq = ex->request;
         const Url& u = rq.url;
         http::ClientRequest req;
@@ -487,7 +496,7 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
         ex->response.body.clear();
         ex->response.headers.clear();
         http::ClientHandlers handlers;
-        handlers.onHead = [ex, cookies](http::ClientResponseHead&& head) {
+        handlers.onHead = [ex, cookies, hsts](http::ClientResponseHead&& head) {
             ResourceResponse& r = ex->response;
             r.status = head.status;
             r.statusText = std::move(head.reason);
@@ -497,6 +506,8 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
             for (const auto& h : r.headers) {
                 if (ex->request.credentials && equalsIgnoringCase(h.first, "set-cookie"))
                     cookies->set(ex->request.url, h.second);
+                else if (hsts && ex->request.url.scheme == "https" && equalsIgnoringCase(h.first, "strict-transport-security"))
+                    hsts->set(ex->request.url.host, h.second, std::time(nullptr));
                 else if (equalsIgnoringCase(h.first, "content-encoding"))
                     ex->encoding = h.second;
                 else if (equalsIgnoringCase(h.first, "content-type"))
@@ -615,8 +626,10 @@ std::uint64_t Loader::openWebSocket(const Url& url, const std::vector<std::strin
     const Post post{main_, alive_, sockets_, id};
     http::ClientRequest req;
     req.host = url.host.size() > 2 && url.host.front() == '[' ? url.host.substr(1, url.host.size() - 2) : url.host;
-    req.tls = url.scheme == "wss";
-    req.port = std::uint16_t(url.effectivePort());
+    // (HSTS: ws to a host on the list is wss.)
+    const bool secure = hsts_ && url.scheme == "ws" && hsts_->has(url.host, std::time(nullptr));
+    req.tls = url.scheme == "wss" || secure;
+    req.port = std::uint16_t(secure && url.port < 0 ? 443 : url.effectivePort());
     req.target = url.pathAndQuery();
     req.headers.emplace_back("Origin", origin);
     req.headers.emplace_back("User-Agent", userAgent_);

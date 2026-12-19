@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <thread>
 
@@ -14,6 +15,7 @@
 #endif
 
 #include "net/cookies.hpp"
+#include "net/hsts.hpp"
 #include "net/loader.hpp"
 #include "net/mixed_content.hpp"
 #include "net/referrer.hpp"
@@ -45,6 +47,7 @@ int main()
         c.setCookie(a).setCookie(h).text("ok");
     });
     server.onGet("/echo", [](http::HttpContext& c) { c.text(std::string(c.request().headers.get("cookie"))); });
+    server.onGet("/hsts", [](http::HttpContext& c) { c.header("Strict-Transport-Security", "max-age=1000").text("plain"); });
     server.onGet("/gpc", [](http::HttpContext& c) {
         c.text(std::string(c.request().headers.get("sec-gpc")) + "|" + std::string(c.request().headers.get("dnt")));
     });
@@ -143,6 +146,35 @@ int main()
         CHECK(live == 0);
     }
     {
+        // HSTS: a host on the list gets https in place of http. A response with http does not put its host on the list.
+        HstsList hsts;
+        Loader loader(loop, cookies);
+        loader.setHsts(&hsts);
+        const std::string local = "http://localhost:" + std::to_string(server.boundPort());
+        ResourceResponse got;
+        auto fetch = [&](const std::string& url) {
+            ResourceRequest rq;
+            rq.url = Url::parse(url);
+            rq.timeoutMs = 3000;
+            loader.load(std::move(rq), [&](ResourceResponse&& r) {
+                got = std::move(r);
+                loop.stop();
+            });
+            loop.run();
+        };
+        fetch(local + "/hsts");
+        CHECK(got.status == 200);
+        CHECK_EQ(got.url.scheme, "http");
+        CHECK(!hsts.has("localhost", 0));
+        hsts.set("localhost", "max-age=1000", std::time(nullptr));
+        fetch(local + "/hsts");
+        CHECK(got.status == 0);  // (the server has no TLS)
+        CHECK_EQ(got.url.href(), "https://localhost:" + std::to_string(server.boundPort()) + "/hsts");
+        hsts.clear();
+        fetch(local + "/hsts");
+        CHECK(got.status == 200);
+    }
+    {
         // Each request has the Global Privacy Control signal, and no DNT header.
         Loader loader(loop, cookies);
         std::string body;
@@ -169,6 +201,38 @@ int main()
 #endif
     CHECK_EQ(results[7], "302 text/plain ");  // too many redirects: the last response
     CHECK_EQ(cookies.get(Url::parse(base + "/"), true), "a=1");
+    // The HSTS list.
+    {
+        HstsList hsts;
+        hsts.set("a.test", "max-age=100; includeSubDomains", 1000);
+        CHECK(hsts.has("a.test", 1050));
+        CHECK(hsts.has("x.y.a.test", 1050));
+        CHECK(!hsts.has("ba.test", 1050));
+        CHECK(!hsts.has("test", 1050));
+        CHECK(!hsts.has("a.test", 1100));
+        hsts.set("b.test", "max-age=\"100\"", 1000);
+        CHECK(hsts.has("b.test", 1050));
+        CHECK(!hsts.has("x.b.test", 1050));
+        hsts.set("b.test", "max-age=0", 1001);
+        CHECK(!hsts.has("b.test", 1050));
+        hsts.set("127.0.0.1", "max-age=100", 1000);
+        CHECK(!hsts.has("127.0.0.1", 1050));
+        hsts.set("[::1]", "max-age=100", 1000);
+        CHECK(!hsts.has("[::1]", 1050));
+        hsts.set("c.test", "includeSubDomains", 1000);
+        CHECK(!hsts.has("c.test", 1050));
+        hsts.set("d.test", "INCLUDESUBDOMAINS ; MAX-AGE=5", 1000);
+        CHECK(hsts.has("x.d.test", 1004));
+        hsts.set("e.test", "max-age=abc", 1000);
+        CHECK(!hsts.has("e.test", 1001));
+        CHECK(hsts.all(1050).size() == 1);  // (a.test; d.test is over)
+        HstsList copy;
+        for (const HstsList::Entry& e : hsts.all(1050))
+            copy.insert(e);
+        CHECK(copy.has("x.a.test", 1050));
+        hsts.clear();
+        CHECK(!hsts.has("a.test", 1050));
+    }
     // Mixed content: what a page with https does with a request with http.
     auto mixed = [](const char* page, const char* url, const char* destination) {
         return mixedContentFor(Url::parse(page), Url::parse(url), destination);

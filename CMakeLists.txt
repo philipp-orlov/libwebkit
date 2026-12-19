@@ -107,6 +107,7 @@ set(WEBKIT_SOURCES
     src/svg/svg.cpp
     src/net/loader.cpp
     src/net/cookies.cpp
+    src/net/hsts.cpp
     src/js/bindings.cpp
     src/js/bindings_canvas.cpp
     src/js/bindings_crypto.cpp

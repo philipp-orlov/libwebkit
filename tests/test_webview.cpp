@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -14,6 +15,7 @@
 
 #include <http/server.hpp>
 
+#include "net/hsts.hpp"
 #include "page/page.hpp"
 #include "webkit/webkit.hpp"
 
@@ -1105,6 +1107,7 @@ int main()
         bool snapshot = false;
         view.takeSnapshot({}, [&](const platform::Bitmap*, const Error*) { snapshot = true; });
         CHECK(snapshot);
+        cfg.websiteDataStore->hstsList().set("kept.test", "max-age=1000; includeSubDomains", std::time(nullptr));
         cfg.websiteDataStore->save();
     }
     {
@@ -1118,7 +1121,9 @@ int main()
         loadAndWait(view, d, [&] { view.load(URLRequest(base + "/second")); });
         CHECK_EQ(eval(view, "document.getElementById('cookie').textContent"), std::string("\"server=yes\""));
         CHECK_EQ(eval(view, "localStorage.getItem('k')"), std::string("\"v\""));
+        CHECK(cfg.websiteDataStore->hstsList().has("www.kept.test", std::time(nullptr)));  // (the HSTS list is back too)
         cfg.websiteDataStore->removeAllData(nullptr);
+        CHECK(!cfg.websiteDataStore->hstsList().has("www.kept.test", std::time(nullptr)));
     }
     {
         // A navigation sends its fetch metadata: a load that the host starts, a frame of the page, a link.

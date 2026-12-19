@@ -221,6 +221,7 @@ Page::Page(WebView& view, const WebViewConfiguration& configuration, Page* paren
       loader_(platform_.runLoop(), store_->cookieJar(), parent ? &parent->loader_ : nullptr)
 {
     parent_ = parent;
+    loader_.setHsts(&store_->hstsList());
     frameId_ = registerFrame(this);
     viewFocused_ = !parent;  // (a frame has the focus when its <iframe> has it)
     if (!config_.userContentController)

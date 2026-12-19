@@ -30,6 +30,7 @@ namespace webkit {
 class Page;
 class WebView;
 class CookieJar;
+class HstsList;
 
 // ------------------------------------------------------------------------------------------------ requests ---
 
@@ -276,12 +277,14 @@ public:
 
     bool isPersistent() const { return !directory_.empty(); }
     HTTPCookieStore& httpCookieStore() { return cookieStore_; }
-    /// Remove the cookies and the web storage (WKWebsiteDataStore removeDataOfTypes, all types).
+    /// Remove the cookies, the web storage and the HSTS list (WKWebsiteDataStore removeDataOfTypes, all types).
     void removeAllData(std::function<void()> completion = nullptr);
     /// Write the data to the folder now (it is also written when the store goes away).
     void save();
 
     CookieJar& cookieJar() { return *jar_; }
+    /// The hosts that must get https (HSTS). A persistent store saves it with the cookies.
+    HstsList& hstsList() { return *hsts_; }
     using StorageArea = std::vector<std::pair<std::string, std::string>>;
     StorageArea& localStorage(const std::string& origin) { return local_[origin]; }
     /// The IndexedDB databases of an origin: the name and the text of each.
@@ -291,6 +294,7 @@ private:
     void load();
     std::string directory_;
     std::unique_ptr<CookieJar> jar_;
+    std::unique_ptr<HstsList> hsts_;
     HTTPCookieStore cookieStore_;
     std::map<std::string, StorageArea> local_;
     std::map<std::string, StorageArea> databases_;

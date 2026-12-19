@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 
@@ -14,6 +15,7 @@
 #endif
 
 #include "net/cookies.hpp"
+#include "net/hsts.hpp"
 #include "net/tracking_params.hpp"
 #include "page/page.hpp"
 #include "webkit/webkit.hpp"
@@ -128,7 +130,8 @@ std::shared_ptr<WebsiteDataStore> WebsiteDataStore::defaultDataStore()
 std::shared_ptr<WebsiteDataStore> WebsiteDataStore::nonPersistentDataStore() { return std::make_shared<WebsiteDataStore>(); }
 
 WebsiteDataStore::WebsiteDataStore(std::string persistentDirectory)
-    : directory_(std::move(persistentDirectory)), jar_(std::make_unique<CookieJar>()), cookieStore_(*jar_)
+    : directory_(std::move(persistentDirectory)), jar_(std::make_unique<CookieJar>()), hsts_(std::make_unique<HstsList>()),
+      cookieStore_(*jar_)
 {
     load();
 }
@@ -155,6 +158,12 @@ void WebsiteDataStore::load()
         c.secure = f[6] == "1";
         c.httpOnly = f[7] == "1";
         jar_->insert(std::move(c));
+    }
+    std::ifstream hsts(fs::path(directory_) / "hsts.tsv");
+    for (std::string line; std::getline(hsts, line);) {
+        std::vector<std::string> f = splitFields(line);
+        if (f.size() >= 3)
+            hsts_->insert({f[0], std::strtoll(f[1].c_str(), nullptr, 10), f[2] == "1"});
     }
     for (auto [file, areas] : {std::pair{"localstorage.tsv", &local_}, std::pair{"indexeddb.tsv", &databases_}}) {
         std::ifstream storage(fs::path(directory_) / file);
@@ -186,6 +195,11 @@ void WebsiteDataStore::save()
                 << '\t' << (c.httpOnly ? 1 : 0) << '\n';
         }
     }
+    {
+        std::ofstream out(fs::path(directory_) / "hsts.tsv", std::ios::trunc);
+        for (const HstsList::Entry& e : hsts_->all(std::time(nullptr)))
+            out << escapeField(e.host) << '\t' << e.expires << '\t' << (e.includeSubDomains ? 1 : 0) << '\n';
+    }
     for (auto [file, areas] : {std::pair{"localstorage.tsv", &local_}, std::pair{"indexeddb.tsv", &databases_}}) {
         std::ofstream out(fs::path(directory_) / file, std::ios::trunc);
         for (const auto& area : *areas)
@@ -197,6 +211,7 @@ void WebsiteDataStore::save()
 void WebsiteDataStore::removeAllData(std::function<void()> completion)
 {
     jar_->clear();
+    hsts_->clear();
     local_.clear();
     databases_.clear();
     save();

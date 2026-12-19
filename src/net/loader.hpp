@@ -22,6 +22,7 @@ namespace platform {
 class RunLoop;
 }
 class CookieJar;
+class HstsList;
 
 using HeaderList = std::vector<std::pair<std::string, std::string>>;
 
@@ -65,6 +66,8 @@ public:
     Loader(const Loader&) = delete;
     Loader& operator=(const Loader&) = delete;
 
+    /// The HSTS list of the store: a host on it gets https, and a response with https can put its host on it.
+    void setHsts(HstsList* hsts) { hsts_ = hsts; }
     void setUserAgent(std::string userAgent);
     const std::string& userAgent() const { return userAgent_; }
 
@@ -108,6 +111,7 @@ private:
 
     platform::RunLoop& main_;
     CookieJar& cookies_;
+    HstsList* hsts_ = nullptr;
     std::string userAgent_;
     std::shared_ptr<Network> net_;
     Loader* share_ = nullptr;
