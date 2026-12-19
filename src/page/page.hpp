@@ -173,6 +173,9 @@ public:
     std::string historyState() override;
     std::vector<std::pair<std::string, std::string>>& storage(const std::string& origin, bool session) override;
     std::vector<std::pair<std::string, std::string>>& databases(const std::string& origin) override;
+    void storageChanged(const std::string& origin, bool databases, const std::string* name, const std::string* value) override;
+    std::string scriptCookies(const Url& url) override;
+    void setScriptCookie(const Url& url, std::string_view line) override;
     void consoleMessage(ConsoleLevel level, std::string_view text) override;
     std::string checkRequest(Url& url, const char* destination) override { return checkRequest(url, destination, nullptr); }
     /// `from`: the element that asks (its nonce can allow the request).

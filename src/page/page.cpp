@@ -1977,6 +1977,15 @@ std::vector<std::pair<std::string, std::string>>& Page::databases(const std::str
     return store_->indexedDatabases(storageKey(origin));
 }
 
+void Page::storageChanged(const std::string& origin, bool databases, const std::string* name, const std::string* value)
+{
+    store_->storageChanged(databases ? StorageBackend::Area::IndexedDB : StorageBackend::Area::LocalStorage, storageKey(origin), name, value);
+}
+
+std::string Page::scriptCookies(const Url& url) { return store_->scriptCookies(url.href(), firstParty()); }
+
+void Page::setScriptCookie(const Url& url, std::string_view line) { store_->setScriptCookie(url.href(), firstParty(), std::string(line)); }
+
 std::string Page::firstParty()
 {
     const Page* top = this;

@@ -196,6 +196,11 @@ struct Bindings::Impl::Worker final : ScriptHost
     {
         return owner.host.databases(origin);
     }
+    void storageChanged(const std::string& origin, bool databases, const std::string* name, const std::string* value) override
+    {
+        if (databases)
+            owner.host.storageChanged(origin, true, name, value);
+    }
     void consoleMessage(ConsoleLevel level, std::string_view text) override { owner.host.consoleMessage(level, text); }
     std::string checkRequest(Url& url, const char* destination) override { return owner.host.checkRequest(url, destination); }
     bool runtimeCodeAllowed() override { return owner.host.runtimeCodeAllowed(); }

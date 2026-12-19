@@ -1883,6 +1883,114 @@ int main()
         CHECK(store.indexedDatabases("b.test^https://b.test").size() == 1);
     }
     {
+        // A storage backend (Motor: a database, or the main process for a content process): the items go to an empty
+        // backend first; a page reads the items of the backend, and each change goes there; document.cookie too.
+        struct Memory final : StorageBackend
+        {
+            std::map<std::string, Items> areas[2];
+            std::vector<std::string> log;
+            std::string cookieLine;
+            bool keepsCookies = false;
+            Items load(Area area, const std::string& key) override
+            {
+                log.push_back("load " + key);
+                return areas[int(area)][key];
+            }
+            void set(Area area, const std::string& key, const std::string& name, const std::string* value) override
+            {
+                Items& items = areas[int(area)][key];
+                auto it = std::find_if(items.begin(), items.end(), [&](const auto& kv) { return kv.first == name; });
+                if (!value) {
+                    if (it != items.end())
+                        items.erase(it);
+                } else if (it != items.end()) {
+                    it->second = *value;
+                } else {
+                    items.emplace_back(name, *value);
+                }
+            }
+            void clear(Area area, const std::string& key) override { areas[int(area)].erase(key); }
+            std::vector<std::string> keys(Area area) override
+            {
+                std::vector<std::string> out;
+                for (const auto& [key, items] : areas[int(area)])
+                    if (!items.empty())
+                        out.push_back(key);
+                return out;
+            }
+            std::optional<std::string> scriptCookies(const std::string& url, const std::string& firstParty) override
+            {
+                if (!keepsCookies)
+                    return std::nullopt;
+                log.push_back("cookies " + url + " " + firstParty);
+                return std::string("remote=1");
+            }
+            bool setScriptCookie(const std::string&, const std::string& firstParty, const std::string& line) override
+            {
+                if (keepsCookies)
+                    cookieLine = firstParty + " " + line;
+                return keepsCookies;
+            }
+        };
+        const std::string key = "127.0.0.1^" + base;
+        {
+            // The items of the store go to an empty backend.
+            WebsiteDataStore store;
+            store.localStorage("a.test^https://a.test").push_back({"k", "v"});
+            store.indexedDatabases("b.test^https://b.test").push_back({"db", "{}"});
+            auto memory = std::make_shared<Memory>();
+            store.setStorageBackend(memory);
+            CHECK(memory->areas[0]["a.test^https://a.test"].size() == 1 && memory->areas[1]["b.test^https://b.test"].size() == 1);
+            CHECK(store.localStorage("a.test^https://a.test").size() == 1);
+        }
+        auto memory = std::make_shared<Memory>();
+        memory->areas[0][key] = {{"k", "from the backend"}, {"gone", "x"}};
+        memory->areas[0]["old.test^https://old.test"] = {{"o", "1"}};
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        cfg.websiteDataStore->localStorage("stale.test^https://stale.test").push_back({"s", "1"});
+        cfg.websiteDataStore->setStorageBackend(memory);  // (a backend with items: the items of the store are not kept)
+        CHECK(cfg.websiteDataStore->localStorage("stale.test^https://stale.test").empty());
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/second")); });
+        CHECK_EQ(eval(view, "localStorage.getItem('k')"), std::string("\"from the backend\""));
+        eval(view, "localStorage.setItem('n', '1'); localStorage.setItem('k', 'new'); localStorage.removeItem('gone')");
+        CHECK(memory->areas[0][key] == StorageBackend::Items({{"k", "new"}, {"n", "1"}}));
+        CHECK(std::count(memory->log.begin(), memory->log.end(), "load " + key) == 1);  // (read once)
+        eval(view, "sessionStorage.setItem('s', '1')");  // (not in the backend)
+        CHECK(memory->areas[0][key].size() == 2);
+        eval(view, "const r = indexedDB.open('d', 1); r.onupgradeneeded = () => r.result.createObjectStore('s');"
+                   "r.onsuccess = () => { const t = r.result.transaction('s', 'readwrite'); t.objectStore('s').put(1, 'a');"
+                   "t.oncomplete = () => window.idbDone = true; }");
+        CHECK(runUntil([&] { return eval(view, "window.idbDone") == "true"; }));
+        CHECK(runUntil([&] { return !memory->areas[1][key].empty(); }));  // (the prelude writes a database 1 s later)
+        CHECK(memory->areas[1][key].size() == 1 && memory->areas[1][key][0].first == "d");
+        auto joined = [](const std::vector<std::string>& v) {
+            std::string s;
+            for (const auto& x : v)
+                s += (s.empty() ? "" : " ") + x;
+            return s;
+        };
+        CHECK_EQ(joined(cfg.websiteDataStore->sitesWithData()), std::string("127.0.0.1 old.test"));
+        cfg.websiteDataStore->removeData({"old.test"});
+        CHECK(memory->areas[0].count("old.test^https://old.test") == 0);
+        eval(view, "localStorage.clear()");
+        CHECK(memory->areas[0].count(key) == 0);
+        // document.cookie from a backend that keeps the cookies.
+        CHECK_EQ(eval(view, "document.cookie"), std::string("\"\""));
+        memory->keepsCookies = true;
+        CHECK_EQ(eval(view, "document.cookie"), std::string("\"remote=1\""));
+        CHECK(std::count(memory->log.begin(), memory->log.end(), "cookies " + base + "/second 127.0.0.1") == 1);
+        eval(view, "document.cookie = 'a=b'");
+        CHECK_EQ(memory->cookieLine, "127.0.0.1 a=b");
+        CHECK(cfg.websiteDataStore->cookieJar().all().empty());
+        cfg.websiteDataStore->removeAllData(nullptr);
+        CHECK(cfg.websiteDataStore->sitesWithData().empty());
+    }
+    {
         // Downloads (P7.1): the engine writes the file as it comes, first as <name>.download, with progress. A cancel
         // deletes the file. A link with the download attribute downloads what the page could show, with that name.
         const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("webkit-test-downloads-" + std::to_string(::getpid()));

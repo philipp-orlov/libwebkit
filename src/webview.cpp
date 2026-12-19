@@ -215,7 +215,10 @@ void WebsiteDataStore::save()
         for (const HstsList::Entry& e : hsts_->all(std::time(nullptr)))
             out << escapeField(e.host) << '\t' << e.expires << '\t' << (e.includeSubDomains ? 1 : 0) << '\n';
     }
+    // (With a backend, the backend keeps the storage; the files of an earlier run stay as they are.)
     for (auto [file, areas] : {std::pair{"localstorage.tsv", &local_}, std::pair{"indexeddb.tsv", &databases_}}) {
+        if (backend_)
+            break;
         std::ofstream out(fs::path(directory_) / file, std::ios::trunc);
         for (const auto& area : *areas)
             for (const auto& kv : area.second)
@@ -252,6 +255,11 @@ std::vector<std::string> WebsiteDataStore::sitesWithData()
             if (!area.empty())
                 for (std::string& site : sitesOfStorageKey(key))
                     sites.insert(std::move(site));
+    if (backend_)
+        for (StorageBackend::Area area : {StorageBackend::Area::LocalStorage, StorageBackend::Area::IndexedDB})
+            for (const std::string& key : backend_->keys(area))
+                for (std::string& site : sitesOfStorageKey(key))
+                    sites.insert(std::move(site));
     return std::vector<std::string>(sites.begin(), sites.end());
 }
 
@@ -260,12 +268,22 @@ void WebsiteDataStore::removeData(const std::set<std::string>& sites)
     for (const Cookie& c : jar_->all())
         if (sites.count(registrableDomain(c.domain)) || (!c.partition.empty() && sites.count(c.partition)))
             jar_->remove(c.domain, c.name, c.path);
+    const auto matches = [&](const std::string& key) {
+        const std::vector<std::string> of = sitesOfStorageKey(key);
+        return std::any_of(of.begin(), of.end(), [&](const std::string& s) { return sites.count(s) > 0; });
+    };
     for (auto* areas : {&local_, &databases_})
         for (auto it = areas->begin(); it != areas->end();) {
-            const std::vector<std::string> of = sitesOfStorageKey(it->first);
-            const bool match = std::any_of(of.begin(), of.end(), [&](const std::string& s) { return sites.count(s) > 0; });
+            const bool match = matches(it->first);
+            if (match)
+                loaded_.erase({areas == &local_ ? 0 : 1, it->first});
             it = match ? areas->erase(it) : std::next(it);
         }
+    if (backend_)
+        for (StorageBackend::Area area : {StorageBackend::Area::LocalStorage, StorageBackend::Area::IndexedDB})
+            for (const std::string& key : backend_->keys(area))
+                if (matches(key))
+                    backend_->clear(area, key);
     const std::int64_t now = std::time(nullptr);
     std::vector<HstsList::Entry> keep;
     for (const HstsList::Entry& e : hsts_->all(now))
@@ -283,9 +301,68 @@ void WebsiteDataStore::removeAllData(std::function<void()> completion)
     hsts_->clear();
     local_.clear();
     databases_.clear();
+    loaded_.clear();
+    if (backend_)
+        for (StorageBackend::Area area : {StorageBackend::Area::LocalStorage, StorageBackend::Area::IndexedDB})
+            for (const std::string& key : backend_->keys(area))
+                backend_->clear(area, key);
     save();
     if (completion)
         completion();
+}
+
+WebsiteDataStore::StorageArea& WebsiteDataStore::area(StorageBackend::Area area, const std::string& key)
+{
+    std::map<std::string, StorageArea>& areas = area == StorageBackend::Area::LocalStorage ? local_ : databases_;
+    StorageArea& items = areas[key];
+    if (backend_ && loaded_.insert({int(area), key}).second)
+        items = backend_->load(area, key);
+    return items;
+}
+
+void WebsiteDataStore::setStorageBackend(std::shared_ptr<StorageBackend> backend)
+{
+    backend_ = std::move(backend);
+    loaded_.clear();
+    if (!backend_)
+        return;
+    const bool empty = backend_->keys(StorageBackend::Area::LocalStorage).empty() && backend_->keys(StorageBackend::Area::IndexedDB).empty();
+    for (auto [area, areas] : {std::pair{StorageBackend::Area::LocalStorage, &local_}, std::pair{StorageBackend::Area::IndexedDB, &databases_}}) {
+        if (!empty) {
+            areas->clear();
+            continue;
+        }
+        for (const auto& [key, items] : *areas) {
+            for (const auto& kv : items)
+                backend_->set(area, key, kv.first, &kv.second);
+            loaded_.insert({int(area), key});
+        }
+    }
+}
+
+void WebsiteDataStore::storageChanged(StorageBackend::Area area, const std::string& key, const std::string* name, const std::string* value)
+{
+    if (!backend_)
+        return;
+    if (name)
+        backend_->set(area, key, *name, value);
+    else
+        backend_->clear(area, key);
+}
+
+std::string WebsiteDataStore::scriptCookies(const std::string& url, const std::string& firstParty)
+{
+    if (backend_)
+        if (std::optional<std::string> cookies = backend_->scriptCookies(url, firstParty))
+            return *cookies;
+    return jar_->get(Url::parse(url), cookieContextOf(firstParty, true));
+}
+
+void WebsiteDataStore::setScriptCookie(const std::string& url, const std::string& firstParty, const std::string& line)
+{
+    if (backend_ && backend_->setScriptCookie(url, firstParty, line))
+        return;
+    jar_->set(Url::parse(url), line, cookieContextOf(firstParty, true));
 }
 
 void HTTPCookieStore::getAllCookies(std::function<void(std::vector<HTTPCookie>)> completion)

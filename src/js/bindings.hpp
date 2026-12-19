@@ -154,6 +154,12 @@ public:
     virtual std::vector<std::pair<std::string, std::string>>& storage(const std::string& origin, bool session) = 0;
     /// The IndexedDB databases of an origin: name and text. The map lives as long as the data store.
     virtual std::vector<std::pair<std::string, std::string>>& databases(const std::string& origin) = 0;
+    /// A script changed an item of the localStorage (`databases` false) or of the IndexedDB data of an origin: `value`
+    /// null removes the item, `name` null removes all items. The data store tells its backend.
+    virtual void storageChanged(const std::string& /*origin*/, bool /*databases*/, const std::string* /*name*/, const std::string* /*value*/) {}
+    /// document.cookie of the document at `url` (the default: the cookie jar).
+    virtual std::string scriptCookies(const Url& url);
+    virtual void setScriptCookie(const Url& url, std::string_view line);
 
     virtual void consoleMessage(ConsoleLevel level, std::string_view text) = 0;
     /// The policies of the page for a request that script starts (mixed content). They can change the URL (http to https).

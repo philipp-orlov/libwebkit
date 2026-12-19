@@ -110,6 +110,11 @@ struct StorageRef
     std::string origin;
     bool session;
     Pairs& items() { return host->storage(origin, session); }
+    void changed(const std::string* name, const std::string* value)
+    {
+        if (!session)
+            host->storageChanged(origin, false, name, value);
+    }
 };
 
 void finalizeUrl(void* p) { delete static_cast<UrlRef*>(p); }
@@ -854,22 +859,24 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                     total += kv.first.size() + kv.second.size();
             if (total > 10u << 20)
                 throwDom("QuotaExceededError", "The quota has been exceeded.");
-            for (auto& kv : items)
-                if (kv.first == k) {
-                    kv.second = v;
-                    return Value::undefined();
-                }
-            items.emplace_back(k, v);
+            auto it = std::find_if(items.begin(), items.end(), [&](const auto& kv) { return kv.first == k; });
+            if (it != items.end())
+                it->second = v;
+            else
+                items.emplace_back(k, v);
+            ref(c).changed(&k, &v);
             return Value::undefined();
         }, 2);
         method(proto, "removeItem", [ref](CallInfo& c) {
             Pairs& items = ref(c).items();
             const std::string k = c.arg(0).toString();
             items.erase(std::remove_if(items.begin(), items.end(), [&](const auto& kv) { return kv.first == k; }), items.end());
+            ref(c).changed(&k, nullptr);
             return Value::undefined();
         }, 1);
         method(proto, "clear", [ref](CallInfo& c) {
             ref(c).items().clear();
+            ref(c).changed(nullptr, nullptr);
             return Value::undefined();
         });
         method(proto, "key", [this, ref](CallInfo& c) {
@@ -921,10 +928,14 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             if (c.arg(1).isNullish()) {
                 if (it != items.end())
                     items.erase(it);
-            } else if (it != items.end()) {
-                it->second = c.arg(1).toString();
+                host.storageChanged(origin, true, &name, nullptr);
             } else {
-                items.emplace_back(name, c.arg(1).toString());
+                const std::string text = c.arg(1).toString();
+                if (it != items.end())
+                    it->second = text;
+                else
+                    items.emplace_back(name, text);
+                host.storageChanged(origin, true, &name, &text);
             }
             return Value::undefined();
         }, 2);

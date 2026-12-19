@@ -29,6 +29,11 @@
 
 namespace webkit {
 
+std::string ScriptHost::scriptCookies(const Url& url) { return cookies().get(url, cookieContextOf(firstParty(), true)); }
+
+void ScriptHost::setScriptCookie(const Url& url, std::string_view line) { cookies().set(url, line, cookieContextOf(firstParty(), true)); }
+
+
 namespace {
 
 const char kStyleKey = 0;
@@ -3240,11 +3245,10 @@ void Bindings::Impl::installNodes()
         accessor(p, "lastModified", [this, docThis](CallInfo& c) { return str(docThis(c).lastModified); });
         accessor(p, "cookie", [this, docThis](CallInfo& c) {
             Document& d = docThis(c);
-            return str(d.url.isHttp() || d.url.scheme == "file" ? host.cookies().get(d.url, cookieContextOf(host.firstParty(), true))
-                                                                : std::string());
+            return str(d.url.isHttp() || d.url.scheme == "file" ? host.scriptCookies(d.url) : std::string());
         }, [this, docThis](CallInfo& c) {
             Document& d = docThis(c);
-            host.cookies().set(d.url, c.arg(0).toString(), cookieContextOf(host.firstParty(), true));
+            host.setScriptCookie(d.url, c.arg(0).toString());
             return Value::undefined();
         });
         accessor(p, "readyState", [this, docThis](CallInfo& c) {

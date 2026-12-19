@@ -19,6 +19,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -295,6 +296,31 @@ private:
 
 /// Cookies and web storage of the views that share it. The default store keeps them in a folder between runs
 /// (when `persistentDirectory` is set); a non-persistent one keeps them in memory only.
+/// Where a WebsiteDataStore keeps the localStorage and the IndexedDB data of the pages, if not only in its memory (a
+/// database; the main process for a content process). The store asks for the items of a storage key the first time a
+/// page uses the key, keeps them, and tells the backend each change. All calls come on the main loop.
+class StorageBackend
+{
+public:
+    enum class Area
+    {
+        LocalStorage,
+        IndexedDB
+    };
+    using Items = std::vector<std::pair<std::string, std::string>>;
+    virtual ~StorageBackend() = default;
+    virtual Items load(Area area, const std::string& key) = 0;
+    /// One item changed: `value` null removes it.
+    virtual void set(Area area, const std::string& key, const std::string& name, const std::string* value) = 0;
+    virtual void clear(Area area, const std::string& key) = 0;
+    /// The storage keys that have items.
+    virtual std::vector<std::string> keys(Area area) = 0;
+    /// document.cookie, when the backend keeps the cookies (another process). std::nullopt and false: the cookie jar of
+    /// the store answers.
+    virtual std::optional<std::string> scriptCookies(const std::string& /*url*/, const std::string& /*firstParty*/) { return std::nullopt; }
+    virtual bool setScriptCookie(const std::string& /*url*/, const std::string& /*firstParty*/, const std::string& /*line*/) { return false; }
+};
+
 class WebsiteDataStore
 {
 public:
@@ -323,13 +349,27 @@ public:
     using StorageArea = std::vector<std::pair<std::string, std::string>>;
     /// The localStorage of an origin under a top page. `key`: the site of the top page, "^", the origin
     /// ("example.com^https://www.example.com"), so that a frame of one origin has other storage in each site.
-    StorageArea& localStorage(const std::string& key) { return local_[key]; }
+    StorageArea& localStorage(const std::string& key) { return area(StorageBackend::Area::LocalStorage, key); }
     /// The IndexedDB databases of an origin under a top page (the key as for localStorage): the name and the text of each.
-    StorageArea& indexedDatabases(const std::string& key) { return databases_[key]; }
+    StorageArea& indexedDatabases(const std::string& key) { return area(StorageBackend::Area::IndexedDB, key); }
+    /// Keep the localStorage and the IndexedDB data in `backend`. An empty backend gets the items of the store first; else
+    /// the items of the store go and the backend has the data. A persistent store then saves only the cookies and the
+    /// HSTS list in its folder.
+    void setStorageBackend(std::shared_ptr<StorageBackend> backend);
+    /// Tell the backend that a page changed an item of `area(key)`: `name` null: all items went.
+    void storageChanged(StorageBackend::Area area, const std::string& key, const std::string* name, const std::string* value);
+    /// document.cookie of a page at `url` whose top page is at `firstParty` (a host).
+    std::string scriptCookies(const std::string& url, const std::string& firstParty);
+    void setScriptCookie(const std::string& url, const std::string& firstParty, const std::string& line);
+    /// The folder of a persistent store (empty for one in memory).
+    const std::string& directory() const { return directory_; }
 
 private:
     void load();
+    StorageArea& area(StorageBackend::Area area, const std::string& key);
     std::string directory_;
+    std::shared_ptr<StorageBackend> backend_;
+    std::set<std::pair<int, std::string>> loaded_;  ///< the keys that the backend gave
     std::unique_ptr<CookieJar> jar_;
     std::unique_ptr<HstsList> hsts_;
     HTTPCookieStore cookieStore_;
