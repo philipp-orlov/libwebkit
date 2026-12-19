@@ -308,11 +308,11 @@ int main()
         CHECK_EQ(p.value("p", "--gap"), "12px");
     }
     {
-        // A clear gradient over an image: the image (the old SVG fallback); a clear gradient alone stays.
+        // A clear gradient over an image (the old SVG fallback): two image layers; a clear gradient alone stays.
         Page p("<i id=a></i><i id=b></i>",
                "#a { background-image: linear-gradient(transparent, transparent), url(s.svg) } "
                "#b { background-image: linear-gradient(transparent, transparent) }");
-        CHECK_EQ(p.value("#a", "background-image"), "url(\"http://h/s.svg\")");
+        CHECK_EQ(p.value("#a", "background-image"), "linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0)), url(\"http://h/s.svg\")");
         CHECK_EQ(p.value("#b", "background-image"), "linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0))");
     }
     {

@@ -501,6 +501,45 @@ bool sizeValue(Ctx& c, const Token* t, std::size_t n, BackgroundSizeKind& kind, 
     return true;
 }
 
+/// The value of the first layer in the list of a background or mask property (the text before the first comma).
+Part firstLayer(const Token* t, std::size_t n)
+{
+    std::size_t k = 0;
+    while (k < n && t[k].type != TokenType::Comma)
+        k = isWs(t[k]) ? k + 1 : css::valueEnd(t, k, n);
+    return Part{t, k};
+}
+
+/// The values of the layers after the first one in the list of a background or mask property: `parse` reads the
+/// value of layer `i` (0 is the second layer) into the layers. `count` is the length of the list of the property.
+/// False when a value is bad.
+template <typename Parse>
+bool moreLayers(Ctx& c, const Token* t, std::size_t n, const MoreLayers*& more, std::uint8_t MoreLayers::* count, Parse&& parse)
+{
+    std::size_t k = firstLayer(t, n).n;
+    if (k >= n) {
+        // One value: no list.
+        if (more && more->*count) {
+            auto* m = c.arena.create<MoreLayers>(*more);
+            m->*count = 0;
+            more = m;
+        }
+        return true;
+    }
+    auto* m = c.arena.create<MoreLayers>(more ? *more : MoreLayers());
+    int i = 0;
+    while (k < n) {
+        const Part part = firstLayer(t + k + 1, n - k - 1);
+        if (i < MoreLayers::kMax && !parse(*m, i, part.t, part.n))
+            return false;
+        ++i;
+        k += 1 + part.n;
+    }
+    m->*count = std::uint8_t(std::min(i, int(MoreLayers::kMax)));
+    more = m;
+    return true;
+}
+
 /// The mask of the style, its own copy (made on the first change).
 MaskStyle& ownMask(Ctx& c)
 {
@@ -1716,15 +1755,26 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     case P::BackgroundColor:
         return color(c, t, n, s.backgroundColor);
     case P::BackgroundImage:
-        return backgroundImage(c, t, n, s.backgroundImage);
+        return backgroundImage(c, t, firstLayer(t, n).n, s.backgroundImage) &&
+               moreLayers(c, t, n, s.backgroundMore, &MoreLayers::images,
+                          [&](MoreLayers& m, int i, const Token* v, std::size_t vn) { return backgroundImage(c, v, vn, m.image[i]); });
     case P::BackgroundRepeat:
-        return repeatValue(t, n, s.backgroundRepeat);
+        return repeatValue(t, firstLayer(t, n).n, s.backgroundRepeat) &&
+               moreLayers(c, t, n, s.backgroundMore, &MoreLayers::repeats,
+                          [&](MoreLayers& m, int i, const Token* v, std::size_t vn) { return repeatValue(v, vn, m.repeat[i]); });
     case P::BackgroundPositionX:
-        return position(c, t, n, s.backgroundPositionX, false);
+        return position(c, t, firstLayer(t, n).n, s.backgroundPositionX, false) &&
+               moreLayers(c, t, n, s.backgroundMore, &MoreLayers::xs,
+                          [&](MoreLayers& m, int i, const Token* v, std::size_t vn) { return position(c, v, vn, m.x[i], false); });
     case P::BackgroundPositionY:
-        return position(c, t, n, s.backgroundPositionY, true);
+        return position(c, t, firstLayer(t, n).n, s.backgroundPositionY, true) &&
+               moreLayers(c, t, n, s.backgroundMore, &MoreLayers::ys,
+                          [&](MoreLayers& m, int i, const Token* v, std::size_t vn) { return position(c, v, vn, m.y[i], true); });
     case P::BackgroundSize:
-        return sizeValue(c, t, n, s.backgroundSizeKind, s.backgroundSizeW, s.backgroundSizeH);
+        return sizeValue(c, t, firstLayer(t, n).n, s.backgroundSizeKind, s.backgroundSizeW, s.backgroundSizeH) &&
+               moreLayers(c, t, n, s.backgroundMore, &MoreLayers::sizes, [&](MoreLayers& m, int i, const Token* v, std::size_t vn) {
+                   return sizeValue(c, v, vn, m.sizeKind[i], m.sizeW[i], m.sizeH[i]);
+               });
     case P::BackgroundClip:
         k = keyword(t, n, {"border-box", "padding-box", "content-box", "text"});
         if (k < 0)
@@ -2043,36 +2093,47 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         BackgroundImage image;
         s.masked = keyword(t, n, {"none"}) != 0;
         if (s.masked)
-            backgroundImage(c, t, n, image);
-        if (s.masked || s.mask)
+            backgroundImage(c, t, firstLayer(t, n).n, image);
+        if (s.masked || s.mask) {
             ownMask(c).image = image;
+            // (A layer with an image that this engine cannot read masks nothing more.)
+            moreLayers(c, t, n, ownMask(c).more, &MoreLayers::images, [&](MoreLayers& m, int i, const Token* v, std::size_t vn) {
+                backgroundImage(c, v, vn, m.image[i]);
+                return true;
+            });
+        }
         return true;
     }
     case P::MaskRepeat: {
         BackgroundRepeat r;
-        if (!repeatValue(t, n, r))
+        if (!repeatValue(t, firstLayer(t, n).n, r))
             return false;
         ownMask(c).repeat = r;
-        return true;
+        return moreLayers(c, t, n, ownMask(c).more, &MoreLayers::repeats,
+                          [&](MoreLayers& m, int i, const Token* v, std::size_t vn) { return repeatValue(v, vn, m.repeat[i]); });
     }
     case P::MaskSize: {
         BackgroundSizeKind kind;
         Length w, h;
-        if (!sizeValue(c, t, n, kind, w, h))
+        if (!sizeValue(c, t, firstLayer(t, n).n, kind, w, h))
             return false;
         MaskStyle& m = ownMask(c);
         m.sizeKind = kind;
         m.sizeW = w;
         m.sizeH = h;
-        return true;
+        return moreLayers(c, t, n, m.more, &MoreLayers::sizes, [&](MoreLayers& l, int i, const Token* v, std::size_t vn) {
+            return sizeValue(c, v, vn, l.sizeKind[i], l.sizeW[i], l.sizeH[i]);
+        });
     }
     case P::MaskPositionX:
     case P::MaskPositionY: {
         Length l;
-        if (!position(c, t, n, l, id == P::MaskPositionY))
+        const bool vertical = id == P::MaskPositionY;
+        if (!position(c, t, firstLayer(t, n).n, l, vertical))
             return false;
-        (id == P::MaskPositionX ? ownMask(c).positionX : ownMask(c).positionY) = l;
-        return true;
+        (vertical ? ownMask(c).positionY : ownMask(c).positionX) = l;
+        return moreLayers(c, t, n, ownMask(c).more, vertical ? &MoreLayers::ys : &MoreLayers::xs,
+                          [&](MoreLayers& m, int i, const Token* v, std::size_t vn) { return position(c, v, vn, (vertical ? m.y : m.x)[i], vertical); });
     }
     case P::BoxShadow:
         return shadow(c, t, n, s.boxShadow, true);
@@ -2592,6 +2653,29 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     }
 }
 
+/// Copy the list of one property of the image layers after the first one (0: image, 1: repeat, 2: x, 3: y, 4: size).
+void copyLayerList(mem::Arena& arena, const MoreLayers*& to, const MoreLayers* from, int list)
+{
+    static const MoreLayers none{};
+    if (!to && !from)
+        return;
+    auto* m = arena.create<MoreLayers>(to ? *to : none);
+    const MoreLayers& f = from ? *from : none;
+    switch (list) {
+    case 0: m->images = f.images, std::copy(f.image, f.image + MoreLayers::kMax, m->image); break;
+    case 1: m->repeats = f.repeats, std::copy(f.repeat, f.repeat + MoreLayers::kMax, m->repeat); break;
+    case 2: m->xs = f.xs, std::copy(f.x, f.x + MoreLayers::kMax, m->x); break;
+    case 3: m->ys = f.ys, std::copy(f.y, f.y + MoreLayers::kMax, m->y); break;
+    default:
+        m->sizes = f.sizes;
+        std::copy(f.sizeKind, f.sizeKind + MoreLayers::kMax, m->sizeKind);
+        std::copy(f.sizeW, f.sizeW + MoreLayers::kMax, m->sizeW);
+        std::copy(f.sizeH, f.sizeH + MoreLayers::kMax, m->sizeH);
+        break;
+    }
+    to = m;
+}
+
 /// Copy one property's computed value (for inherit and initial). The arena holds a mask that changes.
 void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::Arena& arena)
 {
@@ -2608,6 +2692,8 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
         case P::MaskPositionX: m->positionX = from.positionX; break;
         default: m->positionY = from.positionY; break;
         }
+        copyLayerList(arena, m->more, from.more,
+                      id == P::MaskImage ? 0 : id == P::MaskRepeat ? 1 : id == P::MaskPositionX ? 2 : id == P::MaskPositionY ? 3 : 4);
         d.mask = m;
         return;
     }
@@ -2670,12 +2756,25 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::OutlineOffset: d.outlineOffset = s.outlineOffset; break;
     case P::Color: d.color = s.color; break;
     case P::BackgroundColor: d.backgroundColor = s.backgroundColor; break;
-    case P::BackgroundImage: d.backgroundImage = s.backgroundImage; break;
-    case P::BackgroundRepeat: d.backgroundRepeat = s.backgroundRepeat; break;
-    case P::BackgroundPositionX: d.backgroundPositionX = s.backgroundPositionX; break;
-    case P::BackgroundPositionY: d.backgroundPositionY = s.backgroundPositionY; break;
+    case P::BackgroundImage:
+        d.backgroundImage = s.backgroundImage;
+        copyLayerList(arena, d.backgroundMore, s.backgroundMore, 0);
+        break;
+    case P::BackgroundRepeat:
+        d.backgroundRepeat = s.backgroundRepeat;
+        copyLayerList(arena, d.backgroundMore, s.backgroundMore, 1);
+        break;
+    case P::BackgroundPositionX:
+        d.backgroundPositionX = s.backgroundPositionX;
+        copyLayerList(arena, d.backgroundMore, s.backgroundMore, 2);
+        break;
+    case P::BackgroundPositionY:
+        d.backgroundPositionY = s.backgroundPositionY;
+        copyLayerList(arena, d.backgroundMore, s.backgroundMore, 3);
+        break;
     case P::BackgroundSize:
         d.backgroundSizeKind = s.backgroundSizeKind, d.backgroundSizeW = s.backgroundSizeW, d.backgroundSizeH = s.backgroundSizeH;
+        copyLayerList(arena, d.backgroundMore, s.backgroundMore, 4);
         break;
     case P::BackgroundClip: d.backgroundClip = s.backgroundClip; break;
     case P::FontFamily: d.fontFamily = s.fontFamily; break;
@@ -4942,6 +5041,7 @@ bool sameLayout(const ComputedStyle& before, const ComputedStyle& now)
     t.outlineOffset = a.outlineOffset;
     t.backgroundColor = a.backgroundColor;
     t.backgroundImage = a.backgroundImage;
+    t.backgroundMore = a.backgroundMore;
     t.backgroundRepeat = a.backgroundRepeat;
     t.backgroundPositionX = a.backgroundPositionX;
     t.backgroundPositionY = a.backgroundPositionY;
@@ -5215,10 +5315,17 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
     case P::OutlineColor: return colorText(s.outlineColor);
     case P::Color: return colorText(s.color);
     case P::BackgroundColor: return colorText(s.backgroundColor);
-    case P::BackgroundImage:
-        if (s.backgroundImage.url)
-            return "url(\"" + std::string(s.backgroundImage.url) + "\")";
-        return s.backgroundImage.gradient ? gradientText(*s.backgroundImage.gradient) : "none";
+    case P::BackgroundImage: {
+        const auto text = [](const BackgroundImage& image) {
+            if (image.url)
+                return "url(\"" + std::string(image.url) + "\")";
+            return image.gradient ? gradientText(*image.gradient) : std::string("none");
+        };
+        std::string out = text(s.backgroundImage);
+        for (int i = 0; s.backgroundMore && i < s.backgroundMore->images; ++i)
+            out += ", " + text(s.backgroundMore->image[i]);
+        return out;
+    }
     case P::BackgroundPositionX: return lengthText(s.backgroundPositionX);
     case P::BackgroundPositionY: return lengthText(s.backgroundPositionY);
     case P::BackgroundPosition: return lengthText(s.backgroundPositionX) + " " + lengthText(s.backgroundPositionY);

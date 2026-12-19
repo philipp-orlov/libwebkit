@@ -1035,6 +1035,33 @@ int main()
         CHECK_EQ(p.rect("#e"), "240,16 160x16");
     }
     {
+        // Image layers of a background: the list of each property has a value for each layer; the last layer is drawn
+        // first. A list that is shorter starts again. A mask has the layers too.
+        Page p("<!doctype html><style>body{margin:0} div{width:100px;height:50px}"
+               "#a{background:linear-gradient(#f00,#f00) no-repeat 10px 5px / 20px 10px, linear-gradient(#00f,#00f) no-repeat right bottom / 30px 30px, #eee}"
+               "#b{background-image:linear-gradient(#f00,#f00),linear-gradient(#00f,#00f),linear-gradient(#0f0,#0f0);"
+               "background-size:10px 10px,20px 20px;background-repeat:no-repeat;background-position:0 0,right 5px top 5px}"
+               "#c{background:#0a0;mask:linear-gradient(#000,#000) no-repeat 0 0 / 10px 10px, linear-gradient(#000,#000) no-repeat 50px 20px / 10px 10px}</style>"
+               "<div id=a></div><div id=b></div><div id=c></div>");
+        DisplayList list;
+        PaintOptions options;
+        options.viewportWidth = 200;
+        options.viewportHeight = 200;
+        paintDocument(p.result.root, platform::headlessPlatform(), options, list);
+        std::string gradients;
+        int inMask = -1;
+        for (const DisplayItem& item : list.items) {
+            if (item.kind == DisplayItem::Kind::Mask)
+                inMask = int(item.index);
+            if (item.kind == DisplayItem::Kind::Gradient)
+                gradients += formatNumber(item.x) + "," + formatNumber(item.y) + " " + formatNumber(item.w) + "x" + formatNumber(item.h) + "|";
+        }
+        CHECK_EQ(gradients, "70,20 30x30|10,5 20x10|"            // a: the blue one, then the red one over it
+                            "0,50 10x10|75,55 20x20|0,50 10x10|"  // b: the third layer has the size and place of the first
+                            "50,120 10x10|0,100 10x10|");         // c: the two layers of the mask
+        CHECK(inMask > 0);
+    }
+    {
         // A cell over two columns that needs more than they have: the columns grow in the proportions of their
         // preferred widths (16 and 32), and the spacing between them is a part of the cell.
         Page p("<!doctype html><style>body{margin:0} table{border-spacing:3px} td{padding:0}</style>"

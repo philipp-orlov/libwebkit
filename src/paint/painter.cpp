@@ -102,10 +102,9 @@ public:
         }
         canvasStyle_ = canvas;
         canvasOwner_ = bodyBox ? bodyBox : root;
-        if (!canvas->backgroundImage.none())
-            backgroundImage(backgroundLayer(*canvas), -options_.scrollX, -options_.scrollY,
-                            std::max(options_.viewportWidth, root->x + root->w + root->margin[1]),
-                            std::max(options_.viewportHeight, root->y + root->h + root->margin[2]), nullptr);
+        backgroundImages(backgroundLayer(*canvas), canvas->backgroundMore, -options_.scrollX, -options_.scrollY,
+                         std::max(options_.viewportWidth, root->x + root->w + root->margin[1]),
+                         std::max(options_.viewportHeight, root->y + root->h + root->margin[2]), nullptr);
         paintContext(root, -options_.scrollX, -options_.scrollY);
         if (options_.viewportThumbs)
             scrollbars(*options_.viewportThumbs, 0, 0, root->style->dark, options_.viewportBarParts);
@@ -271,9 +270,10 @@ private:
             item.h = b->h;
             const std::size_t at = out_.items.size();
             out_.items.push_back(item);
+            // (All the layers: what one of them covers shows.)
             if (const MaskStyle* m = s.mask)
-                backgroundImage(Layer{m->image, m->repeat, m->positionX, m->positionY, m->sizeKind, m->sizeW, m->sizeH}, bx, by, b->w,
-                                b->h, nullptr);
+                backgroundImages(Layer{m->image, m->repeat, m->positionX, m->positionY, m->sizeKind, m->sizeW, m->sizeH}, m->more, bx,
+                                 by, b->w, b->h, nullptr);
             out_.items[at].index = std::uint32_t(out_.items.size() - at - 1);
             ++restores;
         }
@@ -719,8 +719,7 @@ private:
                 }
                 out_.items.push_back(item);
             }
-            if (!s.backgroundImage.none())
-                backgroundImage(backgroundLayer(s), x, y, w, h, r, border);
+            backgroundImages(backgroundLayer(s), s.backgroundMore, x, y, w, h, r, border);
         }
         for (const Shadow* sh = s.boxShadow; sh; sh = sh->next)
             if (sh->inset)
@@ -827,6 +826,28 @@ private:
     {
         return Layer{s.backgroundImage, s.backgroundRepeat, s.backgroundPositionX, s.backgroundPositionY,
                      s.backgroundSizeKind, s.backgroundSizeW, s.backgroundSizeH};
+    }
+
+    /// The image layers of a background or a mask: the last one first, so that the first one is on top.
+    void backgroundImages(const Layer& first, const MoreLayers* more, float x, float y, float w, float h, const float* r,
+                          const float* border = nullptr)
+    {
+        for (int i = more ? more->images : 0; i > 0; --i) {
+            // (A layer past the end of a list takes the value at the start again; entry -1 is the first layer.)
+            const auto at = [&](std::uint8_t count) { return i % (count + 1) - 1; };
+            const int repeat = at(more->repeats), px = at(more->xs), py = at(more->ys), size = at(more->sizes);
+            const Layer layer{more->image[i - 1],
+                              repeat < 0 ? first.repeat : more->repeat[repeat],
+                              px < 0 ? first.positionX : more->x[px],
+                              py < 0 ? first.positionY : more->y[py],
+                              size < 0 ? first.sizeKind : more->sizeKind[size],
+                              size < 0 ? first.sizeW : more->sizeW[size],
+                              size < 0 ? first.sizeH : more->sizeH[size]};
+            if (!layer.image.none())
+                backgroundImage(layer, x, y, w, h, r, border);
+        }
+        if (!first.image.none())
+            backgroundImage(first, x, y, w, h, r, border);
     }
 
     void backgroundImage(const Layer& s, float x, float y, float w, float h, const float* r, const float* border = nullptr)

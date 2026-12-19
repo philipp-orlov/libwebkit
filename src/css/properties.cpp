@@ -355,11 +355,26 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
         else
             layers.back().push_back(x);
     }
-    std::pair<std::uint32_t, std::uint32_t> color{0, 0}, image{0, 0}, repeat{0, 0}, sizeRange{0, 0};
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> position;
-    bool hasColor = false, hasImage = false, hasRepeat = false, hasSize = false;
+    using Range = std::pair<std::uint32_t, std::uint32_t>;
+    Range color{0, 0};
+    bool hasColor = false;
+    // (What each layer gives.)
+    struct Found
+    {
+        Range image{0, 0}, repeat{0, 0}, sizeRange{0, 0};
+        std::vector<Range> position;
+        bool hasImage = false, hasRepeat = false, hasSize = false;
+    };
+    std::vector<Found> found(layers.size());
     for (std::size_t li = 0; li < layers.size(); ++li) {
         const auto& v = layers[li];
+        Range& image = found[li].image;
+        Range& repeat = found[li].repeat;
+        Range& sizeRange = found[li].sizeRange;
+        std::vector<Range>& position = found[li].position;
+        bool& hasImage = found[li].hasImage;
+        bool& hasRepeat = found[li].hasRepeat;
+        bool& hasSize = found[li].hasSize;
         bool afterSlash = false;
         for (std::size_t k = 0; k < v.size(); ++k) {
             const auto& x = v[k];
@@ -370,7 +385,7 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
             }
             if (afterSlash) {
                 // One or two size values.
-                if (li == 0 && !hasSize) {
+                if (!hasSize) {
                     sizeRange.first = x.first;
                     sizeRange.second = x.second;
                     if (k + 1 < v.size() && (isLengthish(t[v[k + 1].first]) || isKeyword(t[v[k + 1].first], {"auto"}))) {
@@ -387,18 +402,17 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
                                                      equalsIgnoringCase(tok.text, "url") ||
                                                      equalsIgnoringCase(tok.text, "image-set") ||
                                                      equalsIgnoringCase(tok.text, "-webkit-image-set")))) {
-                if (li == 0 && !hasImage) {
+                if (!hasImage) {
                     image = x;
                     hasImage = true;
                 }
             } else if (isKeyword(tok, {"repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"})) {
-                if (li == 0 && !hasRepeat) {
+                if (!hasRepeat) {
                     repeat = x;
                     hasRepeat = true;
                 }
             } else if (isKeyword(tok, {"left", "right", "top", "bottom", "center"}) || isLengthish(tok)) {
-                if (li == 0)
-                    position.push_back(x);
+                position.push_back(x);
             } else if (isKeyword(tok, {"fixed", "scroll", "local", "border-box", "padding-box", "content-box", "text"})) {
                 continue;
             } else if (mask && isKeyword(tok, {"alpha", "luminance", "match-source", "add", "subtract", "intersect",
@@ -421,12 +435,27 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
     const std::uint32_t init = initialToken(t);
     if (!mask)
         emit(props.color, hasColor ? color.first : init, hasColor ? color.second - color.first : 1);
-    emit(props.image, hasImage ? image.first : init, hasImage ? image.second - image.first : 1);
-    emit(props.repeat, hasRepeat ? repeat.first : init, hasRepeat ? repeat.second - repeat.first : 1);
-    emit(props.size, hasSize ? sizeRange.first : init, hasSize ? sizeRange.second - sizeRange.first : 1);
-    // Positions: "x y", or keywords in either order.
-    std::uint32_t px = init, py = init, pxn = 1, pyn = 1;
-    if (!position.empty()) {
+    // Positions: "x y", or keywords in either order. `none` is the token for a layer that gives no position.
+    const auto positionOf = [&](std::vector<Range> position, std::uint32_t none, std::uint32_t& px, std::uint32_t& pxn,
+                                std::uint32_t& py, std::uint32_t& pyn) {
+        px = py = none;
+        pxn = pyn = 1;
+        if (position.empty())
+            return;
+        if (position.size() >= 3) {
+            // "right 10px bottom 4px", "right 10px top": an edge keyword takes the length after it as its offset.
+            std::vector<Range> groups;
+            for (std::size_t k = 0; k < position.size(); ++k) {
+                const bool edge = isKeyword(t[position[k].first], {"left", "right", "top", "bottom"});
+                if (edge && k + 1 < position.size() && !isKeyword(t[position[k + 1].first], {"left", "right", "top", "bottom", "center"})) {
+                    groups.push_back({position[k].first, position[k + 1].second});
+                    ++k;
+                } else {
+                    groups.push_back(position[k]);
+                }
+            }
+            position = std::move(groups);
+        }
         auto setX = [&](const std::pair<std::uint32_t, std::uint32_t>& p) { px = p.first, pxn = p.second - p.first; };
         auto setY = [&](const std::pair<std::uint32_t, std::uint32_t>& p) { py = p.first, pyn = p.second - p.first; };
         if (position.size() == 1) {
@@ -449,9 +478,50 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
                 setY(position[1]);
             }
         }
+    };
+    std::uint32_t px, pxn, py, pyn;
+    if (found.size() == 1) {
+        const Found& f = found[0];
+        emit(props.image, f.hasImage ? f.image.first : init, f.hasImage ? f.image.second - f.image.first : 1);
+        emit(props.repeat, f.hasRepeat ? f.repeat.first : init, f.hasRepeat ? f.repeat.second - f.repeat.first : 1);
+        emit(props.size, f.hasSize ? f.sizeRange.first : init, f.hasSize ? f.sizeRange.second - f.sizeRange.first : 1);
+        positionOf(f.position, init, px, pxn, py, pyn);
+        emit(props.positionX, px, pxn);
+        emit(props.positionY, py, pyn);
+        return true;
     }
-    emit(props.positionX, px, pxn);
-    emit(props.positionY, py, pyn);
+    // Several layers: each longhand gets the list of its values, with the initial value where a layer gives none.
+    Token comma, zero;
+    comma.type = TokenType::Comma;
+    zero.type = TokenType::Percentage;
+    zero.number = 0;
+    const auto list = [&](PropertyId id, const std::function<Range(const Found&)>& value) {
+        std::vector<Token> tokens;
+        for (const Found& f : found) {
+            if (&f != &found[0])
+                tokens.push_back(comma);
+            const Range r = value(f);
+            for (std::uint32_t k = r.first; k < r.second; ++k)
+                tokens.push_back(t[k]);
+        }
+        const std::uint32_t start = std::uint32_t(t.size());
+        t.insert(t.end(), tokens.begin(), tokens.end());
+        emit(id, start, std::uint32_t(tokens.size()));
+    };
+    const std::uint32_t noImage = identToken(t, "none"), repeats = identToken(t, "repeat"), automatic = identToken(t, "auto");
+    t.push_back(zero);
+    const std::uint32_t origin = std::uint32_t(t.size() - 1);
+    list(props.image, [&](const Found& f) { return f.hasImage ? f.image : Range{noImage, noImage + 1}; });
+    list(props.repeat, [&](const Found& f) { return f.hasRepeat ? f.repeat : Range{repeats, repeats + 1}; });
+    list(props.size, [&](const Found& f) { return f.hasSize ? f.sizeRange : Range{automatic, automatic + 1}; });
+    list(props.positionX, [&](const Found& f) {
+        positionOf(f.position, origin, px, pxn, py, pyn);
+        return Range{px, px + pxn};
+    });
+    list(props.positionY, [&](const Found& f) {
+        positionOf(f.position, origin, px, pxn, py, pyn);
+        return Range{py, py + pyn};
+    });
     return true;
 }
 
@@ -736,46 +806,73 @@ bool expandShorthand(PropertyId sh, std::vector<Token>& t, std::uint32_t begin, 
     case P::MaskPosition: {
         const PropertyId xId = sh == P::MaskPosition ? P::MaskPositionX : P::BackgroundPositionX;
         const PropertyId yId = sh == P::MaskPosition ? P::MaskPositionY : P::BackgroundPositionY;
-        auto v = values(t, begin, count);
-        std::vector<std::pair<std::uint32_t, std::uint32_t>> first;
-        for (const auto& x : v) {
-            if (t[x.first].type == TokenType::Comma)
-                break;
-            first.push_back(x);
-        }
-        if (first.empty())
-            return false;
-        if (first.size() == 1) {
-            if (isKeyword(t[first[0].first], {"top", "bottom"})) {
-                emit(xId, identToken(t, "center"), 1);
-                emit(yId, first[0].first, 1);
-            } else {
-                emit(xId, first[0].first, first[0].second - first[0].first);
-                emit(yId, identToken(t, "center"), 1);
-            }
-            return true;
-        }
-        if (first.size() >= 3) {
-            // "right 10px bottom 4px", "right 10px top": an edge keyword takes the length after it as its offset.
-            std::vector<std::pair<std::uint32_t, std::uint32_t>> groups;
-            for (std::size_t k = 0; k < first.size(); ++k) {
-                const bool edge = isKeyword(t[first[k].first], {"left", "right", "top", "bottom"});
-                if (edge && k + 1 < first.size() && !isKeyword(t[first[k + 1].first], {"left", "right", "top", "bottom", "center"})) {
-                    groups.push_back({first[k].first, first[k + 1].second});
-                    ++k;
-                } else {
-                    groups.push_back(first[k]);
-                }
-            }
-            if (groups.size() != 2)
+        using Range = std::pair<std::uint32_t, std::uint32_t>;
+        // The x and the y of one layer ("x y", or keywords in either order). False when the value is bad.
+        const auto layer = [&](std::vector<Range> first, Range& x, Range& y) {
+            if (first.empty())
                 return false;
-            first = std::move(groups);
+            if (first.size() == 1) {
+                const std::uint32_t center = identToken(t, "center");
+                if (isKeyword(t[first[0].first], {"top", "bottom"}))
+                    x = Range{center, center + 1}, y = first[0];
+                else
+                    x = first[0], y = Range{center, center + 1};
+                return true;
+            }
+            if (first.size() >= 3) {
+                // "right 10px bottom 4px", "right 10px top": an edge keyword takes the length after it as its offset.
+                std::vector<Range> groups;
+                for (std::size_t k = 0; k < first.size(); ++k) {
+                    const bool edge = isKeyword(t[first[k].first], {"left", "right", "top", "bottom"});
+                    if (edge && k + 1 < first.size() && !isKeyword(t[first[k + 1].first], {"left", "right", "top", "bottom", "center"})) {
+                        groups.push_back({first[k].first, first[k + 1].second});
+                        ++k;
+                    } else {
+                        groups.push_back(first[k]);
+                    }
+                }
+                if (groups.size() != 2)
+                    return false;
+                first = std::move(groups);
+            }
+            const bool swap = isKeyword(t[first[0].first], {"top", "bottom"}) || isKeyword(t[first[1].first], {"left", "right"});
+            x = swap ? first[1] : first[0];
+            y = swap ? first[0] : first[1];
+            return true;
+        };
+        // (A list has a position for each image layer: the x and the y longhands get the lists of their parts.)
+        std::vector<std::vector<Range>> layers(1);
+        for (const auto& value : values(t, begin, count)) {
+            if (t[value.first].type == TokenType::Comma)
+                layers.emplace_back();
+            else
+                layers.back().push_back(value);
         }
-        const bool swap = isKeyword(t[first[0].first], {"top", "bottom"}) || isKeyword(t[first[1].first], {"left", "right"});
-        const auto& x = swap ? first[1] : first[0];
-        const auto& y = swap ? first[0] : first[1];
-        emit(xId, x.first, x.second - x.first);
-        emit(yId, y.first, y.second - y.first);
+        std::vector<Token> xs, ys;
+        Token comma;
+        comma.type = TokenType::Comma;
+        for (const auto& l : layers) {
+            Range x, y;
+            if (!layer(l, x, y))
+                return false;
+            if (layers.size() == 1) {
+                emit(xId, x.first, x.second - x.first);
+                emit(yId, y.first, y.second - y.first);
+                return true;
+            }
+            if (!xs.empty()) {
+                xs.push_back(comma);
+                ys.push_back(comma);
+            }
+            xs.insert(xs.end(), t.begin() + x.first, t.begin() + x.second);
+            ys.insert(ys.end(), t.begin() + y.first, t.begin() + y.second);
+        }
+        const std::uint32_t xStart = std::uint32_t(t.size());
+        t.insert(t.end(), xs.begin(), xs.end());
+        const std::uint32_t yStart = std::uint32_t(t.size());
+        t.insert(t.end(), ys.begin(), ys.end());
+        emit(xId, xStart, std::uint32_t(xs.size()));
+        emit(yId, yStart, std::uint32_t(ys.size()));
         return true;
     }
     case P::Font:

@@ -247,9 +247,23 @@ struct GridLine
     std::int16_t span = 0;  ///< "span n"
 };
 
-/// mask-image with its size, position and repeat (the first layer). Not inherited.
+/// The image layers of a background or a mask after the first one (background-image: a, b). Each property has its
+/// own list. A layer past the end of a list takes the value at the start again; the first layer is the start.
+struct MoreLayers
+{
+    static constexpr int kMax = 7;
+    std::uint8_t images = 0, repeats = 0, xs = 0, ys = 0, sizes = 0;
+    BackgroundImage image[kMax];
+    BackgroundRepeat repeat[kMax];
+    Length x[kMax], y[kMax];
+    BackgroundSizeKind sizeKind[kMax];
+    Length sizeW[kMax], sizeH[kMax];
+};
+
+/// mask-image with its size, position and repeat. Not inherited.
 struct MaskStyle
 {
+    const MoreLayers* more = nullptr;  ///< the layers after the first one
     BackgroundImage image;
     BackgroundRepeat repeat = BackgroundRepeat::Repeat;
     Length positionX = Length::pct(0), positionY = Length::pct(0);
@@ -423,6 +437,7 @@ struct ComputedStyle
     float outlineOffset = 0;
     Color backgroundColor;
     BackgroundImage backgroundImage;
+    const MoreLayers* backgroundMore = nullptr;  ///< the image layers after the first one (under it)
     BackgroundRepeat backgroundRepeat = BackgroundRepeat::Repeat;
     Length backgroundPositionX = Length::pct(0), backgroundPositionY = Length::pct(0);
     BackgroundSizeKind backgroundSizeKind = BackgroundSizeKind::Lengths;
