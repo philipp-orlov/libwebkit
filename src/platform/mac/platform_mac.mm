@@ -130,7 +130,10 @@ class MacFont final : public Font
 public:
     /// `bold`: the family has no bold face for the bold weight that the description asks for: the glyphs are made
     /// bolder here, and each is wider by 1/36 of the font size (as Safari does).
-    MacFont(FontDescription d, CTFontRef font, bool bold) : Font(std::move(d)), font_(font), bold_(bold ? description.size / 36 : 0)
+    /// `slant`: the family has no italic face for the italic that the description asks for: the glyphs are drawn
+    /// slanted, and their widths stay those of the upright face (as Safari does).
+    MacFont(FontDescription d, CTFontRef font, bool bold, bool slant)
+        : Font(std::move(d)), font_(font), bold_(bold ? description.size / 36 : 0), slant_(slant)
     {
         // (font-size: 0 gives text no size at all; Core Text would use its default size for it.)
         if (description.size <= 0)
@@ -147,6 +150,12 @@ public:
         metrics.descent = std::round(descent);
         metrics.lineGap = std::round(float(CTFontGetLeading(font)));
         metrics.xHeight = float(CTFontGetXHeight(font));
+        // The x-height is the top of the glyph of "x" when the font has one, as in Safari's engine (the value of the
+        // font's table can differ).
+        const UniChar x = 'x';
+        CGGlyph xGlyph = 0;
+        if (CTFontGetGlyphsForCharacters(font, &x, &xGlyph, 1) && xGlyph)
+            metrics.xHeight = float(CGRectGetMaxY(CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationDefault, &xGlyph, nullptr, 1)));
         metrics.capHeight = float(CTFontGetCapHeight(font));
         metrics.spaceWidth = measure(" ");
         // The character width of text fields, as Safari's engine has it: the average width from the OS/2 table and the
@@ -184,13 +193,15 @@ public:
     }
 
     CTFontRef font() const { return font_; }
+    /// How far a glyph leans to the right for each unit of its height (an italic that the font does not have).
+    CGFloat slant() const { return slant_ ? 0.21 : 0; }
 
     /// Draws the line at (x, y) in `color`. A bold that the font does not have draws the line a second time, 4.9% of
     /// the font size to the right: Safari's bold is wider by that much, and not taller.
     void draw(CGContextRef context, CTLineRef line, CGColorRef color, CGFloat x, CGFloat y) const
     {
         CGContextSetFillColorWithColor(context, color);
-        CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
+        CGContextSetTextMatrix(context, CGAffineTransformMake(1, 0, slant(), -1, 0, 0));
         CGContextSetTextPosition(context, x, y);
         CTLineDraw(line, context);
         if (bold_ > 0) {
@@ -267,6 +278,7 @@ private:
 
     CTFontRef font_;
     float bold_ = 0;
+    bool slant_ = false;
     static constexpr std::size_t kMaxLines = 4096;  ///< then the font starts again with none
     mutable std::mutex linesMutex_;
     mutable std::unordered_map<std::string, CTLineRef> lines_;  ///< by the letter spacing and the text
@@ -283,28 +295,29 @@ public:
         if (it != cache_.end())
             return it->second;
         CTFontRef ct = nullptr;
-        bool bold = false;  // the face is not bold and the description is
+        bool bold = false;   // the face is not bold and the description is
+        bool slant = false;  // the face is not italic and the description is
         for (const std::string& family : families(d.family)) {
-            ct = create(family, d, bold);
+            ct = create(family, d, bold, slant);
             if (ct)
                 break;
         }
         if (!ct)
-            ct = create("Times", d, bold);
+            ct = create("Times", d, bold, slant);
         if (!ct)
             ct = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, d.size, nullptr);
         if (!d.features.empty())
             ct = withFeatures(ct, d.features);
-        auto font = std::make_unique<MacFont>(d, ct, bold);
+        auto font = std::make_unique<MacFont>(d, ct, bold, slant);
         Font* out = font.get();
         all_.push_back(std::move(font));
         cache_[key] = out;
         return out;
     }
 
-    /// A web font for use: a variable font at the weight of its @font-face rule (one file serves several weights), and
-    /// slanted when the family has no italic face. Takes the font over.
-    static CTFontRef adjustedWebFont(CTFontRef font, CGFloat size, int weight, bool slant)
+    /// A web font for use: a variable font at the weight of its @font-face rule (one file serves several weights).
+    /// Takes the font over.
+    static CTFontRef adjustedWebFont(CTFontRef font, CGFloat size, int weight)
     {
         CF<CTFontDescriptorRef> descriptor;
         if (CF<CFArrayRef> axes{CTFontCopyVariationAxes(font)}; axes.ref) {
@@ -324,29 +337,13 @@ public:
                     descriptor.ref = CTFontDescriptorCreateCopyWithVariation(own, id, std::clamp(double(weight), low, high));
             }
         }
-        if (!descriptor.ref && !slant)
+        if (!descriptor.ref)
             return font;
-        const CGAffineTransform skew = CGAffineTransformMake(1, 0, -0.21, 1, 0, 0);
-        CTFontRef out = CTFontCreateCopyWithAttributes(font, size, slant ? &skew : nullptr, descriptor);
+        CTFontRef out = CTFontCreateCopyWithAttributes(font, size, nullptr, descriptor);
         if (!out)
             return font;
         CFRelease(font);
         return out;
-    }
-
-    /// The italic of a font: the family's own italic face, or else the font slanted (a web font that has only the
-    /// upright face is so). Takes the font over.
-    static CTFontRef slantedFont(CTFontRef font, CGFloat size)
-    {
-        CTFontRef slanted = CTFontCreateCopyWithSymbolicTraits(font, size, nullptr, kCTFontItalicTrait, kCTFontItalicTrait);
-        if (!slanted) {
-            const CGAffineTransform skew = CGAffineTransformMake(1, 0, -0.21, 1, 0, 0);
-            slanted = CTFontCreateCopyWithAttributes(font, size, &skew, nullptr);
-        }
-        if (!slanted)
-            return font;
-        CFRelease(font);
-        return slanted;
     }
 
     bool registerFont(const std::string& family, int weight, bool italic, const std::string& data,
@@ -396,9 +393,10 @@ private:
         CTFontDescriptorRef descriptor;
     };
 
-    CTFontRef create(const std::string& name, const FontDescription& d, bool& bold)
+    CTFontRef create(const std::string& name, const FontDescription& d, bool& bold, bool& slant)
     {
         bold = false;
+        slant = false;
         const std::string family = lower(name);
         // Web fonts first: the face of the nearest weight and the same style, for Latin text when the family comes in
         // parts by unicode-range. The other parts of that weight and style give the characters it does not have.
@@ -431,16 +429,15 @@ private:
             } else {
                 font = CTFontCreateWithFontDescriptor(best->descriptor, size, nullptr);
             }
-            return font ? adjustedWebFont(font, size, std::clamp(d.weight, best->weight, best->weightMax),
-                                          d.italic && !best->italic)
-                        : font;
+            slant = d.italic && !best->italic;
+            return font ? adjustedWebFont(font, size, std::clamp(d.weight, best->weight, best->weightMax)) : font;
         }
         if (family == "system-ui" || family == "-apple-system" || family == "blinkmacsystemfont" || family == "ui-sans-serif") {
             // The system font has each weight, on its weight axis.
             FontDescription slant = d;
             slant.weight = 400;
             CTFontRef base = withTraits(CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, d.size, nullptr), slant);
-            return base ? adjustedWebFont(base, d.size, d.weight, false) : nullptr;
+            return base ? adjustedWebFont(base, d.size, d.weight) : nullptr;
         }
         if (family == "ui-monospace" || family == "ui-serif" || family == "ui-rounded") {
             // The system font in its other designs (SF Mono, New York, SF Rounded).
@@ -453,7 +450,7 @@ private:
             if (designed) {
                 FontDescription slant = d;
                 slant.weight = 400;  // (the weight is on the weight axis of the font)
-                return adjustedWebFont(withTraits((CTFontRef)CFRetain((__bridge CFTypeRef)designed), slant), d.size, d.weight, false);
+                return adjustedWebFont(withTraits((CTFontRef)CFRetain((__bridge CFTypeRef)designed), slant), d.size, d.weight);
             }
             return withTraits(CTFontCreateWithName(family == "ui-serif" ? CFSTR("Times") : CFSTR("Menlo"), d.size, nullptr), d);
         }
@@ -514,6 +511,15 @@ private:
             for (int k = 2; k <= 9; ++k)
                 if (std::abs(weightTrait(k * 100) - weight) < std::abs(weightTrait(css) - weight))
                     css = k * 100;
+            // The weight of the font's OS/2 table goes before the trait, as in Safari's engine (Avenir Heavy is 900
+            // and Avenir Black is 800 there).
+            if (CF<CTFontRef> font{CTFontCreateWithFontDescriptor(face, 0, nullptr)}; font.ref)
+                if (CF<CFDataRef> os2{CTFontCopyTable(font, kCTFontTableOS2, kCTFontTableOptionNoOptions)}; os2.ref && CFDataGetLength(os2) > 5) {
+                    const UInt8* bytes = CFDataGetBytePtr(os2);
+                    const int own = (bytes[4] << 8) | bytes[5];
+                    if (own >= 1 && own <= 1000)
+                        css = own;
+                }
             const int score = cost(css) + (bool(symbolic & kCTFontItalicTrait) != d.italic ? 10000 : 0) + (std::abs(width) > 0.05 ? 20000 : 0);
             if (!match || score < best) {
                 match = face;
@@ -525,9 +531,7 @@ private:
             return nullptr;
         bold = d.weight >= 600 && bestWeight < 600;
         CTFontRef font = CTFontCreateWithFontDescriptor(match, d.size, nullptr);
-        if (font && d.italic && !(CTFontGetSymbolicTraits(font) & kCTFontItalicTrait)) {
-            font = slantedFont(font, d.size);
-        }
+        slant = font && d.italic && !(CTFontGetSymbolicTraits(font) & kCTFontItalicTrait);
         return font;
     }
 
@@ -905,7 +909,7 @@ public:
             CTRunGetPositions(run, CFRangeMake(0, 0), positions.data());
             for (std::size_t i = 0; i < glyphs.size(); ++i) {
                 // Glyph outlines have y up.
-                const CGAffineTransform m = CGAffineTransformMake(1, 0, 0, -1, x + positions[i].x, y - positions[i].y);
+                const CGAffineTransform m = CGAffineTransformMake(1, 0, mac->slant(), -1, x + positions[i].x, y - positions[i].y);
                 CF<CGPathRef> glyph(CTFontCreatePathForGlyph(runFont, glyphs[i], &m));
                 if (glyph)
                     CGPathAddPath(outlines, nullptr, glyph);
