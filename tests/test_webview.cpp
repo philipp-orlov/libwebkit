@@ -1481,6 +1481,51 @@ int main()
         CHECK_EQ(passes("#a { width: 50vw }", 600), "1 1 \"300 rgb(0, 0, 0)\"");
         CHECK_EQ(passes("#a { width: calc(10vw + 10px) }", 600), "1 1 \"70 rgb(0, 0, 0)\"");
     }
+    {
+        // The damage: what a view draws again. And a fixed box stays in the viewport for the script and the pointer too.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<style>body { margin: 0 } #top { position: fixed; top: 0; left: 0; width: 800px; height: 40px; background: navy }"
+                                " #a { position: absolute; top: 300px; left: 100px; width: 50px; height: 20px; background: red }"
+                                " #a.on { background: blue }</style>"
+                                "<div id=top>bar <a id=l href='#'>link</a></div><div id=a></div><div style='height:3000px'></div>",
+                                base + "/damage");
+        });
+        view.displayList();
+        CHECK(view.takeDamage().all);  // the first picture
+        Damage none = view.takeDamage();
+        CHECK(!none.all && none.rects.empty() && none.scrollY == 0);
+        eval(view, "a.className = 'on'; 0");
+        Damage one = view.takeDamage();
+        CHECK(!one.all && one.rects.size() == 1 && one.scrollY == 0);
+        if (one.rects.size() == 1) {
+            const DamageRect r = one.rects[0];
+            CHECK(r.x <= 100 && r.y <= 300 && r.x + r.w >= 150 && r.y + r.h >= 320);  // the box is in it
+            CHECK(r.w < 60 && r.h < 30);                                             // and not much more
+        }
+        // A scroll moves the picture: the damage is the new part at the bottom and the bar, which did not move.
+        view.scrollTo(0, 100);
+        Damage scrolled = view.takeDamage();
+        CHECK(!scrolled.all && scrolled.scrollY == -100 && scrolled.scrollX == 0);
+        bool bottom = false, top = false, middle = false;
+        for (const DamageRect& r : scrolled.rects) {
+            bottom = bottom || (r.y <= 500 && r.y + r.h >= 600 && r.x <= 0 && r.x + r.w >= 800);
+            top = top || (r.y <= 0 && r.y + r.h >= 40);
+            middle = middle || (r.y < 350 && r.y + r.h > 250);
+        }
+        CHECK(bottom && top && !middle);
+        CHECK_EQ(eval(view, "[document.getElementById('top').getBoundingClientRect().y, l.getBoundingClientRect().y < 40,"
+                            " document.elementFromPoint(400, 20).id, document.elementFromPoint(400, 300).id].join()"),
+                 std::string("\"0,true,top,\""));
+        // Another size of the view: all of it.
+        view.setFrame(700, 600);
+        CHECK(view.takeDamage().all);
+    }
     // (Each update that kept the boxes was compared with a new layout: verifyPaintOnly.)
     CHECK(Page::paintOnlyMismatches == 0);
     return check::finish("webview");

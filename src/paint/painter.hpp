@@ -54,4 +54,10 @@ void paintDocument(LayoutBox* root, platform::Platform& platform, const PaintOpt
 /// to draw. Each Opacity item that stays gets the bounds of its content in x, y, w, h.
 void cullDisplayList(DisplayList& list);
 
+/// Where the picture of `now` can differ from the picture of `before` moved by (moveX, moveY). Both lists are culled
+/// lists of one view. `out.all` is set when the lists have other viewports or backgrounds.
+void diffDisplayLists(const DisplayList& before, const DisplayList& now, float moveX, float moveY, Damage& out);
+/// Adds the rectangle to the damage; rectangles that touch become one, and the list stays short.
+void addDamage(Damage& damage, DamageRect rect);
+
 }  // namespace webkit

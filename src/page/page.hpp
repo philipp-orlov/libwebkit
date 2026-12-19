@@ -81,6 +81,8 @@ public:
     static bool verifyPaintOnly;
     static std::uint64_t paintOnlyMismatches;
     const DisplayList& paint();
+    /// (The main frame) how the picture changed since the last call.
+    Damage takeDamage();
     Document* currentDocument() { return doc_.get(); }
 
     // Input (input.cpp).
@@ -382,6 +384,10 @@ private:
     bool measureContainers();
     css::MediaEnvironment media_;
     DisplayList displayList_;
+    /// (The main frame) the list of the paint before, its scroll offsets, and the damage that the view has not taken.
+    DisplayList paintedList_;
+    float paintedScrollX_ = 0, paintedScrollY_ = 0;
+    Damage damage_;
     bool frameScheduled_ = false;
     bool needsPaint_ = true;
     bool laidOut_ = false;  ///< a layout ran since the observers last heard of one

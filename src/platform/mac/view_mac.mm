@@ -2,13 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // WebKitView: the NSView of a WebView. It draws the view's display list with Core Graphics and gives the view the
-// mouse, the wheel and the keys. Its own WebViewHost passes what it does not do itself to the host the application
+// mouse, the wheel and the keys. The view keeps its picture in surfaces that its layer shows: for a new frame it
+// moves the last picture by the scroll and draws only the damage (WebView::takeDamage). Its own WebViewHost passes what it does not do itself to the host the application
 // set before nativeView() (setNeedsDisplay, the cursor and the clipboard are the view's).
 
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#import <IOSurface/IOSurface.h>
+#import <QuartzCore/QuartzCore.h>
 
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <string>
+#include <vector>
 
 #include "platform/mac/draw_mac.hpp"
 #include "webkit/webkit.hpp"
@@ -49,6 +57,46 @@ struct ViewHost final : WebViewHost
         return s ? std::string(s.UTF8String) : std::string();
     }
 };
+
+/// A picture of the view, in device pixels (BGRA, rows from the top).
+struct Surface
+{
+    IOSurfaceRef surface = nullptr;
+    std::uint64_t frame = 0;  ///< the number of the frame it holds (0: none)
+};
+
+/// What a frame changed, in device pixels.
+struct FrameDamage
+{
+    std::uint64_t frame = 0;
+    bool moved = false;  ///< all of it changed, or the picture moved
+    std::vector<CGRect> rects;
+};
+
+double milliseconds()
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+IOSurfaceRef createSurface(std::size_t width, std::size_t height)
+{
+    NSDictionary* properties = @{
+        (id)kIOSurfaceWidth : @(width),
+        (id)kIOSurfaceHeight : @(height),
+        (id)kIOSurfaceBytesPerElement : @4,
+        (id)kIOSurfacePixelFormat : @(std::uint32_t('BGRA')),
+    };
+    IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+    if (!surface)
+        return nullptr;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (CFPropertyListRef list = CGColorSpaceCopyPropertyList(space)) {
+        IOSurfaceSetValue(surface, kIOSurfaceColorSpace, list);
+        CFRelease(list);
+    }
+    CGColorSpaceRelease(space);
+    return surface;
+}
 
 int modifiersOf(NSEvent* event)
 {
@@ -152,6 +200,19 @@ KeyEventInfo keyInfo(NSEvent* event)
 @implementation WebKitView {
     ViewHost _host;
     NSTrackingArea* _tracking;
+    // The pictures: the layer shows one, the next frame goes into another one (the window server can still read the
+    // one it shows).
+    std::vector<Surface> _surfaces;
+    int _front;
+    std::size_t _pixelWidth, _pixelHeight;
+    CGFloat _pixelsPerPx;  // device pixels for each px of the display list
+    std::uint64_t _frame;
+    std::vector<FrameDamage> _history;  // the last frames
+    std::vector<DisplayItem> _items;
+    double _fullDrawMs, _copyMs;  // what the last full drawing and the last full copy took
+    bool _checkDamage, _logDamage;
+    std::uint64_t _fullFrames, _partFrames, _badFrames;
+    double _drawMs;
 }
 
 - (instancetype)initWithWebView:(WebView*)webView
@@ -164,8 +225,28 @@ KeyEventInfo keyInfo(NSEvent* event)
         webView->host = &_host;
         self.wantsLayer = YES;
         self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
+        _front = -1;
+        _fullDrawMs = 1e9;
+        _copyMs = 1;
+        _checkDamage = std::getenv("WEBKIT_DAMAGE_CHECK") != nullptr;
+        _logDamage = std::getenv("WEBKIT_DAMAGE_LOG") != nullptr;
     }
     return self;
+}
+
+- (void)dropSurfaces
+{
+    for (Surface& s : _surfaces)
+        if (s.surface)
+            CFRelease(s.surface);
+    _surfaces.clear();
+    _history.clear();
+    _front = -1;
+}
+
+- (void)dealloc
+{
+    [self dropSurfaces];
 }
 
 - (void)detach
@@ -173,6 +254,214 @@ KeyEventInfo keyInfo(NSEvent* event)
     if (_webView && _webView->host == &_host)
         _webView->host = _host.next;
     _webView = nullptr;
+}
+
+- (BOOL)wantsUpdateLayer { return YES; }
+
+/// A context that draws on the surface (locked) in the px of the display list.
+- (CGContextRef)newContextFor:(IOSurfaceRef)surface
+{
+    static CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(IOSurfaceGetBaseAddress(surface), _pixelWidth, _pixelHeight, 8, IOSurfaceGetBytesPerRow(surface),
+                                                 space, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host);
+    if (!context)
+        return nullptr;
+    CGContextTranslateCTM(context, 0, CGFloat(_pixelHeight));
+    CGContextScaleCTM(context, _pixelsPerPx, -_pixelsPerPx);
+    return context;
+}
+
+/// The surface for the next frame: one that the window server does not read.
+- (int)backSurface
+{
+    for (int i = 0; i < int(_surfaces.size()); ++i)
+        if (i != _front && !IOSurfaceIsInUse(_surfaces[std::size_t(i)].surface))
+            return i;
+    if (_surfaces.size() < 4) {
+        IOSurfaceRef made = createSurface(_pixelWidth, _pixelHeight);
+        if (!made)
+            return -1;
+        _surfaces.push_back(Surface{made, 0});
+        return int(_surfaces.size()) - 1;
+    }
+    // All are in use: the one with the oldest frame.
+    int oldest = -1;
+    for (int i = 0; i < int(_surfaces.size()); ++i)
+        if (i != _front && (oldest < 0 || _surfaces[std::size_t(i)].frame < _surfaces[std::size_t(oldest)].frame))
+            oldest = i;
+    return oldest;
+}
+
+- (void)updateLayer
+{
+    if (!_webView)
+        return;
+    const DisplayList& list = _webView->displayList();
+    Damage damage = _webView->takeDamage();
+    const CGFloat backing = self.window ? self.window.backingScaleFactor : 1;
+    const CGFloat pixelsPerPx = backing * _webView->pageZoom();
+    const std::size_t width = std::size_t(std::max<CGFloat>(1, std::round(self.bounds.size.width * backing)));
+    const std::size_t height = std::size_t(std::max<CGFloat>(1, std::round(self.bounds.size.height * backing)));
+    if (width != _pixelWidth || height != _pixelHeight || pixelsPerPx != _pixelsPerPx) {
+        [self dropSurfaces];
+        _pixelWidth = width;
+        _pixelHeight = height;
+        _pixelsPerPx = pixelsPerPx;
+    }
+    const int back = [self backSurface];
+    if (back < 0)
+        return;
+    Surface& to = _surfaces[std::size_t(back)];
+    const double start = milliseconds();
+    const CGRect whole = CGRectMake(0, 0, CGFloat(_pixelWidth), CGFloat(_pixelHeight));
+    // The damage in device pixels (rows from the top).
+    FrameDamage now;
+    now.frame = ++_frame;
+    const long moveX = std::lround(damage.scrollX * pixelsPerPx), moveY = std::lround(damage.scrollY * pixelsPerPx);
+    bool all = damage.all || _front < 0;
+    if (!all) {
+        for (const DamageRect& r : damage.rects) {
+            const CGFloat l = std::floor(r.x * pixelsPerPx), t = std::floor(r.y * pixelsPerPx);
+            const CGRect device = CGRectIntersection(whole, CGRectMake(l, t, std::ceil((r.x + r.w) * pixelsPerPx) - l, std::ceil((r.y + r.h) * pixelsPerPx) - t));
+            if (!CGRectIsEmpty(device))
+                now.rects.push_back(device);
+        }
+        now.moved = moveX != 0 || moveY != 0;
+    }
+    IOSurfaceLock(to.surface, 0, nullptr);
+    if (!all) {
+        // The surface gets the picture of the last frame, moved by the scroll. When it holds an older frame without a
+        // move since then, only what those frames drew is missing.
+        const Surface& from = _surfaces[std::size_t(_front)];
+        bool copyAll = now.moved || to.frame == 0;
+        std::vector<CGRect> missing;
+        if (!copyAll)
+            for (std::uint64_t f = to.frame + 1; f < now.frame && !copyAll; ++f) {
+                const FrameDamage* found = nullptr;
+                for (const FrameDamage& h : _history)
+                    if (h.frame == f)
+                        found = &h;
+                if (!found || found->moved)
+                    copyAll = true;
+                else
+                    missing.insert(missing.end(), found->rects.begin(), found->rects.end());
+            }
+        if (copyAll) {
+            double area = 0;
+            for (const CGRect& r : now.rects)
+                area += r.size.width * r.size.height;
+            const double part = area / (double(_pixelWidth) * double(_pixelHeight));
+            // (A page that draws faster than the copy: draw all of it.)
+            if (_fullDrawMs * (1 - part) < _copyMs)
+                all = true;
+        }
+        if (!all) {
+            IOSurfaceLock(from.surface, kIOSurfaceLockReadOnly, nullptr);
+            const std::size_t stride = IOSurfaceGetBytesPerRow(to.surface), fromStride = IOSurfaceGetBytesPerRow(from.surface);
+            auto* dst = static_cast<std::uint8_t*>(IOSurfaceGetBaseAddress(to.surface));
+            const auto* src = static_cast<const std::uint8_t*>(IOSurfaceGetBaseAddress(from.surface));
+            const auto copy = [&](long x0, long y0, long x1, long y1) {
+                // The pixels [x0, x1) x [y0, y1) of the new picture, from where they were.
+                x0 = std::max({x0, 0l, moveX}), x1 = std::min({x1, long(_pixelWidth), long(_pixelWidth) + moveX});
+                y0 = std::max({y0, 0l, moveY}), y1 = std::min({y1, long(_pixelHeight), long(_pixelHeight) + moveY});
+                if (x0 >= x1)
+                    return;
+                for (long y = y0; y < y1; ++y)
+                    std::memcpy(dst + std::size_t(y) * stride + std::size_t(x0) * 4,
+                                src + std::size_t(y - moveY) * fromStride + std::size_t(x0 - moveX) * 4, std::size_t(x1 - x0) * 4);
+            };
+            if (copyAll) {
+                const double t0 = milliseconds();
+                copy(0, 0, long(_pixelWidth), long(_pixelHeight));
+                _copyMs = std::max(0.05, milliseconds() - t0);
+            } else {
+                for (const CGRect& r : missing)
+                    copy(long(r.origin.x), long(r.origin.y), long(r.origin.x + r.size.width), long(r.origin.y + r.size.height));
+            }
+            IOSurfaceUnlock(from.surface, kIOSurfaceLockReadOnly, nullptr);
+        }
+    }
+    if (all) {
+        now.moved = true;
+        now.rects.clear();
+    }
+    if (CGContextRef context = [self newContextFor:to.surface]) {
+        if (all) {
+            const double t0 = milliseconds();
+            webkit::platform::drawDisplayList(context, list);
+            CGContextFlush(context);
+            _fullDrawMs = milliseconds() - t0;
+            ++_fullFrames;
+        } else {
+            for (const CGRect& r : now.rects) {
+                CGContextSaveGState(context);
+                // (The clip is in whole device pixels: the edge of the part is not soft.)
+                CGContextClipToRect(context, CGRectMake(r.origin.x / pixelsPerPx, r.origin.y / pixelsPerPx, r.size.width / pixelsPerPx,
+                                                        r.size.height / pixelsPerPx));
+                displayItemsIn(list, DamageRect{float(r.origin.x / pixelsPerPx), float(r.origin.y / pixelsPerPx), float(r.size.width / pixelsPerPx),
+                                                float(r.size.height / pixelsPerPx)},
+                               _items);
+                webkit::platform::drawDisplayItems(context, list, _items);
+                CGContextRestoreGState(context);
+            }
+            CGContextFlush(context);
+            ++_partFrames;
+        }
+        CGContextRelease(context);
+    }
+    _drawMs += milliseconds() - start;
+    if (_checkDamage && !all)
+        [self checkSurface:to.surface against:list];
+    IOSurfaceUnlock(to.surface, 0, nullptr);
+    to.frame = now.frame;
+    _front = back;
+    _history.push_back(std::move(now));
+    if (_history.size() > 8)
+        _history.erase(_history.begin());
+    CALayer* layer = self.layer;
+    layer.contentsGravity = kCAGravityTopLeft;
+    layer.contentsScale = backing;
+    layer.contents = (__bridge id)to.surface;
+    if (_logDamage && (_fullFrames + _partFrames) % 100 == 0) {
+        std::fprintf(stderr, "webkit view: %llu frames drawn in full, %llu in part, %llu wrong; %.2f ms a frame (full drawing %.2f ms, copy %.2f ms)\n",
+                     _fullFrames, _partFrames, _badFrames, _drawMs / 100, _fullDrawMs, _copyMs);
+        _drawMs = 0;
+    }
+}
+
+/// (A self-check, WEBKIT_DAMAGE_CHECK=1.) The picture that was drawn in part must be the picture of the whole list.
+- (void)checkSurface:(IOSurfaceRef)surface against:(const DisplayList&)list
+{
+    IOSurfaceRef full = createSurface(_pixelWidth, _pixelHeight);
+    if (!full)
+        return;
+    IOSurfaceLock(full, 0, nullptr);
+    if (CGContextRef context = [self newContextFor:full]) {
+        webkit::platform::drawDisplayList(context, list);
+        CGContextFlush(context);
+        CGContextRelease(context);
+    }
+    const auto* a = static_cast<const std::uint8_t*>(IOSurfaceGetBaseAddress(surface));
+    const auto* b = static_cast<const std::uint8_t*>(IOSurfaceGetBaseAddress(full));
+    const std::size_t stride = IOSurfaceGetBytesPerRow(surface), fullStride = IOSurfaceGetBytesPerRow(full);
+    long wrong = 0, x0 = long(_pixelWidth), y0 = long(_pixelHeight), x1 = -1, y1 = -1;
+    for (std::size_t y = 0; y < _pixelHeight; ++y)
+        for (std::size_t x = 0; x < _pixelWidth; ++x) {
+            const std::uint8_t* p = a + y * stride + x * 4;
+            const std::uint8_t* q = b + y * fullStride + x * 4;
+            // (A few pixels differ by one or two steps: a box at another scroll offset has other rounding.)
+            if (std::abs(p[0] - q[0]) > 2 || std::abs(p[1] - q[1]) > 2 || std::abs(p[2] - q[2]) > 2) {
+                ++wrong;
+                x0 = std::min(x0, long(x)), y0 = std::min(y0, long(y)), x1 = std::max(x1, long(x)), y1 = std::max(y1, long(y));
+            }
+        }
+    if (wrong) {
+        ++_badFrames;
+        std::fprintf(stderr, "webkit view: frame %llu drawn in part has %ld wrong pixels, in %g,%g..%g,%g px\n", _frame, wrong, x0 / _pixelsPerPx,
+                     y0 / _pixelsPerPx, x1 / _pixelsPerPx, y1 / _pixelsPerPx);
+    }
+    IOSurfaceUnlock(full, 0, nullptr);
+    CFRelease(full);
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -224,6 +513,7 @@ KeyEventInfo keyInfo(NSEvent* event)
     [self viewDidChangeEffectiveAppearance];
 }
 
+/// (The screen takes the layer's surface, updateLayer. This draws the view into another context: a print, a cache.)
 - (void)drawRect:(NSRect)dirty
 {
     CGContextRef context = NSGraphicsContext.currentContext.CGContext;

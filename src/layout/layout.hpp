@@ -24,7 +24,7 @@ struct LayoutResult
     float documentWidth = 0;    ///< the scrollable size of the page
     float documentHeight = 0;
     std::uint32_t boxLayouts = 0;  ///< the layouts of boxes in this pass
-    bool hasSticky = false;        ///< a box has position: sticky
+    bool hasSticky = false;        ///< a box has position: sticky or fixed (placeSticky has work to do)
 };
 
 /// The scrollable size of the page and of each scroll container, from the boxes and their transforms. The layout

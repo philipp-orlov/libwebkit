@@ -1160,6 +1160,8 @@ void Page::loadFonts(const std::shared_ptr<css::StyleSheet>& sheet)
             auto self = weak.lock();
             loadResource(face.sources[i], [this, face, i, self, settled](ResourceResponse&& r) {
                 if (r.ok() && platform_.fonts().registerFont(face.family, face.weight, face.italic, r.body, face.ranges, face.weightMax, face.sizeAdjust)) {
+                    for (Page* top = this; top; top = top->parent_)
+                        top->damage_ = Damage();  // (the fonts that are in the last list can draw other glyphs now)
                     ++epoch_;
                     invalidate();
                     return settled();
@@ -2413,9 +2415,15 @@ const DisplayList& Page::paint()
     needsPaint_ = false;
     if (bindings_)
         bindings_->updateCanvases();
+    // The list of the paint before stays for the damage: the two lists change places.
+    const bool compare = !parent_ && !damage_.all;
+    if (compare)
+        std::swap(displayList_, paintedList_);
     displayList_.clear();
-    if (!layoutResult.root)
+    if (!layoutResult.root) {
+        damage_ = Damage();
         return displayList_;
+    }
     PaintOptions options;
     options.viewportWidth = viewportWidth();
     options.viewportHeight = viewportHeight();
@@ -2467,7 +2475,43 @@ const DisplayList& Page::paint()
             ++paintOnlyMismatches;
     }
     cullDisplayList(displayList_);
+    if (compare) {
+        // The scroll moves the old picture when it is a whole number of device pixels.
+        const float moveX = paintedScrollX_ - pageScrollX, moveY = paintedScrollY_ - pageScrollY;
+        const float deviceX = moveX * zoom * deviceScale, deviceY = moveY * zoom * deviceScale;
+        Damage d;
+        if (std::abs(deviceX - std::round(deviceX)) < 1e-3f && std::abs(deviceY - std::round(deviceY)) < 1e-3f)
+            diffDisplayLists(paintedList_, displayList_, moveX, moveY, d);
+        if (d.all) {
+            damage_ = Damage();
+        } else {
+            for (DamageRect& r : damage_.rects)
+                r.x += d.scrollX, r.y += d.scrollY;
+            damage_.scrollX += d.scrollX;
+            damage_.scrollY += d.scrollY;
+            const std::vector<DamageRect> waiting = std::move(damage_.rects);
+            damage_.rects.clear();
+            for (const DamageRect& r : waiting) {
+                // (A rectangle that the scroll moved stays inside the viewport.)
+                const float l = std::max(0.f, r.x), t = std::max(0.f, r.y);
+                addDamage(damage_, DamageRect{l, t, std::min(displayList_.width, r.x + r.w) - l, std::min(displayList_.height, r.y + r.h) - t});
+            }
+            for (const DamageRect& r : d.rects)
+                addDamage(damage_, r);
+        }
+    }
+    paintedScrollX_ = pageScrollX;
+    paintedScrollY_ = pageScrollY;
     return displayList_;
+}
+
+Damage Page::takeDamage()
+{
+    paint();
+    Damage out = std::move(damage_);
+    damage_ = Damage();
+    damage_.all = false;
+    return out;
 }
 
 // ---------------------------------------------------------------------------------------------------- frames ---

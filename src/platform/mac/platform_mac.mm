@@ -1742,13 +1742,13 @@ void drawLine(CGContextRef context, const DisplayItem& it)
 
 }  // namespace
 
-/// Draw the items [begin, end) of the list.
-static void drawItems(CGContextRef context, const DisplayList& list, std::size_t begin, std::size_t end)
+/// Draw the items [begin, end) of `items`, which are items of the list.
+static void drawItems(CGContextRef context, const DisplayList& list, const DisplayItem* items, std::size_t begin, std::size_t end)
 {
     // What each Restore undoes: true for a layer of opacity.
     std::vector<bool> layers;
     for (std::size_t at = begin; at < end; ++at) {
-        const DisplayItem& it = list.items[at];
+        const DisplayItem& it = items[at];
         switch (it.kind) {
         case DisplayItem::Kind::Rect:
             setFill(context, it.color);
@@ -1811,7 +1811,7 @@ static void drawItems(CGContextRef context, const DisplayList& list, std::size_t
                     }
                     CGContextTranslateCTM(picture, -device.origin.x, -device.origin.y);
                     CGContextConcatCTM(picture, ctm);
-                    drawItems(picture, list, at + 1, at + 1 + count);
+                    drawItems(picture, list, items, at + 1, at + 1 + count);
                     made = CGBitmapContextCreateImage(picture);
                 }
             }
@@ -1859,16 +1859,18 @@ static void drawItems(CGContextRef context, const DisplayList& list, std::size_t
     }
 }
 
-void drawDisplayList(CGContextRef context, const DisplayList& list)
+void drawDisplayItems(CGContextRef context, const DisplayList& list, const std::vector<DisplayItem>& items)
 {
     CGContextSaveGState(context);
     setFill(context, list.background);
     CGContextFillRect(context, CGRectMake(0, 0, std::max(list.width, 1.f), std::max(list.height, 1.f)));
     CGContextSetShouldSmoothFonts(context, true);
     CGContextSetShouldAntialias(context, true);
-    drawItems(context, list, 0, list.items.size());
+    drawItems(context, list, items.data(), 0, items.size());
     CGContextRestoreGState(context);
 }
+
+void drawDisplayList(CGContextRef context, const DisplayList& list) { drawDisplayItems(context, list, list.items); }
 
 Platform& defaultPlatform()
 {

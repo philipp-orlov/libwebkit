@@ -79,6 +79,7 @@ The numbers below are from macOS (Core Graphics, 1200 x 900 CSS px at scale 2, a
 2. The engine gives each `Opacity` item the bounds of its content in `x`, `y`, `w`, `h` (`w` is 0 when the bounds are not known).
 3. The engine calls `WebViewHost::setNeedsDisplay` only when the picture can change. Do not draw on a timer.
 4. The engine keeps the widths of words of 64 bytes or less (`measureText` in `src/layout/layout.cpp`). `Font::measure` gets each other text again.
+5. The engine gives the damage of each frame (`WebView::takeDamage`): the move of the old picture by the scroll, and the rectangles to draw again. See "Damage" below.
 
 ### What the port must do
 
@@ -96,6 +97,21 @@ The numbers below are from macOS (Core Graphics, 1200 x 900 CSS px at scale 2, a
 5. Keep each `Font` for its `FontDescription`. The engine asks for the font of each style, so `FontBackend::font` must be a map lookup in the usual case.
 6. Keep the system's font objects for the generic families and the fallback fonts. Do not search the system's font list for each text.
 
+### Damage
+
+A view that keeps its last picture draws much less. On macOS at 1300 x 950 px, a frame of a scroll of amazon.com went from 5.5 ms to 0.8 ms or less, and a pointer move from 5.5 ms to 0.02 ms.
+
+1. Keep the picture of the last frame in a buffer of the size of the view, in device pixels.
+2. In the paint event, call `WebView::displayList()`, then `WebView::takeDamage()`.
+3. If `Damage::all` is set, draw the whole list.
+4. Else move the old picture by `scrollX`, `scrollY` (multiply by the device pixels for each px: the result is a whole number).
+5. For each rectangle in `Damage::rects`: set the clip to the rectangle in whole device pixels, call `displayItemsIn(list, rect, items)`, and draw `items` as you draw `DisplayList::items`.
+6. Use two or more buffers when the system can still read the buffer that it shows. Copy the last picture to the next buffer with the move. The macOS view does this with `IOSurface` objects (`updateLayer` in `src/platform/mac/view_mac.mm`).
+7. Draw the whole list when that is faster than the copy. The macOS view measures both.
+8. Test the port: draw the whole list into a second buffer after each frame, and compare the two buffers. Pixels can differ by 2 steps of 255, because a box at another scroll offset has other rounding. The macOS view does this check when `WEBKIT_DAMAGE_CHECK` is set, and prints frame times when `WEBKIT_DAMAGE_LOG` is set.
+
+How the engine finds the damage: `diffDisplayLists` in `src/paint/painter.cpp` gives each drawing item a key of all that decides its pixels (the item, its place on the view, the groups around it). Items of the two lists with the same key, in the same order, drew the same pixels. The other items are the damage. A comparison takes 0.02 to 0.07 ms for 150 to 550 items.
+
 ### How to measure a port
 
 1. Time `WebView::displayList()` and your draw function for each frame of a scroll. `displayList()` includes style, layout and paint.
@@ -107,8 +123,7 @@ The numbers below are from macOS (Core Graphics, 1200 x 900 CSS px at scale 2, a
 
 - A resize of the view computes all styles again when a media query has another result or a length has a viewport unit. Otherwise only the layout runs.
 - A layout makes all boxes again. No part of the box tree stays.
-- The engine has no tiles and no layers of its own. A scroll paints and draws the viewport again.
-- The engine gives no damage rectangle. Each change draws the full viewport again, also when one small box changed.
+- The engine has no tiles and no layers of its own. A scroll paints the viewport again; the view draws only the damage.
 - Large gradients and blurred shadows are drawn again for each frame. On a page with many of them (amazon.com), they are half of the draw step (6 ms a frame on macOS).
 
 ## Steps for a new port

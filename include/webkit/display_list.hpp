@@ -144,4 +144,23 @@ struct DisplayList
     std::string_view textOf(const DisplayItem& item) const { return std::string_view(text).substr(item.textOffset, item.textLength); }
 };
 
+struct DamageRect
+{
+    float x = 0, y = 0, w = 0, h = 0;
+};
+
+/// How the picture of a view changed since the view last asked (WebView::takeDamage), in the px of the display list.
+/// A view that keeps its last picture does less work with it: it moves that picture, then draws the list again only
+/// inside the rectangles.
+struct Damage
+{
+    bool all = true;                 ///< everything can differ: draw the whole list
+    float scrollX = 0, scrollY = 0;  ///< else: first move the old picture by this much (a whole number of device pixels)
+    std::vector<DamageRect> rects;   ///< then draw the list again inside each of these (they are inside the viewport)
+};
+
+/// The items of `list` that can draw inside `area`, for the drawing of one damage rectangle: `out` gets them with
+/// their groups (it is a list of items like DisplayList::items, and refers to the text, images and paths of `list`).
+void displayItemsIn(const DisplayList& list, const DamageRect& area, std::vector<DisplayItem>& out);
+
 }  // namespace webkit

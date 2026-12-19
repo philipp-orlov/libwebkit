@@ -143,7 +143,7 @@ target_compile_options(webkit PRIVATE ${WEBKIT_WARNINGS})
 if(APPLE)
     target_compile_options(webkit PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     target_link_libraries(webkit PUBLIC "-framework Cocoa" "-framework CoreText" "-framework CoreGraphics"
-        "-framework ImageIO" "-framework QuartzCore")
+        "-framework ImageIO" "-framework QuartzCore" "-framework IOSurface")
 endif()
 
 if(WEBKIT_BUILD_TESTS AND BUILD_TESTING)

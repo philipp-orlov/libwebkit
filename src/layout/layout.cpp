@@ -784,7 +784,7 @@ namespace {
 bool anySticky(const LayoutBox* b)
 {
     for (; b; b = b->next)
-        if ((b->style && !b->anonymous && b->style->position == Position::Sticky) || anySticky(b->first))
+        if ((b->style && !b->anonymous && (b->style->position == Position::Sticky || b->style->position == Position::Fixed)) || anySticky(b->first))
             return true;
     return false;
 }
@@ -920,8 +920,10 @@ struct Edges
 };
 
 // Places the sticky boxes among the children of `parent`, whose border box is at (ox, oy). port: the part of the
-// content that shows. block: the content box of the containing block.
-void placeStickyIn(LayoutBox* parent, float ox, float oy, const Edges& port, const Edges& block)
+// content that shows. block: the content box of the containing block. (fx, fy): how far a fixed box here goes from
+// its place in the layout to stay in the viewport (the scroll of the page; 0 in a box that stays itself, and in a
+// transformed box, which holds its fixed boxes).
+void placeStickyIn(LayoutBox* parent, float ox, float oy, const Edges& port, const Edges& block, float fx, float fy)
 {
     for (LayoutBox* c = parent->first; c; c = c->next) {
         c->x -= c->stickyX;
@@ -949,23 +951,30 @@ void placeStickyIn(LayoutBox* parent, float ox, float oy, const Edges& port, con
             c->stickyY = dy;
             c->x += dx;
             c->y += dy;
+        } else if (own && s.position == Position::Fixed) {
+            c->stickyX = fx;
+            c->stickyY = fy;
+            c->x += fx;
+            c->y += fy;
         }
         if (!c->first)
             continue;
+        const bool holds = own && s.transformed();
+        const float kx = holds ? 0 : fx, ky = holds ? 0 : fy;
         const float cx = ox + c->x, cy = oy + c->y;
         if (own && s.position == Position::Fixed) {
             // (The content of a fixed box does not scroll: nothing sticks in it.)
             const Edges all{-1e30f, -1e30f, 1e30f, 1e30f};
-            placeStickyIn(c, cx, cy, all, all);
+            placeStickyIn(c, cx, cy, all, all, 0, 0);
         } else if (own && c->scrolls()) {
             float sx, sy;
             scrollOf(c, sx, sy);
             const Edges inner{c->border[3] + sx, c->border[0] + sy, c->w - c->border[1] + sx, c->h - c->border[2] + sy};
-            placeStickyIn(c, 0, 0, inner, Edges{c->contentX(), c->contentY(), c->contentX() + c->contentWidth(), c->contentY() + c->contentHeight()});
+            placeStickyIn(c, 0, 0, inner, Edges{c->contentX(), c->contentY(), c->contentX() + c->contentWidth(), c->contentY() + c->contentHeight()}, kx, ky);
         } else if (own && c->kind != BoxKind::Inline) {
-            placeStickyIn(c, cx, cy, port, Edges{cx + c->contentX(), cy + c->contentY(), cx + c->contentX() + c->contentWidth(), cy + c->contentY() + c->contentHeight()});
+            placeStickyIn(c, cx, cy, port, Edges{cx + c->contentX(), cy + c->contentY(), cx + c->contentX() + c->contentWidth(), cy + c->contentY() + c->contentHeight()}, kx, ky);
         } else {
-            placeStickyIn(c, cx, cy, port, block);
+            placeStickyIn(c, cx, cy, port, block, kx, ky);
         }
     }
 }
@@ -977,7 +986,8 @@ void placeSticky(LayoutBox* root, float scrollX, float scrollY, float viewportWi
     const Edges port{scrollX, scrollY, scrollX + viewportWidth, scrollY + viewportHeight};
     placeStickyIn(root, root->x, root->y, port,
                   Edges{root->x + root->contentX(), root->y + root->contentY(), root->x + root->contentX() + root->contentWidth(),
-                        root->y + root->contentY() + root->contentHeight()});
+                        root->y + root->contentY() + root->contentHeight()},
+                  scrollX, scrollY);
 }
 
 void boxOrigin(const LayoutBox* box, float& x, float& y)

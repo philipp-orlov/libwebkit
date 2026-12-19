@@ -12,5 +12,7 @@ namespace webkit::platform {
 
 /// Draw `list` into `context`, whose user space is CSS px with y down.
 void drawDisplayList(CGContextRef context, const DisplayList& list);
+/// The same for a part of the list: `items` are from displayItemsIn(list, ...), and the clip of the context is that part.
+void drawDisplayItems(CGContextRef context, const DisplayList& list, const std::vector<DisplayItem>& items);
 
 }  // namespace webkit::platform

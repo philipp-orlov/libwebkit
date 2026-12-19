@@ -355,6 +355,7 @@ float WebView::contentHeight() const
 }
 
 const DisplayList& WebView::displayList() { return page_->paint(); }
+Damage WebView::takeDamage() { return page_->takeDamage(); }
 
 void WebView::takeSnapshot(const SnapshotConfiguration& config, std::function<void(const platform::Bitmap*, const Error*)> completion)
 {

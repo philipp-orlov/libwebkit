@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "base/string.hpp"
@@ -167,11 +169,7 @@ private:
         for (LayoutBox* c = b->first; c; c = c->next) {
             if (!c->style)
                 continue;
-            float cx = bx, cy = by;
-            if (!c->anonymous && c->style->position == Position::Fixed) {
-                cx += options_.scrollX;
-                cy += options_.scrollY;
-            }
+            const float cx = bx, cy = by;
             if (!c->anonymous && c->kind != BoxKind::Text && createsContext(c)) {
                 if (zOf(c) != 0)
                     defer(c, cx, cy);
@@ -320,11 +318,6 @@ private:
     {
         if (!c->style)
             return;
-        if (!c->anonymous && c->style->position == Position::Fixed) {
-            // Fixed boxes do not move with the page.
-            ox += options_.scrollX;
-            oy += options_.scrollY;
-        }
         if (!c->anonymous && c->kind != BoxKind::Text && createsContext(c) && deferred_) {
             defer(c, ox, oy);
             if (!inFlat_ && zOf(c) == 0 && flatContext(c))
@@ -1518,7 +1511,10 @@ CullRect drawBounds(const DisplayList& list, const DisplayItem& it)
 
 }  // namespace
 
-void cullDisplayList(DisplayList& list)
+namespace {
+
+/// The cull pass over `items` in place, for the part `area` of the viewport of `list`.
+void cullItems(const DisplayList& list, std::vector<DisplayItem>& items, const CullRect& area)
 {
     struct Group
     {
@@ -1528,9 +1524,8 @@ void cullDisplayList(DisplayList& list)
         CullRect bounds;     // of what the group draws, in the coordinates of the viewport
         bool draws;
     };
-    std::vector<DisplayItem>& items = list.items;
     std::vector<Group> groups;
-    CullRect clip{0, 0, list.width, list.height};
+    CullRect clip = area;
     float m[6] = {1, 0, 0, 1, 0, 0};
     CullRect bounds{1e30f, 1e30f, -1e30f, -1e30f};
     bool draws = false;
@@ -1636,6 +1631,340 @@ void cullDisplayList(DisplayList& list)
         }
     }
     items.resize(out);
+}
+
+// ------------------------------------------------------------------------------------------------ damage ---
+
+std::uint64_t mix(std::uint64_t h, std::uint64_t v)
+{
+    h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+    return h ^ (h >> 29);
+}
+
+std::uint64_t bits(float f)
+{
+    std::uint32_t u;
+    std::memcpy(&u, &f, sizeof u);
+    return u;
+}
+
+std::uint64_t bits(RGBA c) { return std::uint64_t(c.r) | std::uint64_t(c.g) << 8 | std::uint64_t(c.b) << 16 | std::uint64_t(c.a) << 24; }
+
+/// A position in 64ths of a px: two paints of one box at other scroll offsets round to the same number.
+std::uint64_t quantum(float v) { return std::uint64_t(std::llround(double(v) * 64)); }
+
+std::uint64_t mixBytes(std::uint64_t h, const char* p, std::size_t n)
+{
+    for (; n >= 8; p += 8, n -= 8) {
+        std::uint64_t v;
+        std::memcpy(&v, p, 8);
+        h = mix(h, v);
+    }
+    std::uint64_t v = n;
+    std::memcpy(&v, p, n);  // (n < 8: the top byte keeps the count)
+    return mix(h, v);
+}
+
+std::uint64_t gradientKey(std::uint64_t h, const DisplayList& list, std::uint32_t index)
+{
+    if (index >= list.gradients.size())
+        return mix(h, 0xBAD);
+    const DisplayGradient& g = list.gradients[index];
+    h = mix(h, std::uint64_t(g.radial) | std::uint64_t(g.conic) << 1 | std::uint64_t(g.repeating) << 2 | std::uint64_t(g.count) << 8);
+    h = mix(h, bits(g.angle) | bits(g.cx) << 32);
+    h = mix(h, bits(g.cy) | bits(g.rx) << 32);
+    h = mix(h, bits(g.ry));
+    for (int i = 0; i < g.count && i < 10; ++i)
+        h = mix(h, bits(g.colors[i]) | bits(g.stops[i]) << 32);
+    return h;
+}
+
+/// The path, with its points as distances from (anchorX, anchorY); null: from its first point.
+std::uint64_t pathKey(std::uint64_t h, const DisplayList& list, std::uint32_t index, const float* anchor)
+{
+    if (index >= list.paths.size())
+        return mix(h, 0xBAD);
+    const DisplayPath& p = list.paths[index];
+    h = mix(h, bits(p.fill) | bits(p.stroke) << 32);
+    h = mix(h, bits(p.strokeWidth) | std::uint64_t(p.evenOdd) << 32 | std::uint64_t(p.lineCap) << 40 | std::uint64_t(p.lineJoin) << 48 |
+                   std::uint64_t(p.dashCount) << 56);
+    for (int i = 0; i < p.dashCount && i < 6; ++i)
+        h = mix(h, bits(p.dashes[i]));
+    h = mix(h, bits(p.dashOffset));
+    if (p.fillGradient >= 0)
+        h = gradientKey(h, list, std::uint32_t(p.fillGradient));
+    if (std::size_t(p.verbBegin) + p.verbCount > list.pathVerbs.size())
+        return mix(h, 0xBAD);
+    h = mixBytes(h, reinterpret_cast<const char*>(list.pathVerbs.data()) + p.verbBegin, p.verbCount);
+    std::size_t points = 0;
+    for (std::uint32_t i = 0; i < p.verbCount; ++i) {
+        const std::uint8_t v = list.pathVerbs[p.verbBegin + i];
+        points += v == DisplayPath::Cubic ? 3 : v == DisplayPath::Close ? 0 : 1;
+    }
+    if (points == 0 || p.pointBegin + points * 2 > list.pathPoints.size())
+        return h;
+    const float* pt = &list.pathPoints[p.pointBegin];
+    const float ax = anchor ? anchor[0] : pt[0], ay = anchor ? anchor[1] : pt[1];
+    for (std::size_t i = 0; i < points; ++i)
+        h = mix(h, quantum(pt[2 * i] - ax) ^ quantum(pt[2 * i + 1] - ay) << 32);
+    return h;
+}
+
+/// What the item draws and where: its place is that of its origin on the view after `m`, moved by (moveX, moveY).
+std::uint64_t itemKey(const DisplayList& list, const DisplayItem& it, const float m[6], float moveX, float moveY)
+{
+    std::uint64_t h = mix(0x51ED270B, std::uint64_t(it.kind));
+    if (it.kind == DisplayItem::Kind::Restore)
+        return h;
+    if (it.kind == DisplayItem::Kind::Opacity)
+        return mix(h, bits(it.alpha));  // (its rectangle is a hint from the cull pass)
+    h = mix(h, bits(m[0]) | bits(m[1]) << 32);
+    h = mix(h, bits(m[2]) | bits(m[3]) << 32);
+    if (it.kind == DisplayItem::Kind::Transform)
+        return h;  // (the items inside have the place)
+    float ox = it.x, oy = it.y;
+    if (it.kind == DisplayItem::Kind::ClipPath) {
+        // (The place of a clip path is that of its first point.)
+        if (it.index >= list.paths.size() || list.paths[it.index].pointBegin + 2 > list.pathPoints.size())
+            return mix(h, 0xBAD);
+        ox = list.pathPoints[list.paths[it.index].pointBegin];
+        oy = list.pathPoints[list.paths[it.index].pointBegin + 1];
+    }
+    h = mix(h, quantum(m[0] * ox + m[2] * oy + m[4] + moveX));
+    h = mix(h, quantum(m[1] * ox + m[3] * oy + m[5] + moveY));
+    if (it.kind == DisplayItem::Kind::ClipPath)
+        return pathKey(h, list, it.index, nullptr);
+    h = mix(h, bits(it.w) | bits(it.h) << 32);
+    h = mix(h, bits(it.radii[0]) | bits(it.radii[1]) << 32);
+    h = mix(h, bits(it.radii[2]) | bits(it.radii[3]) << 32);
+    switch (it.kind) {
+    case DisplayItem::Kind::Rect: return mix(h, bits(it.color));
+    case DisplayItem::Kind::Border:
+        for (int i = 0; i < 4; ++i)
+            h = mix(h, bits(it.widths[i]) | bits(it.colors[i]) << 32), h = mix(h, std::uint64_t(it.styles[i]));
+        return h;
+    case DisplayItem::Kind::Text:
+        h = mix(h, reinterpret_cast<std::uintptr_t>(it.font));
+        h = mix(h, bits(it.color) | std::uint64_t(it.smooth) << 32);
+        h = mix(h, bits(it.letterSpacing) | bits(it.wordSpacing) << 32);
+        if (std::size_t(it.textOffset) + it.textLength > list.text.size())
+            return mix(h, 0xBAD);
+        return mixBytes(h, list.text.data() + it.textOffset, it.textLength);
+    case DisplayItem::Kind::Image:
+        h = mix(h, it.index < list.images.size() ? reinterpret_cast<std::uintptr_t>(list.images[it.index].get()) : 0xBAD);
+        if (it.tiled) {
+            h = mix(h, bits(it.tileW) | bits(it.tileH) << 32);
+            h = mix(h, quantum(it.originX - it.x) ^ quantum(it.originY - it.y) << 32);
+        }
+        return h;
+    case DisplayItem::Kind::Gradient: return gradientKey(h, list, it.index);
+    case DisplayItem::Kind::Shadow:
+        h = mix(h, bits(it.color) | std::uint64_t(it.inset) << 32);
+        h = mix(h, bits(it.dx) | bits(it.dy) << 32);
+        return mix(h, bits(it.blur) | bits(it.spread) << 32);
+    case DisplayItem::Kind::Line: return mix(h, bits(it.color) | std::uint64_t(it.lineStyle) << 32);
+    case DisplayItem::Kind::Path: {
+        const float anchor[2] = {it.x, it.y};
+        return pathKey(h, list, it.index, anchor);
+    }
+    case DisplayItem::Kind::Mask: return mix(h, std::uint64_t(it.inset) | std::uint64_t(it.index) << 8);
+    default: return h;
+    }
+}
+
+/// Where the item can draw, in its own coordinates, as near to the drawing as the engine knows it.
+CullRect damageBounds(const DisplayList& list, const DisplayItem& it)
+{
+    if (it.kind != DisplayItem::Kind::Text || !it.font)
+        return drawBounds(list, it);
+    const float size = it.font->description.size;
+    const std::string_view text = list.textOf(it);
+    float width = it.font->measure(text);
+    width += std::max(0.f, it.letterSpacing) * float(text.size()) + std::max(0.f, it.wordSpacing) * float(std::count(text.begin(), text.end(), ' '));
+    // (A glyph can go outside the line box of its font: an italic, a swash, a mark of a fallback font.)
+    const platform::FontMetrics& f = it.font->metrics;
+    return CullRect{it.x - size - 2, it.y - std::max(f.ascent, size) - size - 2, it.x + width + size + 2,
+                    it.y + std::max(f.descent, size / 3) + size + 2};
+}
+
+struct DamageEntry
+{
+    std::uint64_t key;
+    CullRect where;  // on the view, inside the clip
+};
+
+/// The drawing items of the list in order: each with a key of all that decides its pixels (the item, its place, and
+/// the groups around it), and with the part of the view it can draw on. (moveX, moveY) moves everything.
+void damageEntries(const DisplayList& list, float moveX, float moveY, std::vector<DamageEntry>& out)
+{
+    struct Group
+    {
+        CullRect clip;
+        float m[6];
+        std::uint64_t context;
+    };
+    std::vector<Group> groups;
+    CullRect clip{moveX, moveY, list.width + moveX, list.height + moveY};
+    float m[6] = {1, 0, 0, 1, 0, 0};
+    std::uint64_t context = 1;
+    const std::vector<DisplayItem>& items = list.items;
+    const std::size_t count = items.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        const DisplayItem& it = items[i];
+        switch (it.kind) {
+        case DisplayItem::Kind::Clip:
+        case DisplayItem::Kind::ClipPath:
+        case DisplayItem::Kind::Opacity:
+        case DisplayItem::Kind::Transform:
+        case DisplayItem::Kind::Mask: {
+            groups.push_back(Group{clip, {m[0], m[1], m[2], m[3], m[4], m[5]}, context});
+            context = mix(context, itemKey(list, it, m, moveX, moveY));
+            if (it.kind == DisplayItem::Kind::Clip || (it.kind == DisplayItem::Kind::Mask && it.w > 0)) {
+                CullRect r = mapRect(m, CullRect{it.x, it.y, it.x + it.w, it.y + it.h});
+                clip = intersect(clip, CullRect{r.l + moveX, r.t + moveY, r.r + moveX, r.b + moveY});
+            }
+            if (it.kind == DisplayItem::Kind::Transform) {
+                const float n[6] = {m[0] * it.m[0] + m[2] * it.m[1], m[1] * it.m[0] + m[3] * it.m[1], m[0] * it.m[2] + m[2] * it.m[3],
+                                    m[1] * it.m[2] + m[3] * it.m[3], m[0] * it.m[4] + m[2] * it.m[5] + m[4],
+                                    m[1] * it.m[4] + m[3] * it.m[5] + m[5]};
+                std::copy(n, n + 6, m);
+            } else if (it.kind == DisplayItem::Kind::Mask) {
+                // The items that draw the mask are a part of what the group is.
+                for (std::size_t k = std::min<std::size_t>(it.index, count - i - 1); k > 0; --k) {
+                    ++i;
+                    context = mix(context, itemKey(list, items[i], m, moveX, moveY));
+                    if (items[i].kind == DisplayItem::Kind::Transform)
+                        for (const float v : items[i].m)
+                            context = mix(context, bits(v));  // (the walk does not follow the transforms of a mask)
+                }
+            }
+            break;
+        }
+        case DisplayItem::Kind::Restore: {
+            if (groups.empty())
+                break;
+            const Group& g = groups.back();
+            clip = g.clip;
+            std::copy(g.m, g.m + 6, m);
+            context = g.context;
+            groups.pop_back();
+            break;
+        }
+        default: {
+            CullRect r = mapRect(m, damageBounds(list, it));
+            r = intersect(clip, CullRect{r.l + moveX, r.t + moveY, r.r + moveX, r.b + moveY});
+            if (r.empty())
+                break;  // (it draws nothing)
+            out.push_back(DamageEntry{mix(context, itemKey(list, it, m, moveX, moveY)), r});
+            break;
+        }
+        }
+    }
+}
+
+}  // namespace
+
+void cullDisplayList(DisplayList& list) { cullItems(list, list.items, CullRect{0, 0, list.width, list.height}); }
+
+void displayItemsIn(const DisplayList& list, const DamageRect& area, std::vector<DisplayItem>& out)
+{
+    out = list.items;
+    cullItems(list, out, intersect(CullRect{0, 0, list.width, list.height}, CullRect{area.x, area.y, area.x + area.w, area.y + area.h}));
+}
+
+void addDamage(Damage& damage, DamageRect rect)
+{
+    if (!(rect.w > 0 && rect.h > 0))
+        return;
+    std::vector<DamageRect>& rects = damage.rects;
+    const auto join = [](const DamageRect& a, const DamageRect& b) {
+        const float l = std::min(a.x, b.x), t = std::min(a.y, b.y);
+        return DamageRect{l, t, std::max(a.x + a.w, b.x + b.w) - l, std::max(a.y + a.h, b.y + b.h) - t};
+    };
+    // Rectangles that are 8 px or less apart become one (one more round for each that grew).
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (std::size_t i = 0; i < rects.size(); ++i) {
+            const DamageRect& o = rects[i];
+            if (rect.x <= o.x + o.w + 8 && o.x <= rect.x + rect.w + 8 && rect.y <= o.y + o.h + 8 && o.y <= rect.y + rect.h + 8) {
+                rect = join(rect, o);
+                rects.erase(rects.begin() + std::ptrdiff_t(i));
+                grew = true;
+                break;
+            }
+        }
+    }
+    rects.push_back(rect);
+    // At most 8: the two that make the smallest new area become one.
+    while (rects.size() > 8) {
+        std::size_t a = 0, b = 1;
+        float least = 1e30f;
+        for (std::size_t i = 0; i < rects.size(); ++i)
+            for (std::size_t k = i + 1; k < rects.size(); ++k) {
+                const DamageRect u = join(rects[i], rects[k]);
+                const float more = u.w * u.h - rects[i].w * rects[i].h - rects[k].w * rects[k].h;
+                if (more < least)
+                    least = more, a = i, b = k;
+            }
+        const DamageRect u = join(rects[a], rects[b]);
+        rects.erase(rects.begin() + std::ptrdiff_t(b));
+        rects.erase(rects.begin() + std::ptrdiff_t(a));
+        addDamage(damage, u);
+    }
+}
+
+void diffDisplayLists(const DisplayList& before, const DisplayList& now, float moveX, float moveY, Damage& out)
+{
+    out = Damage();
+    if (before.width != now.width || before.height != now.height || std::memcmp(&before.background, &now.background, sizeof(RGBA)) != 0)
+        return;
+    if (std::abs(moveX) >= now.width || std::abs(moveY) >= now.height)
+        return;
+    out.all = false;
+    out.scrollX = moveX;
+    out.scrollY = moveY;
+    const CullRect view{0, 0, now.width, now.height};
+    const auto damage = [&](const CullRect& where) {
+        // To whole px, with one more for the soft edges.
+        const CullRect r = intersect(view, CullRect{std::floor(where.l) - 1, std::floor(where.t) - 1, std::ceil(where.r) + 1, std::ceil(where.b) + 1});
+        if (!r.empty())
+            addDamage(out, DamageRect{r.l, r.t, r.r - r.l, r.b - r.t});
+    };
+    // What the moved picture does not have.
+    if (moveX > 0)
+        damage(CullRect{0, 0, moveX, now.height});
+    else if (moveX < 0)
+        damage(CullRect{now.width + moveX, 0, now.width, now.height});
+    if (moveY > 0)
+        damage(CullRect{0, 0, now.width, moveY});
+    else if (moveY < 0)
+        damage(CullRect{0, now.height + moveY, now.width, now.height});
+    std::vector<DamageEntry> old, cur;
+    damageEntries(before, moveX, moveY, old);
+    damageEntries(now, 0, 0, cur);
+    // The entries with the same key, in the same order, drew the same pixels. For each new entry: the next old entry
+    // with its key, after the last match. The entries without a partner are the damage.
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> index(old.size());
+    for (std::size_t i = 0; i < old.size(); ++i)
+        index[i] = {old[i].key, std::uint32_t(i)};
+    std::sort(index.begin(), index.end());
+    std::size_t next = 0;
+    for (const DamageEntry& e : cur) {
+        if (next < old.size() && old[next].key == e.key) {
+            ++next;  // (the usual case: the lists go in step)
+            continue;
+        }
+        const auto found = std::lower_bound(index.begin(), index.end(), std::pair<std::uint64_t, std::uint32_t>{e.key, std::uint32_t(next)});
+        if (found == index.end() || found->first != e.key) {
+            damage(e.where);
+            continue;
+        }
+        for (; next < found->second; ++next)
+            damage(old[next].where);
+        ++next;
+    }
+    for (; next < old.size(); ++next)
+        damage(old[next].where);
 }
 
 void paintDocument(LayoutBox* root, platform::Platform& platform, const PaintOptions& options, DisplayList& out)

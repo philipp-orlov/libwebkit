@@ -481,6 +481,9 @@ public:
     // Drawing.
     /// The view's display list for its current frame: draw it at the view's size (scrolling is in it).
     const DisplayList& displayList();
+    /// How the picture of displayList() changed since the last call of takeDamage (the first call: all of it). A view
+    /// that keeps its last picture draws only the damage; a view that draws the whole list each time needs no call.
+    Damage takeDamage();
     /// A bitmap of the view through the platform's renderer.
     void takeSnapshot(const SnapshotConfiguration& config, std::function<void(const platform::Bitmap*, const Error*)> completion);
 
