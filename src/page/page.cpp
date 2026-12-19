@@ -16,6 +16,7 @@
 #include "net/cookies.hpp"
 #include "net/mixed_content.hpp"
 #include "net/tracking_params.hpp"
+#include "page/csp.hpp"
 #include "paint/painter.hpp"
 #include "style/resolver.hpp"
 #include "svg/svg.hpp"
@@ -501,6 +502,18 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
             fail(Error{code, "NSURLErrorDomain", m.empty() ? std::string("The network connection was lost.") : m, navigation.url}, true);
             return;
         }
+        if (parent_) {
+            // X-Frame-Options and frame-ancestors: a document that does not allow these ancestors leaves the frame empty.
+            std::vector<Url> ancestors;
+            for (const Page* page = parent_; page; page = page->parent_)
+                if (page->doc_)
+                    ancestors.push_back(page->doc_->url);
+            if (const std::string error = csp::checkFrameAncestors(*response, ancestors); !error.empty()) {
+                consoleMessage(ConsoleLevel::Error, "Refused to show " + response->url.href() + " in a frame: " + error);
+                commit(Url::parse("about:blank"), std::string(), "text/html", replace, historyIndex, type, request);
+                return;
+            }
+        }
         if (response->redirected && navigationDelegate())
             navigationDelegate()->didReceiveServerRedirectForProvisionalNavigation(view_, navigation);
         URLResponse resp;
@@ -947,7 +960,7 @@ void Page::prepareScript(Element& script, bool parserInserted)
     }
     const std::string charset(script.attribute(names::charset));
     loadResource(raw->url, [this, raw, shared, defer, async, charset](ResourceResponse&& r) {
-        if (r.status == 0 || r.status >= 400) {
+        if (r.status == 0 || r.status >= 400 || typeRefused(r, true)) {
             raw->failed = true;
         } else {
             raw->source = decodeText(r.body, r.charset.empty() ? charset : r.charset, false);
@@ -1036,6 +1049,15 @@ void Page::elementClosed(Element& element)
         metaChanged(element);
     else if (element.hasTag(names::style))
         invalidate();
+}
+
+bool Page::typeRefused(const ResourceResponse& response, bool script)
+{
+    if (response.status == 0 || !refusedByNosniff(response, script))
+        return false;
+    consoleMessage(ConsoleLevel::Error, std::string("Refused to ") + (script ? "run the script " : "apply the style sheet ") + response.url.href() +
+                                            ": its type is \"" + response.mimeType + "\" (X-Content-Type-Options: nosniff)");
+    return true;
 }
 
 void Page::metaChanged(Element& meta)
@@ -1157,7 +1179,7 @@ void Page::loadStyleSheet(Element& link)
         const ElementRare* now = keep->rareIfExists();
         if (!now || !now->sheet || now->sheet->baseUrl.href() != url.href())
             return;  // (the link changed meanwhile)
-        if (r.status == 0 || r.status >= 400) {
+        if (r.status == 0 || r.status >= 400 || typeRefused(r, false)) {
             fireSimpleEvent(*keep, "error");
             return;
         }
@@ -1183,7 +1205,7 @@ void Page::loadImports(const std::shared_ptr<css::StyleSheet>& sheet, std::funct
         if (sheet->imports[i].sheet || !sheet->imports[i].url.valid)
             continue;
         loadResource(sheet->imports[i].url, [this, sheet, i, done](ResourceResponse&& r) {
-            if (r.status == 0 || r.status >= 400)
+            if (r.status == 0 || r.status >= 400 || typeRefused(r, false))
                 return;
             auto child = css::parseStyleSheet(decodeText(r.body, r.charset, false), r.url, doc_->atoms());
             sheet->imports[i].sheet = child;

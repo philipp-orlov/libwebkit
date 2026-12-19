@@ -116,6 +116,7 @@ set(WEBKIT_SOURCES
     src/js/bindings_node.cpp
     src/js/bindings_window.cpp
     src/js/bindings_worker.cpp
+    src/page/csp.cpp
     src/page/page.cpp
     src/page/input.cpp
     src/page/animations.cpp

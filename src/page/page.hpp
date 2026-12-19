@@ -235,6 +235,8 @@ private:
     void checkLoadComplete();
     void elementClosed(Element& element);
     void runUserScripts(UserScriptInjectionTime time);
+    /// refusedByNosniff, with a message for the console.
+    bool typeRefused(const ResourceResponse& response, bool script);
     void metaChanged(Element& meta);  ///< a <meta> element is in the document: what it says to the page
 
     // Subresources.

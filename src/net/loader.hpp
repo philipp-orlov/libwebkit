@@ -132,6 +132,10 @@ private:
     std::unordered_map<std::string, std::pair<std::string, std::string>> blobs_;  ///< URL → type, bytes
 };
 
+/// X-Content-Type-Options: nosniff. True when the response says that its type is final and the type is not one of a
+/// script (`script`) or of a style sheet: the engine must not use the response as that.
+bool refusedByNosniff(const ResourceResponse& response, bool script);
+
 /// The text of a resource as UTF-8: the byte order mark, then `charset`, then (for HTML) a <meta charset> in the first
 /// bytes; UTF-8, UTF-16, ISO-8859-1 and windows-1252 are known. Bad UTF-8 becomes U+FFFD.
 std::string decodeText(std::string_view bytes, std::string_view charset, bool html);

@@ -1162,8 +1162,9 @@ void Bindings::Impl::loadGraph(Module* root, std::function<void(bool ok)> done)
         host.loader().load(std::move(rq), [this, alive, m, graph, readied, finishOne](ResourceResponse&& r) {
             if (!*alive)
                 return;
-            if (!r.ok()) {
-                reportError("Failed to load module " + m->url.href() + (r.error.empty() ? "" : ": " + r.error));
+            if (!r.ok() || (!m->json && refusedByNosniff(r, true))) {
+                reportError("Failed to load module " + m->url.href() +
+                            (r.error.empty() ? r.ok() ? ": its type is not a JavaScript type (X-Content-Type-Options: nosniff)" : "" : ": " + r.error));
                 m->failed = true;
                 graph->ok = false;
             } else {

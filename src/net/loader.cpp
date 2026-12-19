@@ -219,6 +219,22 @@ std::string mimeTypeForPath(std::string_view path)
     return "application/octet-stream";
 }
 
+bool refusedByNosniff(const ResourceResponse& response, bool script)
+{
+    if (!equalsIgnoringCase(trimSpace(response.header("x-content-type-options")), "nosniff"))
+        return false;
+    const std::string& type = response.mimeType;
+    if (!script)
+        return type != "text/css";
+    static const std::string_view types[] = {"text/javascript", "application/javascript", "application/x-javascript", "text/ecmascript",
+                                             "application/ecmascript", "application/x-ecmascript", "text/x-javascript", "text/x-ecmascript",
+                                             "text/jscript", "text/livescript"};
+    for (std::string_view t : types)
+        if (type == t)
+            return false;
+    return type.rfind("text/javascript1.", 0) != 0;
+}
+
 std::string decodeText(std::string_view bytes, std::string_view charset, bool html)
 {
     auto utf16 = [&](std::string_view b, bool little) {

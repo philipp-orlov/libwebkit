@@ -16,6 +16,7 @@
 #include <http/server.hpp>
 
 #include "net/hsts.hpp"
+#include "page/csp.hpp"
 #include "page/page.hpp"
 #include "webkit/webkit.hpp"
 
@@ -266,6 +267,35 @@ int main()
         refLog[std::string(c.request().queryString)] = std::string(c.request().headers.get("referer"));
         c.text("ok");
     });
+    // Documents that say who can have them in a frame; each tells its parent when it loaded. And a script and a style
+    // sheet with a type that is not theirs: with "?nosniff", the response says that the type is final.
+    {
+        auto framed = [&server](const char* path, std::vector<std::pair<std::string, std::string>> headers) {
+            server.onGet(path, [headers](http::HttpContext& c) {
+                for (const auto& h : headers)
+                    c.header(h.first, h.second);
+                c.text("<p>framed</p><script>parent.postMessage(location.href, '*')</script>", "text/html");
+            });
+        };
+        framed("/xfo-deny", {{"X-Frame-Options", "DENY"}});
+        framed("/xfo-same", {{"X-Frame-Options", "sameorigin"}});
+        framed("/fa-none", {{"Content-Security-Policy", "default-src *; frame-ancestors 'none'"}});
+        framed("/fa-self", {{"Content-Security-Policy", "frame-ancestors 'self'"}});
+        framed("/fa-host", {{"Content-Security-Policy", "frame-ancestors http://127.0.0.1:*"}});
+        framed("/fa-wins", {{"X-Frame-Options", "DENY"}, {"Content-Security-Policy", "frame-ancestors *"}});
+        server.onGet("/sniff.js", [](http::HttpContext& c) {
+            if (c.request().queryString.find("nosniff") != std::string_view::npos)
+                c.header("X-Content-Type-Options", "nosniff");
+            c.text("window.sniffed = (window.sniffed || '') + '" + std::string(c.request().queryString) + ";';",
+                   c.request().queryString.find("typed") != std::string_view::npos ? "text/javascript" : "text/plain");
+        });
+        server.onGet("/sniff.css", [](http::HttpContext& c) {
+            const std::string query(c.request().queryString);
+            if (query.find("nosniff") != std::string::npos)
+                c.header("X-Content-Type-Options", "nosniff");
+            c.text("#" + query + " { color: rgb(1, 2, 3) }", query.find("typed") != std::string::npos ? "text/css" : "text/plain");
+        });
+    }
     // CORS. Each request to a /cors- path is in the log by its query: the method and some of its headers.
     //   /cors-open     everybody can read it; it shows the header X-Shown and not X-Secret
     //   /cors-closed   no CORS header
@@ -1673,6 +1703,100 @@ int main()
         loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track?z=3")); });
         eval(view, "document.head.innerHTML = '<meta name=referrer content=origin>'; document.body.innerHTML = '<img src=\"/ref-log?meta\">'; 0");
         CHECK_EQ(sent("meta"), base + "/");
+    }
+    {
+        // The source expressions of a policy.
+        const Url self = Url::parse("https://a.test/page");
+        auto matches = [&](const char* source, const char* url) { return csp::matchesSource(source, Url::parse(url), self); };
+        CHECK(matches("'self'", "https://a.test/x"));
+        CHECK(!matches("'self'", "https://b.test/x"));
+        CHECK(!matches("'self'", "http://a.test/x"));
+        CHECK(!matches("'none'", "https://a.test/x"));
+        CHECK(matches("*", "https://b.test/x"));
+        CHECK(!matches("*", "data:text/plain,x"));
+        CHECK(matches("https:", "https://b.test/x"));
+        CHECK(!matches("https:", "http://b.test/x"));
+        CHECK(matches("data:", "data:text/plain,x"));
+        CHECK(matches("b.test", "https://b.test/x"));
+        CHECK(!matches("b.test", "http://b.test/x"));       // (the scheme of the page, which is https)
+        CHECK(!matches("b.test", "https://www.b.test/x"));
+        CHECK(!matches("b.test", "https://b.test:8443/x"));
+        CHECK(matches("*.b.test", "https://www.b.test/x"));
+        CHECK(!matches("*.b.test", "https://b.test/x"));
+        CHECK(matches("https://b.test:*", "https://b.test:8443/x"));
+        CHECK(matches("http://B.test", "https://b.test/x"));  // (http allows https too)
+        CHECK(matches("https://b.test/dir/", "https://b.test/dir/x"));
+        CHECK(!matches("https://b.test/dir/", "https://b.test/other"));
+        CHECK(matches("https://b.test/file.js", "https://b.test/file.js"));
+        CHECK(!matches("https://b.test/file.js", "https://b.test/file.jsx"));
+        std::vector<std::string> sources;
+        CHECK(csp::directive("default-src 'self'; Frame-Ancestors  'self'  https://x.test ;img-src *", "frame-ancestors", sources));
+        CHECK(sources.size() == 2 && sources[0] == "'self'" && sources[1] == "https://x.test");
+        CHECK(!csp::directive("default-src 'self'", "frame-ancestors", sources));
+        CHECK(csp::directive("frame-ancestors", "frame-ancestors", sources) && sources.empty());
+    }
+    {
+        // Who can have a document in a frame: X-Frame-Options and frame-ancestors of Content-Security-Policy.
+        struct Console final : WebViewHost
+        {
+            std::vector<std::string> errors;
+            void consoleMessage(WebView&, int level, const std::string& text) override
+            {
+                if (level == 3)
+                    errors.push_back(text);
+            }
+        } console;
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.host = &console;
+        const std::string other = "http://localhost:" + std::to_string(server.boundPort());
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track?framing")); });
+        eval(view, "window.got = []; window.loads = 0; addEventListener('message', e => got.push(e.data));"
+                   "for (const src of ['/xfo-deny', '/xfo-same', '" + other + "/xfo-same', '" + other + "/fa-none', '/fa-self', '" + other +
+                   "/fa-self', '" + other + "/fa-host', '" + other + "/fa-wins']) {"
+                   "const f = document.createElement('iframe'); f.onload = () => ++loads; f.src = src; document.body.append(f) } 0");
+        runUntil([&] { return eval(view, "loads") == "8" && eval(view, "got.length") == "4"; }, 5000);
+        runUntil([] { return false; }, 200);  // (a message of a frame that must not load would come now)
+        CHECK_EQ(eval(view, "loads"), std::string("8"));
+        CHECK_EQ(eval(view, "got.sort().join(' ')"),
+                 "\"" + base + "/fa-self " + base + "/xfo-same " + other + "/fa-host " + other + "/fa-wins\"");
+        CHECK_EQ(eval(view, "document.querySelector('iframe').contentDocument.body.innerHTML"), std::string("\"\""));
+        CHECK(console.errors.size() == 4);
+        auto reported = [&](const std::string& what, const std::string& url) {
+            return std::find_if(console.errors.begin(), console.errors.end(), [&](const std::string& e) {
+                return e.find(what) != std::string::npos && e.find(url) != std::string::npos;
+            }) != console.errors.end();
+        };
+        CHECK(reported("X-Frame-Options", base + "/xfo-deny"));
+        CHECK(reported("X-Frame-Options", other + "/xfo-same"));
+        CHECK(reported("frame-ancestors", other + "/fa-none"));
+        CHECK(reported("frame-ancestors", other + "/fa-self"));
+        // The same documents load as the page itself.
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/xfo-deny")); });
+        CHECK_EQ(eval(view, "document.querySelector('p').textContent"), std::string("\"framed\""));
+
+        // X-Content-Type-Options: nosniff. A script must have a JavaScript type, and a style sheet text/css.
+        console.errors.clear();
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track?sniff")); });
+        eval(view, "window.ev = []; const add = (tag, name, attributes) => { const e = document.createElement(tag);"
+                   "e.onload = () => ev.push(name + ' load'); e.onerror = () => ev.push(name + ' error'); Object.assign(e, attributes); document.head.append(e) };"
+                   "add('script', 'plain', {src: '/sniff.js?plain'}); add('script', 'strict', {src: '/sniff.js?nosniff'});"
+                   "add('script', 'typed', {src: '/sniff.js?nosniff-typed'});"
+                   "add('link', 'css-plain', {rel: 'stylesheet', href: '/sniff.css?plain'}); add('link', 'css-strict', {rel: 'stylesheet', href: '/sniff.css?nosniff'});"
+                   "add('link', 'css-typed', {rel: 'stylesheet', href: '/sniff.css?nosniff-typed'});"
+                   "document.body.innerHTML = '<p id=plain>a</p><p id=nosniff>b</p><p id=nosniff-typed>c</p>'; 0");
+        runUntil([&] { return eval(view, "ev.length") == "6"; }, 5000);
+        CHECK_EQ(eval(view, "ev.sort().join()"),
+                 std::string("\"css-plain load,css-strict error,css-typed load,plain load,strict error,typed load\""));
+        CHECK_EQ(eval(view, "window.sniffed.split(';').sort().join()"), std::string("\",nosniff-typed,plain\""));
+        CHECK_EQ(eval(view, "['plain', 'nosniff', 'nosniff-typed'].map(id => getComputedStyle(document.getElementById(id)).color == 'rgb(1, 2, 3)').join()"),
+                 std::string("\"true,false,true\""));
+        CHECK(reported("nosniff", base + "/sniff.js?nosniff"));
+        CHECK(reported("nosniff", base + "/sniff.css?nosniff"));
     }
     {
         // CORS: the engine does the checks, not the script of fetch. Script of the page cannot go around them.
