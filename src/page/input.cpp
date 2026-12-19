@@ -655,15 +655,15 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         const std::string value = r.value.str();
         Rect rect;
         std::uint32_t at = std::uint32_t(value.size());
-        if (field->hasTag(names::input) && !field->style->appearanceNone && !field->style->controlStyled && elementRect(*field, rect)) {
-            // The parts of the native look: the clear button of a search field, the arrows of a number field.
-            const std::string_view type = field->attribute(names::type);
+        if (field->hasTag(names::input) && field->style->fieldParts && elementRect(*field, rect)) {
+            // The parts: the clear button of a search field, the arrows of a number field.
             const LayoutBox* fb = field->box;
             const float fromRight = rect.x + rect.w - (cx + pageScrollX) - fb->border[1];
             const float fontSize = field->style->fontSize;
-            const bool clear = equalsIgnoringCase(type, "search") && !value.empty() && fromRight >= 0 &&
+            const bool clear = (field->style->fieldParts & FieldClear) && !value.empty() && fromRight >= 0 &&
                                fromRight <= fb->padding[1] + searchIconSize(fontSize);
-            const bool arrows = equalsIgnoringCase(type, "number") && fromRight >= 0 && fromRight <= 1 + std::round(fontSize * 0.75f);
+            const bool arrows = (field->style->fieldParts & FieldArrows) && fromRight >= 0 &&
+                                fromRight <= fb->padding[1] + numberArrowsWidth(fontSize);
             if ((clear || arrows) && !field->hasAttribute(names::readonly)) {
                 std::string next;
                 if (arrows) {

@@ -255,8 +255,10 @@ float textControlWidth(LayoutContext& ctx, const LayoutBox* b)
     if (b->control == Control::TextArea)
         return std::ceil(avg * float(countAttribute(e, names::cols, 20)));
     // (2px: the room of the caret.)
-    return avg * float(countAttribute(e, names::size, 20)) + 2 +
-           (font && font->metrics.maxCharWidth > 0 ? font->metrics.maxCharWidth - avg : 0);
+    // (A number field has no size attribute: the room of 20 characters.)
+    const bool number = equalsIgnoringCase(e.attribute(names::type), "number");
+    return avg * float(number ? 20 : countAttribute(e, names::size, 20)) + 2 +
+           (font && font->metrics.maxCharWidth > 0 ? font->metrics.maxCharWidth - avg : 0) + b->style->fieldWidthAdjust;
 }
 
 float textAreaHeight(LayoutContext& ctx, const LayoutBox* b)

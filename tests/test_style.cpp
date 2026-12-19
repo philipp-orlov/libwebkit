@@ -256,6 +256,33 @@ int main()
         CHECK_EQ(n.value("#a", "padding-right"), "2px");
         CHECK_EQ(n.value("#b", "padding-left"), "20px");
         CHECK_EQ(n.value("#c", "padding-left"), "1px");
+        // The parts of a search field and a number field: the glass is of the native look only; the clear button and
+        // the arrows stay in a field with the look of the page, until a rule for the part hides it.
+        Page parts("<input id=a type=search><input id=b type=search class=box><input id=c type=search class=nc>"
+                   "<input id=d type=search class=nd><input id=e type=number class=box><input id=f type=number class=ns>"
+                   "<input id=g type=search class=tf><input id=h type=text><input id=i type=search size=8>",
+                   ".box { border: 1px solid } .nc::-webkit-search-cancel-button { display: none }"
+                   " .nd::-webkit-search-decoration { -webkit-appearance: none } .ns::-webkit-inner-spin-button { appearance: none }"
+                   " .tf { appearance: textfield }");
+        const auto partsOf = [&](const char* selector) {
+            Element* e = nullptr;
+            querySelector(*parts.doc, selector, e);
+            return e && e->style ? int(e->style->fieldParts) : -1;
+        };
+        CHECK(partsOf("#a") == int(FieldGlass | FieldClear));
+        CHECK(partsOf("#b") == int(FieldClear));
+        CHECK(partsOf("#c") == int(FieldGlass));
+        CHECK(partsOf("#d") == int(FieldClear));
+        CHECK_EQ(parts.value("#d", "padding-left"), "5px");
+        CHECK(partsOf("#e") == int(FieldArrows));
+        CHECK(partsOf("#f") == 0);
+        CHECK(partsOf("#g") == 0);
+        CHECK(partsOf("#h") == 0);
+        CHECK_EQ(parts.value("#g", "appearance"), "textfield");
+        // (A search field with a size has the room of its two parts more: each as wide as the font is high.)
+        Element* sized = nullptr;
+        querySelector(*parts.doc, "#i", sized);
+        CHECK(sized && sized->style->fieldWidthAdjust == 2 * sized->style->fontSize - searchIconRoom(sized->style->fontSize));
         Element* span = nullptr;
         querySelector(*p.doc, "span", span);
         CHECK_EQ(span->style->fontFeatureText(), "kern=0");

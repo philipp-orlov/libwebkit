@@ -496,24 +496,30 @@ private:
             DisplayItem shape;
             shape.kind = DisplayItem::Kind::Rect;
             shape.x = x, shape.y = y, shape.w = b->w, shape.h = b->h;
-            const bool search = field && b->element && equalsIgnoringCase(b->element->attribute(names::type), "search");
+            const bool search = field && b->element && !s.appearanceTextfield && equalsIgnoringCase(b->element->attribute(names::type), "search");
             for (float& v : shape.radii)
                 v = search ? b->h / 2 : field ? 5 : std::min(6.f, b->h / 2);
             if (field) {
-                shape.color = s.dark ? RGBA{255, 255, 255, 64} : RGBA{0, 0, 0, 56};
-                out_.items.push_back(shape);
-                shape.x += 1, shape.y += 1, shape.w -= 2, shape.h -= 2;
+                // The line (the values of Safari): half a px of gray; around a search field 1 px of a very light gray,
+                // and none on a dark page.
+                const float line = search ? 1 : 0.5f;
+                shape.color = search ? (s.dark ? RGBA{0, 0, 0, 0} : RGBA{0, 0, 0, 12}) : s.dark ? RGBA{255, 255, 255, 64} : RGBA{0, 0, 0, 63};
+                if (shape.color.a)
+                    out_.items.push_back(shape);
+                shape.x += line, shape.y += line, shape.w -= 2 * line, shape.h -= 2 * line;
                 for (float& v : shape.radii)
-                    v = std::max(0.f, v - 1);
+                    v = std::max(0.f, v - line);
                 shape.color = s.dark ? RGBA{30, 30, 30, 255} : RGBA{255, 255, 255, 255};
             } else {
                 shape.color = s.dark ? RGBA{255, 255, 255, 63} : RGBA{0, 0, 0, 28};
             }
             out_.items.push_back(shape);
-            if (field && b->element && b->element->hasTag(names::input))
-                fieldParts(b, s, x, y, search);
+            if (s.fieldParts)
+                fieldParts(b, s, x, y);
         } else {
             boxDecorations(s, x, y, b->w, b->h, r, border, true, true, b == canvasOwner_ || b->parent == nullptr);
+            if (s.fieldParts && b->element && b->control == Control::TextField)
+                fieldParts(b, s, x, y);  // (a field with the look of the page keeps its clear button and its arrows)
         }
         if (b->listMarkerOutside && b->marker)
             marker(b, x, y);
@@ -568,32 +574,33 @@ private:
 
     /// The parts of the native look of a search field (a magnifying glass, and a button that clears a value) and of a
     /// number field (two arrows on a gray capsule).
-    void fieldParts(const LayoutBox* b, const ComputedStyle& s, float x, float y, bool search)
+    void fieldParts(const LayoutBox* b, const ComputedStyle& s, float x, float y)
     {
         const float cy = y + b->h / 2;
         const RGBA gray = s.dark ? RGBA{255, 255, 255, 150} : RGBA{0, 0, 0, 150};
-        if (search) {
-            const float size = searchIconSize(s.fontSize);
+        const float size = searchIconSize(s.fontSize);
+        DisplayItem ring;
+        ring.kind = DisplayItem::Kind::Rect;
+        if (s.fieldParts & FieldGlass) {
             // The glass: a ring and a handle.
             const float left = x + b->border[3] + b->padding[3] - searchIconRoom(s.fontSize);
             const float line = std::max(1.2f, size * 0.1f), d = size * 0.8f;
-            DisplayItem ring;
-            ring.kind = DisplayItem::Kind::Rect;
             ring.x = left, ring.y = cy - size / 2, ring.w = ring.h = d;
             for (float& v : ring.radii)
                 v = d / 2;
-            ring.color = gray;
+            const RGBA glass = s.dark ? RGBA{255, 255, 255, 230} : RGBA{0, 0, 0, 180};
+            ring.color = glass;
             out_.items.push_back(ring);
             ring.x += line, ring.y += line, ring.w = ring.h = d - 2 * line;
             ring.color = s.dark ? RGBA{30, 30, 30, 255} : RGBA{255, 255, 255, 255};
             out_.items.push_back(ring);
             const float from = d * 0.85f, to = size - line / 2;
-            strokePath({DisplayPath::Move, DisplayPath::Line}, {left + from, cy - size / 2 + from, left + to, cy - size / 2 + to}, gray, line,
+            strokePath({DisplayPath::Move, DisplayPath::Line}, {left + from, cy - size / 2 + from, left + to, cy - size / 2 + to}, glass, line,
                        left + from, cy - size / 2 + from, to - from, to - from);
-            const ElementRare* rare = b->element->rareIfExists();
-            const bool empty = rare && rare->valueDirty ? rare->value.empty() : b->element->attribute(names::value).empty();
-            if (empty)
-                return;
+        }
+        const ElementRare* rare = b->element->rareIfExists();
+        const bool empty = rare && rare->valueDirty ? rare->value.empty() : b->element->attribute(names::value).empty();
+        if ((s.fieldParts & FieldClear) && !empty) {
             // The clear button: a gray disc with a cross.
             DisplayItem disc = ring;
             disc.w = disc.h = size;
@@ -606,20 +613,30 @@ private:
             strokePath({DisplayPath::Move, DisplayPath::Line, DisplayPath::Move, DisplayPath::Line},
                        {mx - arm, cy - arm, mx + arm, cy + arm, mx - arm, cy + arm, mx + arm, cy - arm},
                        s.dark ? RGBA{30, 30, 30, 255} : RGBA{255, 255, 255, 255}, std::max(1.f, size * 0.12f), mx - arm, cy - arm, 2 * arm, 2 * arm);
-        } else if (equalsIgnoringCase(b->element->attribute(names::type), "number")) {
-            const float w = std::round(s.fontSize * 0.75f), h = std::min(b->h - 6, std::round(s.fontSize * 1.1f));
+        }
+        if (s.fieldParts & FieldArrows) {
+            // The arrows (the shapes of Safari): a light capsule at the end of the content box, a line across its
+            // middle, an arrow above the line and one below.
+            const float w = numberArrowsWidth(s.fontSize), h = std::min(b->h - 2, numberArrowsHeight(s.fontSize));
+            const float f = w / 0.955f;  // (the shapes are in parts of the capsule's width: 0.955 for the 11px font)
             DisplayItem pill;
             pill.kind = DisplayItem::Kind::Rect;
             pill.w = w, pill.h = h;
-            pill.x = x + b->w - b->border[1] - 1 - w, pill.y = cy - h / 2;
+            pill.x = x + b->w - b->border[1] - b->padding[1] - w, pill.y = cy - h / 2;
             for (float& v : pill.radii)
-                v = std::min(w, h) * 0.35f;
-            pill.color = s.dark ? RGBA{255, 255, 255, 30} : RGBA{0, 0, 0, 15};
+                v = f * 0.27f;
+            pill.color = s.dark ? RGBA{255, 255, 255, 10} : RGBA{0, 0, 0, 12};
             out_.items.push_back(pill);
-            const float mx = pill.x + w / 2, half = w * 0.28f, rise = half * 0.6f, off = h * 0.14f;
+            DisplayItem bar;
+            bar.kind = DisplayItem::Kind::Rect;
+            bar.h = std::max(1.f, std::round(f / 11));
+            bar.x = pill.x + f * 0.18f, bar.w = w - f * 0.36f, bar.y = cy - bar.h / 2;
+            bar.color = s.dark ? RGBA{255, 255, 255, 40} : RGBA{0, 0, 0, 36};
+            out_.items.push_back(bar);
+            const float mx = pill.x + w / 2, half = f * 0.27f, tip = f * 0.39f, base = f * 0.16f;
             strokePath({DisplayPath::Move, DisplayPath::Line, DisplayPath::Line, DisplayPath::Move, DisplayPath::Line, DisplayPath::Line},
-                       {mx - half, cy - off, mx, cy - off - rise, mx + half, cy - off, mx - half, cy + off, mx, cy + off + rise, mx + half, cy + off},
-                       gray, std::max(1.f, w * 0.1f), pill.x, pill.y, w, h);
+                       {mx - half, cy - base, mx, cy - tip, mx + half, cy - base, mx - half, cy + base, mx, cy + tip, mx + half, cy + base},
+                       s.dark ? RGBA{255, 255, 255, 140} : RGBA{0, 0, 0, 133}, std::max(1.f, f * 0.11f), pill.x, pill.y, w, h);
         }
     }
 

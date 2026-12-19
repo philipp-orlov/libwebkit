@@ -98,6 +98,9 @@ enum class Pseudo : std::uint8_t
     Scrollbar,  ///< ::-webkit-scrollbar
     SliderThumb,  ///< ::-webkit-slider-thumb
     SliderTrack,  ///< ::-webkit-slider-runnable-track
+    SearchCancel,      ///< ::-webkit-search-cancel-button
+    SearchDecoration,  ///< ::-webkit-search-decoration
+    SpinButton,        ///< ::-webkit-inner-spin-button
     Slotted,  ///< ::slotted(S): the selector matches the slot, `Selector::slotted` the element in it
     Part,     ///< ::part(names): the selector matches the host, `Selector::parts` the part names of the element
 };

@@ -2299,6 +2299,7 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     case P::CounterReset:
     case P::Appearance:
         s.appearanceNone = keyword(t, n, {"none"}) == 0;
+        s.appearanceTextfield = keyword(t, n, {"textfield"}) == 0;
         return true;
     case P::CounterIncrement:
     case P::Resize:
@@ -2643,7 +2644,10 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::Filter:
     case P::ClipPath: d.hasFilterOrClip = s.hasFilterOrClip; break;
     case P::Clip: d.clipEmpty = s.clipEmpty; break;
-    case P::Appearance: d.appearanceNone = s.appearanceNone; break;
+    case P::Appearance:
+        d.appearanceNone = s.appearanceNone;
+        d.appearanceTextfield = s.appearanceTextfield;
+        break;
     default: break;
     }
 }
@@ -3137,7 +3141,7 @@ struct StyleResolver::Impl
 
     // Per element; kept to reuse their memory.
     std::vector<const RuleRef*> matched;
-    std::vector<const RuleRef*> before, after, placeholder, scrollbar, thumb, track;
+    std::vector<const RuleRef*> before, after, placeholder, scrollbar, thumb, track, cancel, decoration, spin;
     std::vector<Applied> applied;
     std::vector<const RuleRef*> importantRules;
     std::size_t normalEnd = 0;  ///< where the important declarations start in `applied`
@@ -3453,6 +3457,9 @@ struct StyleResolver::Impl
         placeholder.clear();
         scrollbar.clear();
         thumb.clear();
+        cancel.clear();
+        decoration.clear();
+        spin.clear();
         track.clear();
         // The rules of the element's tree: the document's, or those of the shadow tree it is in.
         const RuleSet* own = &author;
@@ -3478,6 +3485,9 @@ struct StyleResolver::Impl
                 case css::Pseudo::Scrollbar: into = &scrollbar; break;
                 case css::Pseudo::SliderThumb: into = &thumb; break;
                 case css::Pseudo::SliderTrack: into = &track; break;
+                case css::Pseudo::SearchCancel: into = &cancel; break;
+                case css::Pseudo::SearchDecoration: into = &decoration; break;
+                case css::Pseudo::SpinButton: into = &spin; break;
                 default: break;
                 }
                 if (into && (!r.multi || std::none_of(into->begin(), into->end(), [&](const RuleRef* m) { return m->order == r.order; })))
@@ -4165,7 +4175,7 @@ struct StyleResolver::Impl
             static const char* const notText[] = {"submit", "button", "reset", "checkbox", "radio", "range", "color", "file", "image", "hidden"};
             const bool textField = element.hasTag(names::input) &&
                                    std::none_of(std::begin(notText), std::end(notText), [&](const char* t) { return equalsIgnoringCase(type, t); });
-            if (s->controlStyled && (textField || element.hasTag(names::textarea)))
+            if ((s->controlStyled || (s->appearanceNone && textField)) && (textField || element.hasTag(names::textarea)))
                 for (int side = 0; side < 4; ++side)
                     if (const Applied* a = winner[std::size_t(PropertyId::PaddingTop) + std::size_t(side)]; a && a->base == browser)
                         s->padding[side] = Length::fixed(textField ? 1 : 2);
@@ -4209,15 +4219,6 @@ struct StyleResolver::Impl
             s.lineHeightFactor = 0;
             if (s.controlStyled && !(s.minHeight.isFixed() && s.minHeight.px > 18))
                 s.minHeight = Length::fixed(18);
-        }
-        // The native look of a search field has a magnifying glass before its text; that of a number field has its
-        // arrows in half of the padding on the right.
-        if (!pseudo && element.isHtml() && element.hasTag(names::input) && !s.appearanceNone && !s.controlStyled) {
-            const std::string_view type = element.attribute(names::type);
-            if (equalsIgnoringCase(type, "search") && s.padding[3].isFixed())
-                s.padding[3] = Length::fixed(s.padding[3].px + searchIconRoom(s.fontSize));
-            else if (equalsIgnoringCase(type, "number") && s.padding[1].isFixed())
-                s.padding[1] = Length::fixed(std::floor(s.padding[1].px / 2));
         }
         // -webkit-box with -webkit-line-clamp: a block, the vertical box whose lines the clamp counts.
         if (s.webkitBox && s.lineClamp > 0)
@@ -4401,6 +4402,43 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
         std::vector<const RuleRef*> rules = m.placeholder;
         m.sortRules(rules);
         element.rare().placeholderStyle = m.compute(element, style, rules, nullptr, nullptr, true);
+    }
+    // The parts of a search field and of a number field. The glass belongs to the native look and takes room before the
+    // text; the native look of a number field has half of the padding on the right. Both are as wide as a text field.
+    if (element.isHtml() && element.hasTag(names::input)) {
+        const std::string_view type = element.attribute(names::type);
+        const bool search = equalsIgnoringCase(type, "search"), number = equalsIgnoringCase(type, "number");
+        if (search || number) {
+            const auto hidden = [&](std::vector<const RuleRef*> rules) {
+                if (rules.empty())
+                    return false;
+                m.sortRules(rules);
+                const ComputedStyle* part = m.compute(element, style, rules, nullptr, nullptr, true);
+                return part->display == Display::None || part->appearanceNone;
+            };
+            const bool native = !style->appearanceNone && !style->controlStyled;
+            const bool noCancel = hidden(m.cancel), noDecoration = hidden(m.decoration), noSpin = hidden(m.spin);
+            if (search && !style->appearanceTextfield)
+                style->fieldParts = std::uint8_t((noCancel ? 0 : FieldClear) | (native && !noDecoration ? FieldGlass : 0));
+            if (number && !noSpin)
+                style->fieldParts = FieldArrows;
+            // (Safari: a search field with a size attribute has the room of its parts more than a text field of that
+            // size; without the attribute it is as wide as a text field.)
+            const float f = style->fontSize;
+            std::string_view size = trimSpace(element.attribute(names::size));
+            if (search && !size.empty() && std::all_of(size.begin(), size.end(), isAsciiDigit) && size.find_first_not_of('0') != size.npos)
+                style->fieldWidthAdjust = ((style->fieldParts & FieldClear) ? f : 0) + ((style->fieldParts & FieldGlass) ? f : 0);
+            if ((style->fieldParts & FieldGlass) && style->padding[3].isFixed()) {
+                const float room = searchIconRoom(f);
+                style->padding[3] = Length::fixed(style->padding[3].px + room);
+                style->fieldWidthAdjust -= room;
+            }
+            if (number && native && style->padding[1].isFixed()) {
+                const float all = style->padding[1].px;
+                style->padding[1] = Length::fixed(std::floor(all / 2));
+                style->fieldWidthAdjust += all - std::floor(all / 2);
+            }
+        }
     }
     // The parts of a range field (the lists are copied: compute reuses them).
     if (!m.thumb.empty() || !m.track.empty()) {
@@ -5365,7 +5403,7 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
         static const char* n[] = {"normal", "break-all", "keep-all"};
         return n[int(s.wordBreak)];
     }
-    case P::Appearance: return s.appearanceNone ? "none" : "auto";
+    case P::Appearance: return s.appearanceNone ? "none" : s.appearanceTextfield ? "textfield" : "auto";
     case P::OutlineOffset: return px(s.outlineOffset);
     case P::BorderCollapse: return s.borderCollapse ? "collapse" : "separate";
     case P::TextBoxTrim: {

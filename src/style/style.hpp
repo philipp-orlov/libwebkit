@@ -59,6 +59,12 @@ enum class BoxSizing : std::uint8_t { ContentBox, BorderBox };
 /// glass takes before the text (Safari: 11px and 15px for the 11px font of a field, 21px and 33px for 24px).
 inline float searchIconSize(float fontSize) { return std::round(0.77f * fontSize + 2.5f); }
 inline float searchIconRoom(float fontSize) { return std::round(1.385f * fontSize); }
+/// The arrows of a number field: the width and the height of their capsule (Safari: 10.5px and 13px for the 11px font
+/// of a field, 17px and 21px for 20px).
+inline float numberArrowsWidth(float fontSize) { return 0.72f * fontSize + 2.6f; }
+inline float numberArrowsHeight(float fontSize) { return 0.89f * fontSize + 3.2f; }
+/// The parts that a search field or a number field shows (ComputedStyle::fieldParts).
+enum : std::uint8_t { FieldGlass = 1, FieldClear = 2, FieldArrows = 4 };
 enum class Overflow : std::uint8_t { Visible, Hidden, Clip, Scroll, Auto };
 enum class Visibility : std::uint8_t { Visible, Hidden, Collapse };
 enum class BorderStyle : std::uint8_t { None, Hidden, Dotted, Dashed, Solid, Double, Groove, Ridge, Inset, Outset, Auto };
@@ -470,6 +476,12 @@ struct ComputedStyle
     bool isLink = false;  ///< an <a href> or inside one (for the pointer and the status text)
     bool hasFilterOrClip = false;
     bool appearanceNone = false;  ///< appearance: none: a control draws no parts of its own (the arrow of a select)
+    bool appearanceTextfield = false;  ///< appearance: textfield: a search field is a plain text field
+    /// An <input> of the type search or number: its parts (FieldGlass: only in the native look; the page hides a part
+    /// with display: none or appearance: none on ::-webkit-search-decoration, ::-webkit-search-cancel-button and
+    /// ::-webkit-inner-spin-button), and what its width without a CSS width gets more than its characters need.
+    std::uint8_t fieldParts = 0;
+    float fieldWidthAdjust = 0;
     std::uint16_t listRows = 0;   ///< a <select> that is a list box (multiple, or a size above 1): the rows it shows; else 0
     bool controlStyled = false;   ///< the page gave the form control a background or a border: it has no native look
     bool clipEmpty = false;  ///< clip: rect() without an area: an absolutely positioned box does not show
