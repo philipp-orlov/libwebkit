@@ -137,7 +137,8 @@ elseif(WIN32)
         src/platform/windows/platform_windows.cpp
         src/platform/windows/draw_windows.cpp
         src/platform/windows/canvas_windows.cpp
-        src/platform/windows/view_windows.cpp)
+        src/platform/windows/view_windows.cpp
+        src/platform/windows/media_windows.cpp)
 else()
     list(APPEND WEBKIT_SOURCES src/platform/linux/platform_linux.cpp)
 endif()
@@ -157,7 +158,7 @@ if(APPLE)
         "-framework ImageIO" "-framework QuartzCore" "-framework IOSurface" "-framework AVFoundation" "-framework CoreMedia"
         "-framework CoreVideo" "-framework VideoToolbox")
 elseif(WIN32)
-    target_link_libraries(webkit PUBLIC d2d1 d3d11 dxgi dxguid dwrite windowscodecs ole32 user32 comctl32 imm32)
+    target_link_libraries(webkit PUBLIC d2d1 d3d11 dxgi dxguid dwrite windowscodecs ole32 oleaut32 user32 comctl32 imm32 mfuuid)
 endif()
 
 if(WEBKIT_BUILD_TESTS AND BUILD_TESTING)

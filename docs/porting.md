@@ -31,7 +31,7 @@ The headless platform (`src/platform/headless.cpp`) has fixed font metrics: a ch
 4. `render`: draw a `DisplayList` (`include/webkit/display_list.hpp`) into an RGBA `Bitmap`. `WebView::takeSnapshot` uses it.
 5. `genericFamily`: the font family of `serif`, `sans-serif`, `monospace`, `cursive`, `fantasy` and `system-ui`.
 6. `createCanvas` (optional): give the pixels of a `<canvas>` and draw paths, text and images on them (`Canvas` in `platform.hpp`). The default gives null: the 2D context keeps its state but draws nothing. `MacCanvas` in `platform_mac.mm` is an example on Core Graphics.
-7. `createMediaPlayer` and `canPlayMedia` (optional): give a player for the file of a `<video>` or an `<audio>` element (`MediaPlayer` in `platform.hpp`). The player loads the file and plays the sound. The page reads its state and its frame on a timer (`src/page/media.cpp`); the player makes no calls into the engine. The default gives null: the elements have no source that plays. `media_mac.mm` is an example on AVFoundation.
+7. `createMediaPlayer` and `canPlayMedia` (optional): give a player for the file of a `<video>` or an `<audio>` element (`MediaPlayer` in `platform.hpp`). The player loads the file and plays the sound. The page reads its state and its frame on a timer (`src/page/media.cpp`); the player makes no calls into the engine. The default gives null: the elements have no source that plays. `media_mac.mm` is an example on AVFoundation, `media_windows.cpp` one on the media engine of Media Foundation.
 8. `dateFormat` (optional): set this member from the user's region. It gives the formats of date and time fields (`DateFormat` in `platform.hpp`). The default is the format of the United States.
 9. `defaultPlatform()`: return the platform of the port.
 

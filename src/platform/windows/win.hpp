@@ -186,6 +186,10 @@ bool readPixels(ID2D1DeviceContext* context, ID2D1Bitmap1* bitmap, UINT32 x, UIN
 /// The Windows canvas (canvas_windows.cpp).
 std::unique_ptr<Canvas> createCanvas(int width, int height);
 
+/// Video and audio (media_windows.cpp): Platform::createMediaPlayer and Platform::canPlayMedia.
+std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url);
+std::string canPlayMedia(std::string_view type);
+
 /// The main thread runs a task or a timer of the run loop now.
 bool runLoopBusy();
 

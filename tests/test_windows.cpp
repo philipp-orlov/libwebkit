@@ -461,6 +461,69 @@ int main()
         CHECK_EQ(pixel(canvasShot, 280, 152), "255,255,255");
     }
 
+    // A video: Media Foundation loads the file (2 s, 160 x 120: red for 1 s, then blue). The element takes the size and
+    // the duration, plays to the end with its events, and the snapshot shows the frame of the time.
+    {
+        WebView videoView(cfg);
+        Done videoDone;
+        videoView.navigationDelegate = &videoDone;
+        videoView.setFrame(200, 150);
+        videoView.loadHTMLString(
+            "<body style='margin:0;background:#fff'><video id=v muted src='file:///" WEBKIT_TEST_DATA "/red-blue.mp4'></video><script>"
+            "const v = document.getElementById('v'); window.log = [];"
+            "for (const t of ['loadedmetadata', 'canplay', 'play', 'playing', 'seeked', 'pause', 'ended']) v.addEventListener(t, () => log.push(t));"
+            "</script>",
+            "about:blank");
+        runUntil(win.runLoop(), [&] { return videoDone.finished; });
+        auto eval = [&](const char* js) {
+            std::string out;
+            videoView.evaluateJavaScript(js, [&](const std::string& result, const Error* error) {
+                out = error ? "error: " + error->description : result;
+            });
+            runUntil(win.runLoop(), [&] { return !out.empty(); });
+            return out;
+        };
+        auto shot = [&](int x, int y) {
+            platform::Bitmap bitmap;
+            videoView.takeSnapshot(whole, [&](const platform::Bitmap* b, const Error*) {
+                if (b)
+                    bitmap = *b;
+            });
+            // (The codec does not keep the colors to the last bit: which of red and blue is the strong one.)
+            if (bitmap.width != 400)
+                return std::string("no picture");
+            const std::uint8_t* p = &bitmap.pixels[(std::size_t(y) * std::size_t(bitmap.width) + std::size_t(x)) * 4];
+            return std::string(p[0] > 180 && p[2] < 80 ? "red" : p[2] > 180 && p[0] < 80 ? "blue" : p[0] > 240 && p[2] > 240 ? "white" : "other");
+        };
+        runUntil(win.runLoop(), [&] { return eval("v.readyState") == "4"; });
+        CHECK_EQ(eval("[v.readyState, v.duration, v.videoWidth, v.videoHeight, v.offsetWidth, v.offsetHeight, v.paused, v.canPlayType('video/mp4'),"
+                      " v.canPlayType('video/x-none'), v.seekable.length].join()"),
+                 "\"4,2,160,120,160,120,true,maybe,,1\"");
+        runUntil(win.runLoop(), [&] { return shot(100, 100) == "red"; });
+        CHECK_EQ(shot(100, 100), "red");    // the first frame
+        CHECK_EQ(shot(360, 100), "white");  // the page next to the video
+        // A move in time while the video does not play shows the frame of that time.
+        eval("v.currentTime = 1.5; 0");
+        runUntil(win.runLoop(), [&] { return shot(100, 100) == "blue"; });
+        CHECK_EQ(shot(100, 100), "blue");
+        CHECK_EQ(eval("[v.currentTime, v.paused, v.seeking].join()"), "\"1.5,true,false\"");
+        eval("v.currentTime = 0; v.play().then(() => log.push('promise')); 0");
+        runUntil(win.runLoop(), [&] { return eval("v.ended") == "true"; });
+        CHECK_EQ(eval("[v.ended, v.paused, v.currentTime].join()"), "\"true,true,2\"");
+        CHECK_EQ(eval("log.join()"), "\"loadedmetadata,canplay,seeked,promise,play,playing,seeked,pause,ended\"");
+        CHECK_EQ(shot(100, 100), "blue");  // the last frame
+        // A canvas draws the frame of a video.
+        CHECK_EQ(eval("const c = document.createElement('canvas'); c.width = c.height = 10; const x = c.getContext('2d');"
+                      " x.drawImage(v, 0, 0, 10, 10); const d = x.getImageData(5, 5, 1, 1).data; d[2] > 180 && d[0] < 80"),
+                 "true");
+        // A file that is no video: the error event, and play() fails.
+        CHECK_EQ(eval("window.bad = ''; const a = new Audio('file:///C:/Windows/win.ini');"
+                      " a.onerror = () => { bad += 'error' + a.error.code; }; a.play().then(() => { bad += ' played'; }, e => { bad += ' ' + e.name; }); 0"),
+                 "0");
+        runUntil(win.runLoop(), [&] { return eval("bad").find("Error") != std::string::npos; });
+        CHECK_EQ(eval("bad"), "\"error4 NotSupportedError\"");
+    }
+
     // The keys of a text field as on Windows: Control moves and deletes by words, Control+Home goes to the start.
     WebView fieldView(cfg);
     Done fieldDone;

@@ -44,13 +44,16 @@ void Graphics::createDevices()
                                                 D3D_FEATURE_LEVEL_9_1};
     const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     const UINT count = UINT(std::size(kLevels));
+    // (Video support: Media Foundation decodes video on the device. A device without it still draws.)
+    const auto create = [&](D3D_DRIVER_TYPE type) {
+        return SUCCEEDED(D3D11CreateDevice(nullptr, type, nullptr, flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, kLevels, count, D3D11_SDK_VERSION,
+                                           d3d.GetAddressOf(), nullptr, nullptr)) ||
+               SUCCEEDED(D3D11CreateDevice(nullptr, type, nullptr, flags, kLevels, count, D3D11_SDK_VERSION, d3d.GetAddressOf(), nullptr, nullptr));
+    };
     // (WEBKIT_WARP: the software rasterizer, for tests that must not depend on the GPU.)
-    hardware = !GetEnvironmentVariableW(L"WEBKIT_WARP", nullptr, 0) &&
-               SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, kLevels, count, D3D11_SDK_VERSION,
-                                           d3d.GetAddressOf(), nullptr, nullptr));
+    hardware = !GetEnvironmentVariableW(L"WEBKIT_WARP", nullptr, 0) && create(D3D_DRIVER_TYPE_HARDWARE);
     if (!hardware)
-        D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, kLevels, count, D3D11_SDK_VERSION, d3d.GetAddressOf(), nullptr,
-                          nullptr);
+        create(D3D_DRIVER_TYPE_WARP);
     if (!d3d || FAILED(d3d.As(&dxgi)) || !factory)
         return;
     factory->CreateDevice(dxgi.Get(), device.GetAddressOf());
@@ -1149,6 +1152,14 @@ public:
     bool scrollbarsAlwaysShow() override { return true; }
 
     std::unique_ptr<Canvas> createCanvas(int width, int height) override { return win::createCanvas(width, height); }
+
+    std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url,
+                                                   const std::vector<std::pair<std::string, std::string>>& headers) override
+    {
+        (void)headers;  // (the media engine makes its own requests)
+        return win::createMediaPlayer(url);
+    }
+    std::string canPlayMedia(std::string_view type) override { return win::canPlayMedia(type); }
 
     WinRunLoop& loop() { return loop_; }
 
