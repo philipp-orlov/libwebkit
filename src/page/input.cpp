@@ -934,9 +934,12 @@ void Page::activate(Element& element, int modifiers)
         if (!e->isHtml())
             continue;
         if ((e->hasTag(names::a) || e->hasTag(names::area)) && e->hasAttribute(names::href)) {
-            if (e->hasAttribute(names::download))
-                return;
             const Url url = doc_->completeUrl(e->attribute(names::href));
+            if (e->hasAttribute(names::download) && (url.origin() == doc_->url.origin() || url.scheme == "data" || url.scheme == "blob")) {
+                // The download attribute: same origin only (for another origin the link navigates, as without it).
+                downloadLink(url, std::string(e->attribute(names::download)), e);
+                return;
+            }
             const std::string target(e->attribute(names::target));
             if ((modifiers & ModifierMeta) || equalsIgnoringCase(target, "_blank")) {
                 openWindow(url, "_blank");

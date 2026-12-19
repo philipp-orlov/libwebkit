@@ -18,6 +18,7 @@
 
 #include "net/hsts.hpp"
 #include "page/csp.hpp"
+#include "page/download.hpp"
 #include "page/page.hpp"
 #include "paint/painter.hpp"
 #include "webkit/webkit.hpp"
@@ -195,6 +196,25 @@ int main()
         c.setCookie(o).text("<title>set</title>", "text/html");
     });
     server.onGet("/download", [](http::HttpContext& c) { c.text("PK\x03\x04", "application/zip"); });
+    // Downloads: a file of 3 MiB, a file that never ends (the test cancels it), a page with a link that downloads.
+    static const std::string bigFile = [] {
+        std::string s(3 << 20, '\0');
+        for (std::size_t i = 0; i < s.size(); ++i)
+            s[i] = char('a' + i % 26);
+        return s;
+    }();
+    server.onGet("/file.bin", [](http::HttpContext& c) {
+        c.header("Content-Disposition", "attachment; filename=\"file.bin\"").bytes(bigFile.data(), bigFile.size(), "application/octet-stream");
+    });
+    static std::shared_ptr<http::StreamingConnection> endless;
+    server.onStream("/endless", [](http::HttpContext& c, std::shared_ptr<http::StreamingConnection> connection) {
+        c.response().setHeader("Content-Type", "application/octet-stream");
+        endless = connection;  // (kept open: the body never ends)
+        connection->post([connection] { connection->write("abc", 3); });
+    });
+    server.onGet("/dl-link", [](http::HttpContext& c) {
+        c.text("<title>Link</title><a id=a href=/second download=saved.html>save</a>", "text/html");
+    });
     server.onGet("/modules", [](http::HttpContext& c) {
         c.text("<title>Modules</title><script type=importmap>{\"imports\": {\"lib\": \"/m/lib.js\", \"pkg/\": \"/m/pkg/\"},"
                " \"scopes\": {\"/m/pkg/\": {\"lib\": \"/m/lib2.js\"}}}</script>"
@@ -1794,6 +1814,92 @@ int main()
         CHECK(sources.size() == 2 && sources[0] == "'self'" && sources[1] == "https://x.test");
         CHECK(!csp::directive("default-src 'self'", "frame-ancestors", sources));
         CHECK(csp::directive("frame-ancestors", "frame-ancestors", sources) && sources.empty());
+    }
+    {
+        // Downloads (P7.1): the engine writes the file as it comes, first as <name>.download, with progress. A cancel
+        // deletes the file. A link with the download attribute downloads what the page could show, with that name.
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("webkit-test-downloads-" + std::to_string(::getpid()));
+        std::filesystem::create_directories(folder);
+        struct Downloads final : NavigationDelegate
+        {
+            std::filesystem::path folder;
+            std::vector<std::shared_ptr<Download>> all;
+            std::vector<std::string> log;
+            int progress = 0;
+            int finished = 0;
+            void didStartDownload(WebView&, std::shared_ptr<Download> d) override
+            {
+                all.push_back(d);
+                const std::string name = d->suggestedFilename().empty() ? "dl" + std::to_string(all.size()) : d->suggestedFilename();
+                log.push_back("start " + std::to_string(d->expectedLength()) + " " + name + " " + d->response().url.substr(d->response().url.rfind('/')));
+                d->onProgress = [this](Download&) { ++progress; };
+                d->onFinish = [this](Download& x, const Error* e) {
+                    log.push_back(e ? "fail " + e->description : "done " + std::to_string(x.receivedLength()));
+                    ++finished;
+                };
+                CHECK(d->setDestination((folder / name).string()));
+            }
+            void didFailProvisionalNavigation(WebView&, const Navigation&, const Error&) override { ++finished; }
+        };
+        // File names of Content-Disposition: filename* (RFC 5987) goes first; no folders.
+        CHECK_EQ(dispositionFilename("attachment; filename=\"a b.txt\""), std::string("a b.txt"));
+        CHECK_EQ(dispositionFilename("attachment; filename=plain.zip; size=3"), std::string("plain.zip"));
+        CHECK_EQ(dispositionFilename("attachment; filename=\"x.pdf\"; filename*=UTF-8''%E2%82%AC%20rates.pdf"), std::string("\xe2\x82\xac rates.pdf"));
+        CHECK_EQ(dispositionFilename("attachment; filename*=iso-8859-1'en'%A3.txt"), std::string("\xc2\xa3.txt"));
+        CHECK_EQ(dispositionFilename("attachment; filename=\"../../etc/passwd\""), std::string("passwd"));
+        CHECK_EQ(dispositionFilename("attachment; filename=\"..\""), std::string());
+        CHECK_EQ(dispositionFilename("inline"), std::string());
+        Downloads dl;
+        dl.folder = folder;
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        view.navigationDelegate = &dl;
+        auto fileSize = [&](const char* name) {
+            std::error_code ec;
+            const auto n = std::filesystem::file_size(folder / name, ec);
+            return ec ? std::string("none") : std::to_string(n);
+        };
+        view.load(URLRequest(base + "/file.bin"));
+        runUntil([&] { return dl.finished == 2; }, 10000);  // (the navigation fails, the download ends)
+        CHECK_EQ(dl.log.size() == 2 ? dl.log[0] + "|" + dl.log[1] : std::string("log: ") + std::to_string(dl.log.size()),
+                 std::string("start 3145728 file.bin /file.bin|done 3145728"));
+        CHECK_EQ(fileSize("file.bin") + " " + fileSize("file.bin.download"), std::string("3145728 none"));
+        CHECK(dl.progress > 0);
+        // A body that does not end: the file grows as <name>.download, and a cancel deletes it.
+        view.load(URLRequest(base + "/endless"));
+        runUntil([&] { return dl.all.size() == 2 && dl.all[1]->receivedLength() >= 3; }, 5000);
+        CHECK_EQ(fileSize("dl2.download"), std::string("3"));
+        dl.all[1]->cancel();
+        runUntil([&] { return dl.log.size() == 4; }, 5000);
+        CHECK_EQ(dl.log.size() == 4 ? dl.log[3] : std::string("no end"), std::string("fail canceled"));
+        CHECK_EQ(fileSize("dl2") + " " + fileSize("dl2.download"), std::string("none none"));
+        // The download goes on when its view closes.
+        {
+            WebView other(cfg);
+            other.navigationDelegate = &dl;
+            other.load(URLRequest(base + "/endless"));
+            runUntil([&] { return dl.all.size() == 3; }, 5000);
+        }
+        CHECK(dl.all.size() == 3);
+        if (dl.all.size() == 3) {
+            runUntil([&] { return dl.all[2]->receivedLength() >= 3; }, 5000);
+            CHECK_EQ(fileSize("dl3.download"), std::string("3"));
+            dl.all[2]->cancel();
+            CHECK_EQ(fileSize("dl3.download"), std::string("none"));
+        }
+        dl.log.resize(4);  // (drops the two lines of the third download)
+        // <a download>: the page stays, the file has the name of the attribute.
+        dl.finished = 0;
+        view.load(URLRequest(base + "/dl-link"));
+        runUntil([&] { return dl.finished == 1; });
+        view.evaluateJavaScript("document.getElementById('a').click()", nullptr);
+        runUntil([&] { return dl.log.size() == 6; }, 5000);
+        CHECK(dl.log.size() == 6 && dl.log[4].find(" saved.html /second") != std::string::npos && dl.log[5].rfind("done ", 0) == 0);
+        CHECK(fileSize("saved.html") != "none");
+        CHECK_EQ(view.url(), base + "/dl-link");
+        std::filesystem::remove_all(folder);
     }
     {
         // Script levels: JavaScript, the JIT and WebAssembly can be off, for all pages or for the site of a top page.

@@ -338,6 +338,7 @@ private:
     /// A click on `target`, and its activation unless a listener cancels it.
     void click(Element& target, float x, float y, int detail, int modifiers, bool trusted = true);
     void activate(Element& element, int modifiers);
+    void downloadLink(const Url& url, const std::string& name, Element* link);  ///< a link with the download attribute
     bool editKey(Element& field, const KeyEventInfo& key);
     void insertIntoField(Element& field, const std::string& text, const char* inputType);
     void fireInput(Element& field, const char* inputType, const std::string& data);

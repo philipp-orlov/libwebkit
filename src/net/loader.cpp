@@ -383,6 +383,7 @@ struct Exchange
     std::string encoding;
     int redirects = 0;
     std::function<void(ResourceResponse&&)> done;
+    std::shared_ptr<BodyStream> stream;  ///< the body goes here (streamIf), and done has run
 };
 
 }  // namespace
@@ -395,9 +396,11 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
     pending->emplace(id, std::move(done));
     platform::RunLoop& mainLoop = main_;
     // `finish` runs on the main loop: it drops canceled loads.
-    auto finish = [alive, pending, id, blocked = trackerBlocked_](ResourceResponse&& r) {
+    auto finish = [this, alive, pending, id, blocked = trackerBlocked_](ResourceResponse&& r) {
         if (!*alive)
             return;
+        if (r.stream)
+            r.streamKeep = net_;  // (here, on the main thread: the network thread must not be the last to hold it)
         auto it = pending->find(id);
         if (it == pending->end())
             return;
@@ -498,12 +501,13 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
     ex->request = std::move(request);
     ex->done = std::move(done);
     Network* network = net_.get();
+    platform::RunLoop* mainLoop = &main_;
     CookieJar* cookies = &cookies_;
     HstsList* hsts = hsts_;
     const std::string userAgent = userAgent_;
     // One hop: send the request, then follow a redirect or finish.
     auto send = std::make_shared<std::function<void()>>();
-    *send = [ex, network, cookies, hsts, userAgent, send]() {
+    *send = [ex, network, mainLoop, cookies, hsts, userAgent, send]() {
         if (Url& to = ex->request.url; hsts && to.scheme == "http" && hsts->has(to.host, std::time(nullptr))) {
             // HSTS: the host said that requests to it must use https.
             to.scheme = "https";
@@ -584,7 +588,7 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
         ex->response.body.clear();
         ex->response.headers.clear();
         http::ClientHandlers handlers;
-        handlers.onHead = [ex, cookies, hsts, context](http::ClientResponseHead&& head) {
+        handlers.onHead = [ex, cookies, hsts, context, network, mainLoop](http::ClientResponseHead&& head) {
             ResourceResponse& r = ex->response;
             r.status = head.status;
             r.statusText = std::move(head.reason);
@@ -593,6 +597,7 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
             r.tlsVersion = std::move(head.tlsInfo.version);
             r.tlsIssuer = std::move(head.tlsInfo.issuer);
             ex->encoding.clear();
+            ex->stream = nullptr;
             for (const auto& h : r.headers) {
                 if (ex->request.credentials && equalsIgnoringCase(h.first, "set-cookie"))
                     cookies->set(ex->request.url, h.second, context);
@@ -603,13 +608,39 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
                 else if (equalsIgnoringCase(h.first, "content-type"))
                     splitContentType(h.second, r.mimeType, r.charset);
             }
+            // A body that the page does not keep (a download): the response goes now, the body to a stream. Not for a
+            // redirect, and not with a content encoding (the body is decoded whole).
+            const int s = r.status;
+            const bool redirect = (s == 301 || s == 302 || s == 303 || s == 307 || s == 308) && !r.header("location").empty() &&
+                                  ex->redirects < kMaxRedirects;
+            if (!redirect && ex->request.streamIf && (ex->encoding.empty() || equalsIgnoringCase(ex->encoding, "identity")) &&
+                ex->request.streamIf(r)) {
+                ex->stream = std::make_shared<BodyStream>(*mainLoop);
+                ex->stream->stopTransfer = [network, id = ex->id] {
+                    network->loop.post([network, id] {
+                        auto it = network->active.find(id);
+                        if (it != network->active.end())
+                            network->client->cancel(it->second);
+                    });
+                };
+                ResourceResponse head = r;
+                head.stream = ex->stream;
+                ex->done(std::move(head));
+            }
         };
         handlers.onBody = [ex](std::string_view chunk) {
-            if (ex->response.body.size() + chunk.size() <= kMaxBody)
+            if (ex->stream)
+                ex->stream->write(chunk);
+            else if (ex->response.body.size() + chunk.size() <= kMaxBody)
                 ex->response.body.append(chunk);
         };
         handlers.onEnd = [ex, network, send]() {
             network->active.erase(ex->id);
+            if (ex->stream) {
+                ex->stream->end(std::string());
+                *send = nullptr;
+                return;
+            }
             ResourceResponse& r = ex->response;
             const int s = r.status;
             const std::string location = r.header("location");
@@ -660,6 +691,11 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
         };
         handlers.onError = [ex, network, send](int, std::string message) {
             network->active.erase(ex->id);
+            if (ex->stream) {
+                ex->stream->end(message.empty() ? std::string("The network connection was lost.") : message);
+                *send = nullptr;
+                return;
+            }
             ResourceResponse& r = ex->response;
             r.url = ex->request.url;
             r.status = 0;
@@ -800,6 +836,127 @@ void Loader::closeWebSocket(std::uint64_t id, int code, std::string reason)
         auto it = network->sockets.find(id);
         if (it != network->sockets.end())
             network->client->webSocketClose(it->second, code, reason);
+    });
+}
+
+// ------------------------------------------------------------------------------------------- body stream ---
+
+BodyStream::~BodyStream()
+{
+    if (file_)
+        std::fclose(file_);
+}
+
+bool BodyStream::setFile(const std::string& path)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (file_ || canceled_)
+        return false;
+    file_ = std::fopen(path.c_str(), "wb");
+    if (!file_)
+        return false;
+    if (!pending_.empty() && (std::fwrite(pending_.data(), 1, pending_.size(), file_) != pending_.size() || std::fflush(file_) != 0) &&
+        !ended_) {
+        ended_ = true;
+        error_ = "The file cannot be written.";
+    }
+    std::string().swap(pending_);
+    if (ended_) {
+        std::fclose(file_);
+        file_ = nullptr;
+    }
+    return true;
+}
+
+void BodyStream::cancel()
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (canceled_ || (ended_ && error_.empty()))
+            return;
+        canceled_ = ended_ = true;
+        error_ = "cancelled";
+        if (file_) {
+            std::fclose(file_);
+            file_ = nullptr;
+        }
+        std::string().swap(pending_);
+    }
+    if (stopTransfer)
+        stopTransfer();
+}
+
+bool BodyStream::ended(std::string* error) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (error)
+        *error = error_;
+    return ended_;
+}
+
+void BodyStream::write(std::string_view chunk)
+{
+    bool failed = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (ended_)
+            return;
+        received_ += std::int64_t(chunk.size());
+        if (file_) {
+            failed = std::fwrite(chunk.data(), 1, chunk.size(), file_) != chunk.size() || std::fflush(file_) != 0;
+        } else if (pending_.size() + chunk.size() > kMaxBody) {
+            failed = true;  // (no file named for it: it does not stay in memory)
+        } else {
+            pending_.append(chunk);
+        }
+        if (failed) {
+            ended_ = true;
+            error_ = "The file cannot be written.";
+            if (file_) {
+                std::fclose(file_);
+                file_ = nullptr;
+            }
+        }
+    }
+    if (failed && stopTransfer)
+        stopTransfer();
+    notify(failed);
+}
+
+void BodyStream::end(std::string error)
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (ended_)
+            return;
+        ended_ = true;
+        error_ = std::move(error);
+        if (file_) {
+            if (std::fclose(file_) != 0 && error_.empty())
+                error_ = "The file cannot be written.";
+            file_ = nullptr;
+        }
+    }
+    notify(true);
+}
+
+void BodyStream::notify(bool now)
+{
+    const auto t = std::chrono::steady_clock::now();
+    if (!now && t - lastNotice_ < std::chrono::milliseconds(100))
+        return;
+    lastNotice_ = t;
+    main_.post([weak = weak_from_this()] {
+        std::shared_ptr<BodyStream> s = weak.lock();
+        if (!s)
+            return;
+        {
+            std::lock_guard<std::mutex> lock(s->mutex_);
+            if (s->canceled_)
+                return;
+        }
+        if (s->onChange)
+            s->onChange();
     });
 }
 

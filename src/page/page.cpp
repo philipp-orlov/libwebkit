@@ -20,6 +20,7 @@
 #include "net/public_suffix.hpp"
 #include "net/tracking_params.hpp"
 #include "page/csp.hpp"
+#include "page/download.hpp"
 #include "paint/painter.hpp"
 #include "style/resolver.hpp"
 #include "svg/svg.hpp"
@@ -453,6 +454,42 @@ bool Page::sameDocumentNavigation(const Url& url, NavigationType type, bool repl
     return true;
 }
 
+void Page::downloadLink(const Url& url, const std::string& name, Element* link)
+{
+    if (!navigationDelegate())
+        return;
+    ResourceRequest rq;
+    rq.url = url;
+    rq.firstParty = firstParty();
+    rq.referrer = doc_->url.isHttp() ? doc_->url.withoutFragment() : std::string();
+    rq.referrerPolicy = referrerPolicyOf(link);
+    rq.credentials = true;
+    rq.streamIf = [](const ResourceResponse&) { return true; };
+    auto alive = alive_;
+    loader_.load(std::move(rq), [this, alive, name](ResourceResponse&& r) {
+        if (!*alive)
+            return;
+        if (r.status == 0 || !navigationDelegate()) {
+            if (r.stream)
+                r.stream->cancel();
+            consoleMessage(ConsoleLevel::Error, "The download failed: " + r.url.href() + (r.error.empty() ? "" : ": " + r.error));
+            return;
+        }
+        navigationDelegate()->didStartDownload(view_, makeDownload(std::move(r), name, platform_.runLoop()));
+    });
+}
+
+// A response that the view shows (not a download). On the network thread too.
+static bool canShowResponse(const ResourceResponse& response)
+{
+    const std::string mime = asciiLower(response.mimeType);
+    const std::string disposition = asciiLower(response.header("content-disposition"));
+    return disposition.rfind("attachment", 0) != 0 &&
+           (mime.empty() || mime == "text/html" || mime == "application/xhtml+xml" || mime.rfind("text/", 0) == 0 ||
+            mime.rfind("image/", 0) == 0 || mime == "application/json" || mime == "application/javascript" ||
+            mime == "application/xml" || mime.find("+json") != std::string::npos || mime.find("+xml") != std::string::npos);
+}
+
 void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType type, bool replace, int historyIndex)
 {
     if (provisional_) {
@@ -492,6 +529,7 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
     rq.topLevelNavigation = !parent_;
     rq.navigation = !parent_ && type != NavigationType::FormSubmitted && type != NavigationType::FormResubmitted;
     rq.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+    rq.streamIf = [](const ResourceResponse& head) { return !canShowResponse(head); };  // (a download: not in memory)
     // Fetch metadata of a navigation. The site is "none" for a load that the host starts; with no list of public
     // suffixes, another host of the same site counts as cross-site.
     const bool hostStarted = !parent_ && (type == NavigationType::Other || type == NavigationType::Reload || type == NavigationType::BackForward);
@@ -536,18 +574,15 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
         for (const auto& h : response->headers)
             resp.headers.emplace_back(h.first, h.second);
         const std::string mime = asciiLower(response->mimeType);
-        const std::string disposition = asciiLower(response->header("content-disposition"));
-        const bool canShow = disposition.rfind("attachment", 0) != 0 &&
-                             (mime.empty() || mime == "text/html" || mime == "application/xhtml+xml" ||
-                              mime.rfind("text/", 0) == 0 || mime.rfind("image/", 0) == 0 || mime == "application/json" ||
-                              mime == "application/javascript" || mime == "application/xml" || mime.find("+json") != std::string::npos ||
-                              mime.find("+xml") != std::string::npos);
+        const bool canShow = !response->stream && canShowResponse(*response);
         auto decide = [this, alive, id, response, resp, canShow, mime, type, replace, historyIndex, request](NavigationResponsePolicy policy) {
             if (!*alive || id != navigation.id)
                 return;
             if (policy == NavigationResponsePolicy::Cancel || !canShow) {
                 if (navigationDelegate())
-                    navigationDelegate()->didReceiveDownload(view_, resp, response->body);
+                    navigationDelegate()->didStartDownload(view_, makeDownload(std::move(*response), std::string(), platform_.runLoop()));
+                else if (response->stream)
+                    response->stream->cancel();
                 fail(Error{ErrorFrameLoadInterrupted, "WebKitErrorDomain", "Frame load interrupted", navigation.url}, true);
                 return;
             }

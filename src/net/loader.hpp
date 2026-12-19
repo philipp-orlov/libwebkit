@@ -5,9 +5,13 @@
 // content decoding (gzip, deflate, br); data:, file: and about: in place. Results come back on the main run loop.
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -27,6 +31,9 @@ class CookieJar;
 class HstsList;
 
 using HeaderList = std::vector<std::pair<std::string, std::string>>;
+
+struct ResourceResponse;
+class BodyStream;
 
 struct ResourceRequest
 {
@@ -48,6 +55,9 @@ struct ResourceRequest
     /// (to firstParty) to a host of this list, unless it is a top-level navigation.
     std::shared_ptr<const Blocklist> trackers;
     int timeoutMs = 60000;
+    /// Called on the network thread with the head of the last response (not a redirect). True: the body does not go into
+    /// ResourceResponse::body; the response comes at once with a BodyStream that gets the body (a download).
+    std::function<bool(const ResourceResponse& head)> streamIf;
 };
 
 struct ResourceResponse
@@ -64,9 +74,50 @@ struct ResourceResponse
     std::string tlsVersion;  ///< https: the TLS version of the connection
     std::string tlsIssuer;   ///< https: the issuer of the server's certificate
     bool redirected = false;
+    std::shared_ptr<BodyStream> stream;  ///< the body, when ResourceRequest::streamIf took it
+    std::shared_ptr<void> streamKeep;    ///< the network thread of the stream, kept while the stream is in use (main thread)
 
     std::string header(std::string_view name) const;
     bool ok() const { return status >= 200 && status < 300; }
+};
+
+/// The body of a response that goes to a file as it comes (a download), in place of ResourceResponse::body: memory holds
+/// one piece at a time. The network thread writes it; the main thread names the file, reads the progress, and can stop it.
+class BodyStream : public std::enable_shared_from_this<BodyStream>
+{
+public:
+    explicit BodyStream(platform::RunLoop& main) : main_(main) {}
+    ~BodyStream();
+    BodyStream(const BodyStream&) = delete;
+    BodyStream& operator=(const BodyStream&) = delete;
+
+    /// Main thread. The file to write; the bytes that came before go in first. False: it cannot be opened, or one is set.
+    bool setFile(const std::string& path);
+    /// Main thread. Stops the transfer and closes the file (the caller deletes it). No onChange after it.
+    void cancel();
+    std::int64_t received() const { return received_.load(); }
+    /// True at the end, with the error in `error` (empty: all of the body is in the file).
+    bool ended(std::string* error = nullptr) const;
+    /// Main loop: more bytes came (at most every 100 ms), and the end.
+    std::function<void()> onChange;
+
+    // The network thread.
+    void write(std::string_view chunk);
+    void end(std::string error);
+    std::function<void()> stopTransfer;  ///< the loader's: stops the request (from any thread)
+
+private:
+    void notify(bool now);
+
+    platform::RunLoop& main_;
+    mutable std::mutex mutex_;
+    std::FILE* file_ = nullptr;
+    std::string pending_;  ///< what came before setFile
+    std::atomic<std::int64_t> received_{0};
+    bool ended_ = false;
+    bool canceled_ = false;
+    std::string error_;
+    std::chrono::steady_clock::time_point lastNotice_{};
 };
 
 class Loader

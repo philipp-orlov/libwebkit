@@ -76,6 +76,28 @@ enum ErrorCode : int
 
 // ------------------------------------------------------------------------------------------- navigation ---
 
+/// A response that goes to a file (a download). The engine writes the body as it comes to "<destination>.download", and
+/// renames that file to the destination at the end. A cancel or an error deletes it. Memory holds the body only until
+/// the application calls setDestination: call it soon. Main thread only.
+class Download
+{
+public:
+    virtual ~Download() = default;
+    virtual const URLResponse& response() const = 0;
+    /// The name from the download attribute of the link, or from Content-Disposition (filename*, then filename), without
+    /// a folder. Empty when there is none: the application makes a name from the URL.
+    virtual const std::string& suggestedFilename() const = 0;
+    virtual std::int64_t expectedLength() const = 0;  ///< -1 when the server does not tell it
+    virtual std::int64_t receivedLength() const = 0;
+    /// The file to write. False when the engine cannot open "<path>.download", or when a destination is already set.
+    virtual bool setDestination(const std::string& path) = 0;
+    virtual void cancel() = 0;  ///< deletes the file; onFinish gets ErrorCanceled
+    virtual bool finished() const = 0;
+
+    std::function<void(Download&)> onProgress;                   ///< more bytes came (at most every 100 ms)
+    std::function<void(Download&, const Error* error)> onFinish;  ///< once; error is null when the file is complete
+};
+
 enum class NavigationType : std::uint8_t
 {
     LinkActivated,
@@ -136,8 +158,9 @@ public:
     virtual void didCommitNavigation(WebView&, const Navigation&) {}
     virtual void didFinishNavigation(WebView&, const Navigation&) {}
     virtual void didFailNavigation(WebView&, const Navigation&, const Error&) {}
-    /// A response the delegate canceled (or that the view cannot show): the application can save it.
-    virtual void didReceiveDownload(WebView&, const URLResponse&, const std::string& body) {}
+    /// A response the delegate canceled, one that the view cannot show, or a link with the download attribute. The
+    /// application keeps the download and calls setDestination; when it does not keep it, the engine cancels it.
+    virtual void didStartDownload(WebView&, std::shared_ptr<Download>) {}
 };
 
 // ----------------------------------------------------------------------------------------------------- UI ---
