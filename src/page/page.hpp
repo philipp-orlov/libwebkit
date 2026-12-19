@@ -165,6 +165,8 @@ public:
     bool runtimeCodeAllowed() override { return csp_.allowsEval(); }
     bool inlineHandlerAllowed() override { return inlineAllowed("script-src", nullptr, std::string_view(), "an event handler attribute"); }
     std::string firstParty() override;
+    /// The key of the storage of `origin` in this page: the site of the top page, "^", the origin.
+    std::string storageKey(const std::string& origin) const;
     /// True after the document, or a frame of it, got content with http while it has https itself.
     bool showedInsecureContent() const { return insecureContent_; }
     void alert(const std::string& message) override;

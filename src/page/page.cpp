@@ -15,6 +15,7 @@
 #include "dom/selector_query.hpp"
 #include "net/cookies.hpp"
 #include "net/mixed_content.hpp"
+#include "net/public_suffix.hpp"
 #include "net/tracking_params.hpp"
 #include "page/csp.hpp"
 #include "paint/painter.hpp"
@@ -1864,14 +1865,25 @@ const css::MediaEnvironment& Page::media()
     return media_;
 }
 
+std::string Page::storageKey(const std::string& origin) const
+{
+    const Page* top = this;
+    while (top->parent_)
+        top = top->parent_;
+    std::string site = "null";
+    if (top->doc_)
+        site = top->doc_->url.host.empty() ? top->doc_->url.origin() : registrableDomain(top->doc_->url.host);
+    return site + "^" + origin;
+}
+
 std::vector<std::pair<std::string, std::string>>& Page::storage(const std::string& origin, bool session)
 {
-    return session ? sessionStorage_[origin] : store_->localStorage(origin);
+    return session ? sessionStorage_[storageKey(origin)] : store_->localStorage(storageKey(origin));
 }
 
 std::vector<std::pair<std::string, std::string>>& Page::databases(const std::string& origin)
 {
-    return store_->indexedDatabases(origin);
+    return store_->indexedDatabases(storageKey(origin));
 }
 
 std::string Page::firstParty()

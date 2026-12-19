@@ -286,9 +286,11 @@ public:
     /// The hosts that must get https (HSTS). A persistent store saves it with the cookies.
     HstsList& hstsList() { return *hsts_; }
     using StorageArea = std::vector<std::pair<std::string, std::string>>;
-    StorageArea& localStorage(const std::string& origin) { return local_[origin]; }
-    /// The IndexedDB databases of an origin: the name and the text of each.
-    StorageArea& indexedDatabases(const std::string& origin) { return databases_[origin]; }
+    /// The localStorage of an origin under a top page. `key`: the site of the top page, "^", the origin
+    /// ("example.com^https://www.example.com"), so that a frame of one origin has other storage in each site.
+    StorageArea& localStorage(const std::string& key) { return local_[key]; }
+    /// The IndexedDB databases of an origin under a top page (the key as for localStorage): the name and the text of each.
+    StorageArea& indexedDatabases(const std::string& key) { return databases_[key]; }
 
 private:
     void load();

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -1748,6 +1749,64 @@ int main()
         CHECK(sources.size() == 2 && sources[0] == "'self'" && sources[1] == "https://x.test");
         CHECK(!csp::directive("default-src 'self'", "frame-ancestors", sources));
         CHECK(csp::directive("frame-ancestors", "frame-ancestors", sources) && sources.empty());
+    }
+    {
+        // Storage is in parts by the site of the top page: a frame of origin C in a page of A does not see what the
+        // frame of C in a page of B wrote. (A: 127.0.0.1, B: 0.0.0.0, C: localhost.)
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        auto enc = [](const std::string& text) {
+            static const char kHex[] = "0123456789ABCDEF";
+            std::string out;
+            for (unsigned char ch : text) {
+                if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+                    out += char(ch);
+                } else {
+                    out += '%';
+                    out += kHex[ch >> 4];
+                    out += kHex[ch & 15];
+                }
+            }
+            return out;
+        };
+        const std::string port = std::to_string(server.boundPort());
+        const std::string frameC = "http://localhost:" + port + "/csp?b=" +
+                                   enc("<script>parent.postMessage(String(localStorage.getItem('k')) + ' ' + "
+                                                         "String(sessionStorage.getItem('k')), '*'); localStorage.setItem('k', document.referrer);"
+                                                         "sessionStorage.setItem('k', 's')</script>");
+        auto visit = [&](const std::string& top) {
+            loadAndWait(view, d, [&] {
+                view.load(URLRequest(top + "/csp?b=" + enc("<script>window.got = null; addEventListener('message', e => got = e.data)"
+                                                                            "</script><iframe src='" + enc(frameC) + "'></iframe>")));
+            });
+            runUntil([&] { return eval(view, "window.got") != "null"; }, 4000);
+            return eval(view, "window.got");
+        };
+        CHECK_EQ(visit("http://127.0.0.1:" + port), std::string("\"null null\""));
+        CHECK_EQ(visit("http://0.0.0.0:" + port), std::string("\"null null\""));
+        CHECK_EQ(visit("http://127.0.0.1:" + port), "\"http://127.0.0.1:" + port + "/ null\"");
+        // The key of the data store: the site of the top page, "^", the origin.
+        CHECK(!cfg.websiteDataStore->localStorage("0.0.0.0^http://localhost:" + port).empty());
+        CHECK(cfg.websiteDataStore->localStorage("http://localhost:" + port).empty());
+    }
+    {
+        // Saved storage with the old key (the origin) gets the key of a top page of its own site.
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "webkit_test_partition";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "localstorage.tsv") << "https://www.example.co.uk\tk\tv\nexample.org^https://a.example.com\tk\tw\n";
+        std::ofstream(dir / "indexeddb.tsv") << "http://127.0.0.1:8080\tdb\ttext\n";
+        auto store = std::make_shared<WebsiteDataStore>(dir.string());
+        CHECK(store->localStorage("example.co.uk^https://www.example.co.uk").size() == 1);
+        CHECK(store->localStorage("example.org^https://a.example.com").size() == 1);
+        CHECK(store->indexedDatabases("127.0.0.1^http://127.0.0.1:8080").size() == 1);
+        CHECK(store->localStorage("https://www.example.co.uk").empty());
+        store.reset();
+        std::filesystem::remove_all(dir);
     }
     {
         // Content-Security-Policy.

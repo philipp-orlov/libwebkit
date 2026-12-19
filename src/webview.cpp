@@ -16,6 +16,7 @@
 
 #include "net/cookies.hpp"
 #include "net/hsts.hpp"
+#include "net/public_suffix.hpp"
 #include "net/tracking_params.hpp"
 #include "page/page.hpp"
 #include "webkit/webkit.hpp"
@@ -173,8 +174,14 @@ void WebsiteDataStore::load()
         std::ifstream storage(fs::path(directory_) / file);
         for (std::string line; std::getline(storage, line);) {
             std::vector<std::string> f = splitFields(line);
-            if (f.size() >= 3)
-                (*areas)[f[0]].emplace_back(f[1], f[2]);
+            if (f.size() < 3)
+                continue;
+            if (f[0].find('^') == std::string::npos) {
+                // Saved before the storage had parts: the key was the origin. It becomes that of a top page of its site.
+                const Url origin = Url::parse(f[0]);
+                f[0] = (origin.valid && !origin.host.empty() ? registrableDomain(origin.host) : f[0]) + "^" + f[0];
+            }
+            (*areas)[f[0]].emplace_back(f[1], f[2]);
         }
     }
 }
