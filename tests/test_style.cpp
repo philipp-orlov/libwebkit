@@ -56,6 +56,24 @@ int main()
             Page p("<p>x</p>", css);
             CHECK_EQ(p.value("p", "display"), "block");
         }
+        // Deep nesting (found by fuzz_css: a stack overflow): selectors in :is() and rules in rules have a depth limit, and
+        // a nested selector that "&" makes too long is dropped.
+        std::string deepSelector, deepRules, wideNesting = "b{";
+        for (int i = 0; i < 3000; ++i) {
+            deepSelector += ":is(";
+            deepRules += "a{";
+        }
+        deepSelector += "p";
+        for (int i = 0; i < 3000; ++i)
+            deepSelector += ")";
+        for (int i = 0; i < 8; ++i)
+            wideNesting += "&&&&&&&&&&&&&&&&&&&&{";
+        for (const std::string& css : {deepSelector + "{color:red}", deepRules + "p{color:red}", wideNesting + "p{color:red}"}) {
+            Page p("<p>x</p>", css);
+            CHECK_EQ(p.value("p", "color"), "rgb(0, 0, 0)");
+        }
+        Page shallow("<p>x</p>", ":is(:is(:is(p))){color:red}");
+        CHECK_EQ(shallow.value("p", "color"), "rgb(255, 0, 0)");
     }
     {
         Page p("<h1>T</h1><p>x</p><a href=/>l</a><b>b</b><div hidden>h</div><pre>p</pre>");

@@ -187,6 +187,9 @@ private:
     // A list of rules in [b, e). `parentSelector`: the selector text of the enclosing rule (nesting).
     void rules(std::size_t b, std::size_t e, std::uint32_t condition, const std::string* parentSelector)
     {
+        const Deeper deeper{depth_};
+        if (depth_ > kMaxDepth)
+            return;
         std::size_t k = b;
         while (true) {
             k = skipSpace(t(), k, e);
@@ -222,7 +225,8 @@ private:
             selectorText = nest(*parentSelector, selectorText);
         StyleRule rule;
         rule.condition = condition;
-        const bool ok = parseSelectorList(selectorText, atoms_, rule.selectors);
+        // (Each "&" holds the whole parent: a few levels of rules with many can make a text of any size.)
+        const bool ok = selectorText.size() <= kMaxSelectorText && parseSelectorList(selectorText, atoms_, rule.selectors);
         block(k + 1, close, condition, ok ? &selectorText : nullptr, ok ? &rule : nullptr);
         return close + 1;
     }
@@ -271,6 +275,9 @@ private:
     // The contents of a style rule's block: declarations, then nested rules and at-rules.
     void block(std::size_t b, std::size_t e, std::uint32_t condition, const std::string* selector, StyleRule* rule)
     {
+        const Deeper deeper{depth_};
+        if (depth_ > kMaxDepth)
+            return;
         DeclarationReader reader(t(), s_.decls, atoms_);
         const std::size_t declStart = s_.decls.size();
         std::vector<std::pair<std::size_t, std::size_t>> nested;
@@ -810,8 +817,19 @@ private:
         return names;
     }
 
+    /// One more level of rules in rules while it lives (rules and block call each other once for each level).
+    struct Deeper
+    {
+        int& depth;
+        explicit Deeper(int& d) : depth(++d) {}
+        ~Deeper() { --depth; }
+    };
+    static constexpr int kMaxDepth = 64;                     ///< deeper rules are dropped (each level is a call)
+    static constexpr std::size_t kMaxSelectorText = 1 << 16; ///< a longer nested selector is dropped
+
     StyleSheet& s_;
     AtomTable& atoms_;
+    int depth_ = 0;
     std::uint32_t layer_ = 0;  ///< the layer of the rules being read: an index into StyleSheet::layers
     std::uint32_t anonymousLayers_ = 0;
     std::uint32_t container_ = 0;  ///< the @container of the rules being read: an index into containerQueries

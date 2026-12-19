@@ -46,7 +46,8 @@ void setAncestorHashes(Selector& s)
 class SelectorParser
 {
 public:
-    SelectorParser(const Token* t, std::size_t n, AtomTable& atoms) : t_(t), n_(n), atoms_(atoms) {}
+    /// `nesting`: how many functional pseudo-classes (:is(), :not(), ...) hold these tokens.
+    SelectorParser(const Token* t, std::size_t n, AtomTable& atoms, int nesting = 0) : t_(t), n_(n), atoms_(atoms), nesting_(nesting) {}
 
     // forgiving: :is() and :where() drop the selectors they cannot read instead of failing.
     bool list(SelectorList& out, bool forgiving = false, bool relative = false)
@@ -333,8 +334,9 @@ private:
             ++i_;
         }
         auto list = std::make_shared<SelectorList>();
-        SelectorParser inner(t_ + start, i_ - start, atoms_);
-        bool ok = inner.list(*list, forgiving, relative);
+        SelectorParser inner(t_ + start, i_ - start, atoms_, nesting_ + 1);
+        // (Deeper than kMaxNesting the selector is not valid: each level is a call of the parser.)
+        bool ok = nesting_ < kMaxNesting && inner.list(*list, forgiving, relative);
         if (!atEnd())
             ++i_;
         if (!ok)
@@ -543,6 +545,8 @@ private:
     std::size_t n_;
     std::size_t i_ = 0;
     AtomTable& atoms_;
+    int nesting_;
+    static constexpr int kMaxNesting = 32;
 };
 
 // ----------------------------------------------------------------------------------------------- matching ---
