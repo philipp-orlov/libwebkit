@@ -5,14 +5,14 @@
 
 libwebkit is a web view for C++ applications. Its API has the shape of WebKit's `WKWebView`. The engine is native C++ (HTML, CSS, layout, painting, the DOM and events) on a small memory budget. JavaScript runs on libscript through a thin binding layer.
 
-`examples/window` is a small macOS application that uses the library. See [The example and the browser](#the-example-and-the-browser).
+`examples/window` is a small application for macOS and Windows that uses the library. See [The example and the browser](#the-example-and-the-browser).
 
 ## Design
 
 - **Native C++.** The parser, the DOM, style, layout, painting and the event dispatch are C++. Script sees the DOM through bindings. A small prelude (`src/js/prelude.js`) adds the web APIs that are thin wrappers, such as `fetch` and `Headers`.
 - **Memory.** DOM nodes come from a local heap. Style and layout use arenas, which the engine resets on each pass, so the heap does not fragment. A page with large layout (an encyclopedia article) uses about 120 MB of resident memory in total, with the process, the system fonts and ICU included.
 - **One thread.** The view, the DOM and script run on the main thread. The network runs on libcore's I/O threads and posts its results to the main run loop.
-- **Ports.** Fonts, images, drawing and the run loop are behind `webkit::platform::Platform`. macOS is done. Linux and Windows use the headless platform until their ports exist. See [docs/porting.md](docs/porting.md).
+- **Ports.** Fonts, images, drawing and the run loop are behind `webkit::platform::Platform`. macOS and Windows are done. Linux uses the headless platform until its port exists. See [docs/porting.md](docs/porting.md).
 
 ## What it supports
 
@@ -25,9 +25,9 @@ libwebkit is a web view for C++ applications. Its API has the shape of WebKit's 
 - Networking: HTTP/1.1, HTTP/2 (by ALPN: one connection for each origin), WebSocket (`ws:` and `wss:`; `bufferedAmount` stays 0) and TLS through libhttp, redirects, cookies, `gzip`, `deflate` and `br` content encoding, `data:` and `file:` URLs.
 - The API: navigation and UI delegates, the back-forward list, user scripts, script message handlers, a website data store that saves cookies and `localStorage`, snapshots, find, and the clipboard.
 
-Video and audio (macOS): the player of the system (AVFoundation) loads and plays the file of a `<video>` or an `<audio>` element (http, https, file: MP4, MOV, HLS, MP3, AAC, WAV and what the system plays). The element has the HTMLMediaElement interface (`play()`, `pause()`, `currentTime`, `duration`, `volume`, `muted`, `playbackRate`, `loop`, `autoplay` for a muted element, `canPlayType()`, the events from `loadstart` to `ended`), takes the size of the video, shows the frame of the time (also in `drawImage` of a canvas) and, with `controls`, a bar with the play button, the times and the track. Not done: Media Source Extensions and `blob:` sources (the players of the large video sites), text tracks, full screen, a volume control in the bar. The system makes the requests of the file: it sends the cookies of the page, but the requests do not go through the cache and the delegates of the engine.
+Video and audio (macOS): the player of the system (AVFoundation) loads and plays the file of a `<video>` or an `<audio>` element (http, https, file: MP4, MOV, HLS, MP3, AAC, WAV and what the system plays). The element has the HTMLMediaElement interface (`play()`, `pause()`, `currentTime`, `duration`, `volume`, `muted`, `playbackRate`, `loop`, `autoplay` for a muted element, `canPlayType()`, the events from `loadstart` to `ended`), takes the size of the video, shows the frame of the time (also in `drawImage` of a canvas) and, with `controls`, a bar with the play button, the times and the track. Not done: Media Source Extensions and `blob:` sources (the players of the large video sites), text tracks, full screen, a volume control in the bar. On Windows, a media element has no player yet. The system makes the requests of the file: it sends the cookies of the page, but the requests do not go through the cache and the delegates of the engine.
 
-Backgrounds and masks have image layers (`background: a, b`): each longhand keeps the list of its values for a maximum of 8 layers. `content` has `counter()` and `counters()` with `counter-reset`, `counter-increment` and `counter-set`. `font-variant: small-caps` draws the ASCII lowercase letters as small capitals of the same font. `font-variant-alternates` takes its names from the `@font-feature-values` rules of the font family. `font-optical-sizing: none` stops the optical size axis. Date and time fields show the formats of the user's region (macOS). The load event of a window waits for the frames of the page.
+Backgrounds and masks have image layers (`background: a, b`): each longhand keeps the list of its values for a maximum of 8 layers. `content` has `counter()` and `counters()` with `counter-reset`, `counter-increment` and `counter-set`. `font-variant: small-caps` draws the ASCII lowercase letters as small capitals of the same font. `font-variant-alternates` takes its names from the `@font-feature-values` rules of the font family. `font-optical-sizing: none` stops the optical size axis. Date and time fields show the formats of the user's region (macOS and Windows). The load event of a window waits for the frames of the page.
 
 Scroll bars: `::-webkit-scrollbar` with a size gives a box or the viewport (a rule for the root or the body) bars with the look of the page; they always show and take room. `::-webkit-scrollbar-thumb`, `::-webkit-scrollbar-track` and `::-webkit-scrollbar-corner` style the parts (backgrounds, borders, radii, shadows). `display: none` or a width of 0 takes the bars away; `scrollbar-width: none` does the same. When the system always shows its scroll bars, the bars take 17 px of room. These are not done: the buttons and the track pieces of `::-webkit-scrollbar`, the states of the parts (`:hover`, `:horizontal`), `scrollbar-color`, `scrollbar-gutter`. SVG filters: `filter="url(#id)"` on an SVG element runs the primitives `feGaussianBlur`, `feOffset`, `feFlood`, `feColorMatrix`, `feComposite`, `feMerge`, `feBlend` (normal, multiply, screen, darken, lighten), `feDropShadow`, `feMorphology` and `feComponentTransfer`; an element whose filter has another primitive (`feImage`, `feTile`, `feTurbulence`, the lights, `feDisplacementMap`, `feConvolveMatrix`) or the input `BackgroundImage`, `FillPaint` or `StrokePaint` shows without the filter. `<textPath>` puts its text on a `<path>`. These are not done: the CSS `filter` property on HTML elements; in SVG: `<textPath>` on a basic shape and its `side`, `method` and `spacing`, a position for each character of text, the geometry methods other than `getBBox` (`getBBox` and `getBoundingClientRect` of a shape, a group or a text give the bounds of the fills, without the strokes), and SVG documents as pages; WebGL (a `<canvas>` has the 2D context only), `<video>` (its poster shows, no frames) and `<audio>`, the layers of a CSS mask after the first one and `mask-composite`, shared workers and service workers (`navigator.serviceWorker` refuses to register one), in `crypto.subtle`: AES-KW, ECDH, RSA-PSS, RSA-OAEP, AES keys of 192 bits, the signing of ECDSA and RSA, and their key generation (they reject with `NotSupportedError`).
 
@@ -54,11 +54,27 @@ The library uses libcore, libhttp, libscript and libwasm. They are git submodule
    ctest --test-dir build
    ```
 
-4. Start the example (macOS):
+4. Start the example (macOS and Windows):
 
    ```sh
    build/examples/window/webkit_window https://example.com/
    ```
+
+On Windows, build with clang-cl (MSVC's `cl.exe` is not tested):
+
+1. Open a "x64 Native Tools Command Prompt for VS 2022". It gives the Windows SDK, CMake and Ninja.
+2. Put the `bin` folder of LLVM (clang-cl) on the `PATH`.
+3. Configure and build:
+
+   ```bat
+   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl ^
+         -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+   cmake --build build
+   ```
+
+4. Recommended: give static builds of zlib, zstd and Brotli. Add `-DCMAKE_PREFIX_PATH=<prefix>` and `-DZLIB_LIBRARY_RELEASE=<prefix>/lib/zlibstatic.lib` (`zlib.lib` is the import library of the DLL). Windows does not supply zlib. Without it, the engine has no gzip, zstd and Brotli bodies, no `CompressionStream`, no zip API and no PNG from `canvas.toDataURL()`, and `webkit_test_webview` fails.
+
+The Windows port uses Direct3D 11, Direct2D, DirectWrite and WIC. A program needs only the system DLLs. Set `WEBKIT_WARP=1` to draw with WARP, the software rasterizer of Direct3D.
 
 To use checkouts of the libraries in one folder instead of the submodules, set `-DWEBKIT_LIBS_DIR=<folder>`.
 
@@ -67,7 +83,7 @@ The options:
 | Option                  | Default | What it does                                          |
 | ----------------------- | ------- | ----------------------------------------------------- |
 | `WEBKIT_BUILD_TESTS`    | `ON`    | Build the tests in `tests/`.                          |
-| `WEBKIT_BUILD_EXAMPLES` | `ON`    | Build the example (macOS).                            |
+| `WEBKIT_BUILD_EXAMPLES` | `ON`    | Build the example (macOS and Windows).                |
 | `WEBKIT_WITH_TLS`       | `ON`    | Load `https:` URLs (OpenSSL; SChannel on Windows).    |
 
 ## Use
@@ -92,9 +108,14 @@ view.load(webkit::URLRequest("https://example.com/"));
 
 // macOS: put the view in a window.
 NSView* nsView = (__bridge NSView*)view.nativeView();
+
+// Windows: the view is a child window. Put it in your window and give it a size.
+HWND child = static_cast<HWND>(view.nativeView());
+SetParent(child, window);
+MoveWindow(child, 0, 0, width, height, TRUE);
 ```
 
-The application runs the main run loop (`NSApplication` on macOS). Without a GUI, call `webkit::platform::defaultPlatform().runLoop().run()`.
+The application runs the main run loop (`NSApplication` on macOS). Without a GUI, call `webkit::platform::defaultPlatform().runLoop().run()`. On Windows, the run loop uses the messages of the thread: the application's own message loop (`GetMessage`, `DispatchMessage`) also runs it. The view follows the DPI of its window when the application is per-monitor DPI aware (see `examples/window/window.manifest`).
 
 Pages talk to the application through `window.webkit.messageHandlers.<name>.postMessage(value)`:
 
@@ -110,7 +131,7 @@ config.userContentController->addScriptMessageHandler(&handler, "native");
 
 ## The example and the browser
 
-`examples/window` is the smallest application: one window with one web view (about 80 lines). Start it with an address:
+`examples/window` is the smallest application: one window with one web view (about 80 lines; `main.mm` for macOS, `main_windows.cpp` for Windows). Start it with an address:
 
 ```sh
 build/examples/window/webkit_window https://example.com/

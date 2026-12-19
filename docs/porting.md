@@ -11,9 +11,9 @@ The status of the ports:
 | ------- | -------------------------------------------- | ---------------------------------------- |
 | macOS   | `src/platform/mac/platform_mac.mm`           | Done: Core Text, ImageIO, Core Graphics  |
 | Linux   | `src/platform/linux/platform_linux.cpp`      | Stub: returns the headless platform      |
-| Windows | `src/platform/windows/platform_windows.cpp`  | Stub: returns the headless platform      |
+| Windows | `src/platform/windows/platform_windows.cpp`  | Done: DirectWrite, WIC, Direct2D         |
 
-The headless platform (`src/platform/headless.cpp`) has fixed font metrics: a character is half an em wide. It decodes no images and draws nothing. The tests use it. It also keeps the Linux and Windows builds working before their ports exist.
+The headless platform (`src/platform/headless.cpp`) has fixed font metrics: a character is half an em wide. It decodes no images and draws nothing. The tests use it. It also keeps the Linux build working before its port exists.
 
 ## What a port supplies
 
@@ -39,7 +39,7 @@ The headless platform (`src/platform/headless.cpp`) has fixed font metrics: a ch
 
 The engine does not create windows. A `WebView` gives a display list (`WebView::displayList()`) and takes input (`mouseDown`, `keyDown`, `insertText` and the other input calls). It tells the application what it needs through `WebViewHost`: `setNeedsDisplay`, `setCursor`, the clipboard and the link under the pointer.
 
-On macOS, `WebView::nativeView()` gives an `NSView` (`src/platform/mac/view_mac.mm`) that does this work. A port for another system can supply the same type of view:
+On macOS, `WebView::nativeView()` gives an `NSView` (`src/platform/mac/view_mac.mm`) that does this work. On Windows, it gives an `HWND` (`src/platform/windows/view_windows.cpp`). A port for another system can supply the same type of view:
 
 1. Make a widget for the system's toolkit (for example, GTK or Win32).
 2. On a paint event, draw `WebView::displayList()` with the system's 2D library. Scale it by `WebView::pageZoom()`.
@@ -111,9 +111,9 @@ A view that keeps its last picture draws much less. On macOS at 1300 x 950 px, a
 3. If `Damage::all` is set, draw the whole list.
 4. Else move the old picture by `scrollX`, `scrollY` (multiply by the device pixels for each px: the result is a whole number).
 5. For each rectangle in `Damage::rects`: set the clip to the rectangle in whole device pixels, call `displayItemsIn(list, rect, items)`, and draw `items` as you draw `DisplayList::items`.
-6. Use two or more buffers when the system can still read the buffer that it shows. Copy the last picture to the next buffer with the move. The macOS view does this with `IOSurface` objects (`updateLayer` in `src/platform/mac/view_mac.mm`).
+6. Use two or more buffers when the system can still read the buffer that it shows. Copy the last picture to the next buffer with the move. The macOS view does this with `IOSurface` objects (`updateLayer` in `src/platform/mac/view_mac.mm`). The Windows view keeps two Direct2D bitmaps on the GPU, copies the picture to the back buffer of a flip-model swap chain, and gives `Present1` the damage rectangles (`frame` in `src/platform/windows/view_windows.cpp`).
 7. Draw the whole list when that is faster than the copy. The macOS view measures both.
-8. Test the port: draw the whole list into a second buffer after each frame, and compare the two buffers. Pixels can differ by 2 steps of 255, because a box at another scroll offset has other rounding. The macOS view does this check when `WEBKIT_DAMAGE_CHECK` is set, and prints frame times when `WEBKIT_DAMAGE_LOG` is set.
+8. Test the port: draw the whole list into a second buffer after each frame, and compare the two buffers. Pixels can differ by 2 steps of 255, because a box at another scroll offset has other rounding. The macOS and Windows views do this check when `WEBKIT_DAMAGE_CHECK` is set, and print frame times when `WEBKIT_DAMAGE_LOG` is set.
 
 How the engine finds the damage: `diffDisplayLists` in `src/paint/painter.cpp` gives each drawing item a key of all that decides its pixels (the item, its place on the view, the groups around it). Items of the two lists with the same key, in the same order, drew the same pixels. The other items are the damage. A comparison takes 0.02 to 0.07 ms for 150 to 550 items.
 

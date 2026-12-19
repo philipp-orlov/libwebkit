@@ -439,7 +439,11 @@ int main()
         read = error ? "error: " + error->description : result;
     });
     runUntil(win.runLoop(), [&] { return !read.empty(); });
+#ifdef WEBKIT_WITH_ZIP
     CHECK_EQ(read, "\"255,0,0,255 0,128,0,255 data:image/png;base64,iVBORw0K\"");
+#else
+    CHECK_EQ(read, "\"255,0,0,255 0,128,0,255 data:,\"");  // (no deflater: no PNG)
+#endif
     platform::Bitmap canvasShot;
     canvasView.takeSnapshot(whole, [&](const platform::Bitmap* bitmap, const Error*) {
         if (bitmap)
