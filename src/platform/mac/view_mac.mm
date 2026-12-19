@@ -841,6 +841,44 @@ void* WebView::nativeView()
     return nativeView_;
 }
 
+bool WebView::exportPDF(const std::string& path, float pageWidth, float pageHeight, float margin)
+{
+    const float viewW = width(), viewH = height(), sx = scrollX(), sy = scrollY(), zoom = pageZoom();
+    const float cssW = viewW / zoom, boxW = pageWidth - 2 * margin, boxH = pageHeight - 2 * margin;
+    if (boxW <= 0 || boxH <= 0 || cssW <= 0)
+        return false;
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(nullptr, reinterpret_cast<const UInt8*>(path.c_str()), CFIndex(path.size()), false);
+    const CGRect media = CGRectMake(0, 0, pageWidth, pageHeight);
+    CGContextRef pdf = CGPDFContextCreateWithURL(url, &media, nullptr);
+    CFRelease(url);
+    if (!pdf)
+        return false;
+    // One display list for the whole page: the view as tall as its content (no scrolling; a fixed box shows once, at
+    // the top). The page sees a resize, as in a print preview.
+    const float cssH = std::max(contentHeight(), viewH / zoom);
+    setFrame(viewW, cssH * zoom);
+    const DisplayList& list = displayList();
+    const float scale = std::min(1.f, boxW / cssW);  // (never larger than on the screen)
+    const float pageCss = boxH / scale;              // the CSS px on one page
+    const int pages = std::max(1, int(std::ceil(cssH / pageCss - 0.001f)));
+    for (int p = 0; p < pages; ++p) {
+        CGPDFContextBeginPage(pdf, nullptr);
+        CGContextSaveGState(pdf);
+        CGContextTranslateCTM(pdf, margin, pageHeight - margin);
+        CGContextScaleCTM(pdf, scale, -scale);  // (CSS px with y down, as the view draws)
+        CGContextClipToRect(pdf, CGRectMake(0, 0, cssW, pageCss));
+        CGContextTranslateCTM(pdf, 0, -float(p) * pageCss);
+        platform::drawDisplayList(pdf, list);
+        CGContextRestoreGState(pdf);
+        CGPDFContextEndPage(pdf);
+    }
+    CGPDFContextClose(pdf);
+    CGContextRelease(pdf);
+    setFrame(viewW, viewH);
+    scrollTo(sx, sy);
+    return true;
+}
+
 void WebView::releaseNativeView()
 {
     if (!nativeView_)

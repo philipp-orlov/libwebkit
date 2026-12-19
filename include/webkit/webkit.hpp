@@ -624,6 +624,11 @@ public:
     /// The focus to an item of the last tree (a form field). False when the item is gone or cannot have the focus.
     bool accessibilityFocus(std::uint64_t id);
 
+#if defined(__APPLE__)
+    /// The whole page as a PDF file: pages of pageWidth x pageHeight points, with a margin, and the page scaled to the
+    /// width between the margins (never up). False when the file cannot be written.
+    bool exportPDF(const std::string& path, float pageWidth = 612, float pageHeight = 792, float margin = 36);
+#endif
 #if defined(__APPLE__) || defined(_WIN32)
     /// The NSView (an object of the class WebKitView) that shows this view, made at the first call. On Windows: the
     /// HWND of a child window (class "WebKitView"); put it in a window with SetParent, and give it the size of its place.

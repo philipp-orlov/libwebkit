@@ -10,6 +10,9 @@
 #include <mutex>
 #include <thread>
 
+#include <CoreGraphics/CoreGraphics.h>
+#include <unistd.h>
+
 #include <http/server.hpp>
 
 #include "webkit/webkit.hpp"
@@ -618,6 +621,37 @@ int main()
             CHECK_EQ(strict[2], open[2]);    // Menlo is on the list
             CHECK(strict[2] != strict[1]);
         }
+    }
+    {
+        // Export as PDF (P7.8): the whole page on pages of the size asked for, scaled to the width of the page; the view
+        // keeps its size and its scroll position.
+        WebViewConfiguration pc;
+        pc.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView v(pc);
+        Done loaded;
+        v.navigationDelegate = &loaded;
+        v.setFrame(1080, 600);
+        v.loadHTMLString("<body style='margin:0'><div style='height:3000px;background:linear-gradient(#fff,#00f)'>Top</div>"
+                         "<p style='position:fixed;top:0'>Fixed</p>",
+                         "about:blank");
+        runUntil(mac.runLoop(), [&] { return loaded.finished; });
+        v.scrollTo(0, 500);
+        const std::string path = "/tmp/webkit-test-" + std::to_string(getpid()) + ".pdf";
+        // A US Letter page with a margin of 36 pt: 540 pt for 1080 px (scale 0.5), so 720 pt of page take 1440 px.
+        CHECK(v.exportPDF(path, 612, 792, 36));
+        CHECK(v.width() == 1080 && v.height() == 600 && v.scrollY() == 500);
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(nullptr, reinterpret_cast<const UInt8*>(path.c_str()), CFIndex(path.size()), false);
+        CGPDFDocumentRef pdf = CGPDFDocumentCreateWithURL(url);
+        CFRelease(url);
+        CHECK(pdf != nullptr);
+        if (pdf) {
+            CHECK(CGPDFDocumentGetNumberOfPages(pdf) == 3);  // (3000 px / 1440 px for each page)
+            const CGRect box = CGPDFPageGetBoxRect(CGPDFDocumentGetPage(pdf, 1), kCGPDFMediaBox);
+            CHECK(box.size.width == 612 && box.size.height == 792);
+            CGPDFDocumentRelease(pdf);
+        }
+        std::remove(path.c_str());
+        CHECK(!v.exportPDF("/nonexistent-folder/x.pdf", 612, 792, 36));
     }
     return check::finish("mac");
 }
