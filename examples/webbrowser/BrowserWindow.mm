@@ -76,7 +76,7 @@ struct TabHost final : NavigationDelegate, UIDelegate, WebViewHost
     void hoverLink(WebView&, const std::string& url) override;
     void consoleMessage(WebView&, int level, const std::string& text) override
     {
-        static const bool show = std::getenv("WEBBROWSER_CONSOLE") != nullptr;
+        static const bool show = std::getenv("MOTOR_CONSOLE") != nullptr;
         if (show)
             NSLog(@"[console %d] %s", level, text.c_str());
     }

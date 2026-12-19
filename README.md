@@ -57,7 +57,7 @@ The library uses libcore, libhttp, libscript and libwasm. They are git submodule
 4. Start the browser (macOS):
 
    ```sh
-   open build/examples/webbrowser/WebBrowser.app
+   open build/examples/webbrowser/Motor.app
    ```
 
 To use checkouts of the libraries in one folder instead of the submodules, set `-DWEBKIT_LIBS_DIR=<folder>`.
@@ -110,7 +110,7 @@ config.userContentController->addScriptMessageHandler(&handler, "native");
 
 ## The browser
 
-`examples/webbrowser` builds `WebBrowser.app`. Its interface follows the browser of the Mac:
+`examples/webbrowser` builds `Motor.app`. Its interface follows the browser of the Mac:
 
 - **Toolbar.** Back and forward (a long press shows the pages to go to), the address field, downloads, share, and new tab.
 - **Address field.** At rest, it shows the site of the page. In use, it holds the whole address, completes it from the history and the bookmarks, and lists the pages that match. A line at its bottom shows the progress of the load.
@@ -123,10 +123,10 @@ config.userContentController->addScriptMessageHandler(&handler, "native");
 Start it with addresses to open them in tabs:
 
 ```sh
-build/examples/webbrowser/WebBrowser.app/Contents/MacOS/WebBrowser https://example.com/ https://www.wikipedia.org/
+build/examples/webbrowser/Motor.app/Contents/MacOS/Motor https://example.com/ https://www.wikipedia.org/
 ```
 
-Set `WEBBROWSER_CONSOLE=1` to see the console messages of the pages in the log.
+Set `MOTOR_CONSOLE=1` to see the console messages of the pages in the log.
 
 ## License
 

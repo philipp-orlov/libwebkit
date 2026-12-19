@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// WebBrowser: a browser on libwebkit, with the interface of a Mac browser. A window has a toolbar (back and forward,
+// Motor: a browser on libwebkit, with the interface of a Mac browser. A window has a toolbar (back and forward,
 // the address field, share, new tab), tabs, a favorites bar, a find bar and a status bar; the application keeps
 // the history, the bookmarks and the downloads.
 //
-// Usage: WebBrowser [url ...]
+// Usage: Motor [url ...]
 
 #import "Browser.h"
 
@@ -297,8 +297,8 @@ static NSMenuItem* addItem(NSMenu* menu, NSString* title, SEL action, NSString* 
         return menu;
     };
 
-    NSMenu* app = submenu(@"WebBrowser");
-    addItem(app, @"About WebBrowser", @selector(orderFrontStandardAboutPanel:), @"");
+    NSMenu* app = submenu(@"Motor");
+    addItem(app, @"About Motor", @selector(orderFrontStandardAboutPanel:), @"");
     [app addItem:NSMenuItem.separatorItem];
     addItem(app, @"Settings…", @selector(showSettings:), @",");
     [app addItem:NSMenuItem.separatorItem];
@@ -308,11 +308,11 @@ static NSMenuItem* addItem(NSMenu* menu, NSString* title, SEL action, NSString* 
     [app addItemWithTitle:@"Services" action:nil keyEquivalent:@""].submenu = services;
     NSApp.servicesMenu = services;
     [app addItem:NSMenuItem.separatorItem];
-    addItem(app, @"Hide WebBrowser", @selector(hide:), @"h");
+    addItem(app, @"Hide Motor", @selector(hide:), @"h");
     addItem(app, @"Hide Others", @selector(hideOtherApplications:), @"h", command | option);
     addItem(app, @"Show All", @selector(unhideAllApplications:), @"");
     [app addItem:NSMenuItem.separatorItem];
-    addItem(app, @"Quit WebBrowser", @selector(terminate:), @"q");
+    addItem(app, @"Quit Motor", @selector(terminate:), @"q");
 
     NSMenu* file = submenu(@"File");
     addItem(file, @"New Window", @selector(newWindow:), @"n");

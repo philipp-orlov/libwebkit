@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// WebBrowser: what its parts share.
+// Motor: what its parts share.
 
 #import <Cocoa/Cocoa.h>
 

@@ -468,7 +468,7 @@ std::string startPageHtml(bool dark, bool privateBrowsing)
             p.panel + ";border-radius:14px;padding:18px 22px}.private p{margin:6px 0 0;color:" + p.secondary + ";line-height:1.45}");
     html += "<main>";
     if (privateBrowsing)
-        html += "<section class=private><h2>Private Browsing</h2><p>WebBrowser keeps no history of the pages of this window. "
+        html += "<section class=private><h2>Private Browsing</h2><p>Motor keeps no history of the pages of this window. "
                 "It drops the cookies and the website data of this window when the application quits.</p></section>";
     BrowserData* data = BrowserData.shared;
     if (data.bookmarks.count) {
@@ -537,7 +537,7 @@ std::string errorPageHtml(const Error& error, bool dark)
     std::string because, sentence;
     const std::string host = str([NSURL URLWithString:ns(error.failingUrl)].host);
     if (error.code == ErrorCannotFindHost)
-        because = "WebBrowser can\xE2\x80\x99t find the server \xE2\x80\x9C" + escapeHtml(host) + "\xE2\x80\x9D";
+        because = "Motor can\xE2\x80\x99t find the server \xE2\x80\x9C" + escapeHtml(host) + "\xE2\x80\x9D";
     else if (error.code == ErrorTimedOut)
         because = "the server where this page is located isn\xE2\x80\x99t responding";
     else if (error.code == ErrorBadURL)
@@ -548,7 +548,7 @@ std::string errorPageHtml(const Error& error, bool dark)
                                 std::string("main{max-width:560px;margin:24vh auto 0;padding:0 32px;text-align:center;color:") + p.secondary +
                                     "}h1{font-size:24px;font-weight:700;margin:0 0 12px}p{font-size:14px;line-height:1.5;margin:0;"
                                     "overflow-wrap:anywhere}");
-    html += "<main><h1>WebBrowser Can\xE2\x80\x99t Open the Page</h1><p>WebBrowser can\xE2\x80\x99t open the page \xE2\x80\x9C" +
+    html += "<main><h1>Motor Can\xE2\x80\x99t Open the Page</h1><p>Motor can\xE2\x80\x99t open the page \xE2\x80\x9C" +
             escapeHtml(error.failingUrl) + "\xE2\x80\x9D";
     if (!because.empty())
         html += " because " + because;
