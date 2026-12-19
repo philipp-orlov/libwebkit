@@ -3,7 +3,7 @@
 
 # libwebkit: a web engine with the interface of Apple's WebKit (WKWebView and its delegates), in C++17.
 #   webkit             the library: HTML, CSS, layout, paint, the DOM for JavaScript (libscript), the loader (libhttp)
-#   webbrowser         the example: a browser for macOS (examples/webbrowser)
+#   webkit_window      the example: one window with one web view, for macOS (examples/window)
 # System code is behind src/platform/<system>. macOS is done; Linux and Windows use the headless platform until their
 # folders are filled in (see docs/porting.md).
 cmake_minimum_required(VERSION 3.16...3.28)
@@ -21,7 +21,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(WEBKIT_BUILD_TESTS "Build the tests" ON)
-option(WEBKIT_BUILD_EXAMPLES "Build the example browser" ON)
+option(WEBKIT_BUILD_EXAMPLES "Build the example" ON)
 option(WEBKIT_WITH_TLS "https: TLS through libhttp (OpenSSL; SChannel on Windows)" ON)
 
 # The libraries are the git submodules in deps/ by default.
@@ -154,5 +154,5 @@ if(WEBKIT_BUILD_TESTS AND BUILD_TESTING)
     add_subdirectory(tests)
 endif()
 if(WEBKIT_BUILD_EXAMPLES AND APPLE)
-    add_subdirectory(examples/webbrowser)
+    add_subdirectory(examples/window)
 endif()

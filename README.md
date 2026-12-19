@@ -5,7 +5,7 @@
 
 libwebkit is a web view for C++ applications. Its API has the shape of WebKit's `WKWebView`. The engine is native C++ (HTML, CSS, layout, painting, the DOM and events) on a small memory budget. JavaScript runs on libscript through a thin binding layer.
 
-`examples/webbrowser` is a macOS browser that uses the library. See [The browser](#the-browser).
+`examples/window` is a small macOS application that uses the library. See [The example and the browser](#the-example-and-the-browser).
 
 ## Design
 
@@ -54,10 +54,10 @@ The library uses libcore, libhttp, libscript and libwasm. They are git submodule
    ctest --test-dir build
    ```
 
-4. Start the browser (macOS):
+4. Start the example (macOS):
 
    ```sh
-   open build/examples/webbrowser/Motor.app
+   build/examples/window/webkit_window https://example.com/
    ```
 
 To use checkouts of the libraries in one folder instead of the submodules, set `-DWEBKIT_LIBS_DIR=<folder>`.
@@ -67,7 +67,7 @@ The options:
 | Option                  | Default | What it does                                          |
 | ----------------------- | ------- | ----------------------------------------------------- |
 | `WEBKIT_BUILD_TESTS`    | `ON`    | Build the tests in `tests/`.                          |
-| `WEBKIT_BUILD_EXAMPLES` | `ON`    | Build the example browser (macOS).                    |
+| `WEBKIT_BUILD_EXAMPLES` | `ON`    | Build the example (macOS).                            |
 | `WEBKIT_WITH_TLS`       | `ON`    | Load `https:` URLs (OpenSSL; SChannel on Windows).    |
 
 ## Use
@@ -108,25 +108,15 @@ Handler handler;
 config.userContentController->addScriptMessageHandler(&handler, "native");
 ```
 
-## The browser
+## The example and the browser
 
-`examples/webbrowser` builds `Motor.app`. Its interface follows the browser of the Mac:
-
-- **Toolbar.** Back and forward (a long press shows the pages to go to), the address field, downloads, share, and new tab.
-- **Address field.** At rest, it shows the site of the page. In use, it holds the whole address, completes it from the history and the bookmarks, and lists the pages that match. A line at its bottom shows the progress of the load.
-- **Tabs.** A window has its own tab bar, which shows when the window has two or more tabs. A tab shows the icon and the title of its page. A drag moves a tab. A click on a link with Command opens the link in a new tab.
-- **Start page.** A new tab shows the favorites and the sites with the most visits.
-- **Bars.** The View menu shows or hides the favorites bar and the status bar. Find (Command-F) shows a bar with the count of the matches.
-- **History and bookmarks.** The application keeps them in `~/Library/Application Support/Motor`. A private window keeps no history and uses a website data store in memory.
-- **Settings.** The homepage, the page of a new window, and the search engine.
-
-Start it with addresses to open them in tabs:
+`examples/window` is the smallest application: one window with one web view (about 80 lines). Start it with an address:
 
 ```sh
-build/examples/webbrowser/Motor.app/Contents/MacOS/Motor https://example.com/ https://www.wikipedia.org/
+build/examples/window/webkit_window https://example.com/
 ```
 
-Set `MOTOR_CONSOLE=1` to see the console messages of the pages in the log.
+Motor, a browser for macOS on this library, is in its own repository, `motor-browser`. It has this repository as a submodule.
 
 ## License
 
