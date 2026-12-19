@@ -187,6 +187,15 @@ struct PropertyRule
     std::uint32_t initialCount = 0;  ///< 0: none
 };
 
+/// One name of an @font-feature-values rule (`@font-feature-values Inter { @styleset { disambiguation: 2; } }`).
+struct FontFeatureValue
+{
+    std::string family;  ///< in lowercase
+    std::string kind;    ///< styleset, character-variant, stylistic, swash, ornaments, annotation
+    std::string name;
+    std::vector<int> values;
+};
+
 struct ImportRule
 {
     Url url;
@@ -224,6 +233,7 @@ struct StyleSheet
     std::vector<PropertyRule> properties;
     std::vector<ImportRule> imports;
     std::vector<FontFaceRule> fontFaces;
+    std::vector<FontFeatureValue> fontFeatureValues;
     MediaQueryList media;  ///< from the media attribute of <link> or <style>
     bool userAgent = false;
 };

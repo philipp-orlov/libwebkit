@@ -432,6 +432,8 @@ private:
             inner(condition);
         } else if (name == "font-face") {
             fontFace(k + 1, close);
+        } else if (name == "font-feature-values") {
+            fontFeatureValues(preludeBegin, preludeEnd, k + 1, close);
         }
         // @page, @counter-style, @starting-style: skipped.
         return close + 1;
@@ -601,6 +603,45 @@ private:
                 out.emplace_back(first, last);
         }
         return out;
+    }
+
+    /// @font-feature-values: the families, then a block for each kind (@styleset) with names and their numbers.
+    void fontFeatureValues(std::size_t pb, std::size_t pe, std::size_t b, std::size_t e)
+    {
+        std::vector<std::string> families(1);
+        for (std::size_t k = pb; k < pe; ++k) {
+            const Token& tok = t()[k];
+            if (tok.type == TokenType::Comma)
+                families.emplace_back();
+            else if (tok.type == TokenType::Ident || tok.type == TokenType::String)
+                families.back() += (families.back().empty() ? "" : " ") + asciiLower(tok.text);
+        }
+        for (std::size_t k = b; k < e; ++k) {
+            if (t()[k].type != TokenType::AtKeyword)
+                continue;
+            const std::string kind = asciiLower(t()[k].text);
+            std::size_t open = k + 1;
+            while (open < e && t()[open].type != TokenType::LeftBrace)
+                ++open;
+            if (open >= e)
+                break;
+            const std::size_t close = matching(t(), open, e);
+            FontFeatureValue value;
+            for (std::size_t j = open + 1; j <= close && j < e; ++j) {
+                const Token& tok = t()[j];
+                if (tok.type == TokenType::Ident && value.name.empty()) {
+                    value.name = tok.text;
+                } else if (tok.type == TokenType::Number && !value.name.empty()) {
+                    value.values.push_back(int(tok.number));
+                } else if (tok.type == TokenType::Semicolon || j == close) {
+                    for (const std::string& family : families)
+                        if (!value.name.empty() && !value.values.empty() && !family.empty())
+                            s_.fontFeatureValues.push_back(FontFeatureValue{family, kind, value.name, value.values});
+                    value = FontFeatureValue();
+                }
+            }
+            k = close;
+        }
     }
 
     void fontFace(std::size_t b, std::size_t e)

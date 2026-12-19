@@ -392,17 +392,23 @@ struct ComputedStyle
     const char* fontFeatures = nullptr;  ///< font-feature-settings as "tag=value,tag=value"; null: normal
     const char* fontVariantNumeric = nullptr;  ///< font-variant-numeric as features ("tnum=1,zero=1"); null: normal
     const char* fontVariations = nullptr;      ///< font-variation-settings as "@wght=450,@opsz=14"; null: normal
+    const char* fontAlternatesText = nullptr;  ///< font-variant-alternates as CSS gives it ("styleset(a, b)"); null: normal
+    const char* fontAlternates = nullptr;      ///< its features for the font family, from @font-feature-values ("ss02=1")
     bool fontKerningNone = false;              ///< font-kerning: none (auto and normal: the font kerns)
+    bool fontOpticalSizingNone = false;        ///< font-optical-sizing: none (auto: the optical size axis follows the font size)
     std::uint8_t textRendering = 0;            ///< text-rendering: auto, optimizespeed (no kerning, no ligatures), optimizelegibility, geometricprecision
     float fontSizeAdjust = 0;                  ///< font-size-adjust: the x-height that the font shows, as a part of font-size; 0: none
     /// The features and variations of the font, for platform::FontDescription::features (the later entries win).
     std::string fontFeatureText() const
     {
         std::string out = textRendering == 1 ? "kern=0,liga=0,clig=0" : fontKerningNone ? "kern=0" : "";
-        for (const char* part : {fontVariantNumeric, fontFeatures, fontVariations}) {
+        for (const char* part : {fontVariantNumeric, fontAlternates, fontFeatures, fontVariations}) {
             if (part)
                 out += (out.empty() ? "" : ",") + std::string(part);
         }
+        // ("!opsz": the optical size does not follow the font size.)
+        if (fontOpticalSizingNone)
+            out += (out.empty() ? "" : ",") + std::string("!opsz");
         return out;
     }
     std::uint8_t colorScheme = 0;  ///< color-scheme: 1 light, 2 dark; 0: normal (the schemes of the page)

@@ -220,6 +220,31 @@ int main()
         CHECK_EQ(span->style->fontFeatureText(), "tnum=1,zero=1,ss01=1,@wght=450,@opsz=20");
     }
     {
+        // font-variant-alternates: the names are those of the @font-feature-values rule of the font family; they give
+        // OpenType features. It is inherited; an element with another family takes the names of that family.
+        // font-optical-sizing: none is inherited too; the font shorthand sets both back.
+        Page p("<div><span>s</span><i>i</i><b>b</b><u>u</u></div>",
+               "@font-feature-values Inter, \"Other Font\" { @styleset { disambiguation: 2; open: 1 3 } @character-variant { tail: 5 2 }"
+               " @swash { fancy: 2 } }"
+               "div { font-family: 'Inter', serif; font-variant-alternates: styleset(disambiguation, open) character-variant(tail)"
+               " swash(fancy) historical-forms styleset(none); font-optical-sizing: none }"
+               " i { font-family: Other Font } b { font-family: serif } u { font: 20px Inter }");
+        CHECK_EQ(p.value("span", "font-variant-alternates"),
+                 "styleset(disambiguation, open) character-variant(tail) swash(fancy) historical-forms styleset(none)");
+        CHECK_EQ(p.value("span", "font-optical-sizing"), "none");
+        Element* e = nullptr;
+        querySelector(*p.doc, "span", e);
+        CHECK_EQ(e->style->fontFeatureText(), "ss02=1,ss01=1,ss03=1,cv05=2,swsh=2,hist=1,!opsz");
+        querySelector(*p.doc, "i", e);
+        CHECK_EQ(e->style->fontFeatureText(), "ss02=1,ss01=1,ss03=1,cv05=2,swsh=2,hist=1,!opsz");
+        querySelector(*p.doc, "b", e);
+        CHECK_EQ(e->style->fontFeatureText(), "hist=1,!opsz");
+        querySelector(*p.doc, "u", e);
+        CHECK_EQ(e->style->fontFeatureText(), "");
+        CHECK_EQ(p.value("u", "font-variant-alternates"), "normal");
+        CHECK_EQ(p.value("u", "font-optical-sizing"), "auto");
+    }
+    {
         // font-kerning: none is inherited and turns the kern feature of the font off.
         Page p("<div><span>s</span></div><p>p</p>", "div { font-kerning: none } p { font-kerning: normal }");
         CHECK_EQ(p.value("span", "font-kerning"), "none");

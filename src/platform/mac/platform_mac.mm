@@ -550,13 +550,9 @@ private:
                                                            &kCFTypeDictionaryValueCallBacks));
             CFArrayAppendValue(list, setting.ref);
         }
-        const void* key = kCTFontFeatureSettingsAttribute;
-        const void* value = list.ref;
-        CF<CFDictionaryRef> attrs(CFDictionaryCreate(nullptr, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks,
-                                                     &kCFTypeDictionaryValueCallBacks));
-        CF<CTFontDescriptorRef> descriptor(CTFontDescriptorCreateWithAttributes(attrs));
-        // The variations ("@tag=value"): the axes of the font at these values. A value at the default of its axis is
-        // left out, as Safari does (the optical size then follows the font size).
+        // The variations ("@tag=value"): the axes of the font at these values, with the values that the font has
+        // already (the weight of a web font). A value at the default of its axis is left out, as Safari does (the
+        // optical size then follows the font size).
         CF<CFArrayRef> axes(CTFontCopyVariationAxes(base));
         auto atDefault = [&](std::int64_t axis, double value) {
             for (CFIndex i = 0, n = axes ? CFArrayGetCount(axes) : 0; i < n; ++i) {
@@ -576,6 +572,11 @@ private:
             }
             return true;  // (the font has no such axis)
         };
+        CF<CFDictionaryRef> has(CTFontCopyVariation(base));
+        CF<CFMutableDictionaryRef> variation(has.ref ? CFDictionaryCreateMutableCopy(nullptr, 0, has)
+                                                     : CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
+                                                                                 &kCFTypeDictionaryValueCallBacks));
+        bool varied = false, opticalSize = false;
         for (std::string_view rest = features; !rest.empty();) {
             const std::size_t comma = rest.find(',');
             const std::string_view one = rest.substr(0, comma);
@@ -588,11 +589,21 @@ private:
             if (atDefault(axis, value))
                 continue;
             CF<CFNumberRef> id(CFNumberCreate(nullptr, kCFNumberSInt64Type, &axis));
-            if (CTFontDescriptorRef varied = CTFontDescriptorCreateCopyWithVariation(descriptor, id, value)) {
-                CFRelease(descriptor.ref);
-                descriptor.ref = varied;
-            }
+            CF<CFNumberRef> number(CFNumberCreate(nullptr, kCFNumberDoubleType, &value));
+            CFDictionarySetValue(variation, id.ref, number.ref);
+            varied = true;
+            opticalSize = opticalSize || axis == 0x6F70737A;  // 'opsz'
         }
+        // ("!opsz", font-optical-sizing: none: the optical size axis stays at its default, whatever the font size. An
+        // optical size of font-variation-settings wins: the font takes it as a variation.)
+        CF<CFMutableDictionaryRef> attrs(
+            CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+        CFDictionarySetValue(attrs, kCTFontFeatureSettingsAttribute, list.ref);
+        if (features.find("!opsz") != std::string::npos && !opticalSize)
+            CFDictionarySetValue(attrs, kCTFontOpticalSizeAttribute, CFSTR("none"));
+        if (varied)
+            CFDictionarySetValue(attrs, kCTFontVariationAttribute, variation.ref);
+        CF<CTFontDescriptorRef> descriptor(CTFontDescriptorCreateWithAttributes(attrs));
         CTFontRef copy = CTFontCreateCopyWithAttributes(base, 0, nullptr, descriptor);
         if (!copy)
             return base;

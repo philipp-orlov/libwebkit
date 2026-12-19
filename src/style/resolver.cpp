@@ -2356,6 +2356,41 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         s.fontKerningNone = isIdent(t[0], "none");
         s.font = nullptr;
         return true;
+    case P::FontOpticalSizing:
+        k = keyword(t, n, {"auto", "none"});
+        if (k < 0)
+            return false;
+        s.fontOpticalSizingNone = k == 1;
+        s.font = nullptr;
+        return true;
+    case P::FontVariantAlternates: {
+        // normal, historical-forms, or functions with names of @font-feature-values: kept as text; the features come
+        // when the font family is known (see finish()).
+        std::string out;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (isWs(t[i]))
+                continue;
+            if (t[i].type == TokenType::Function) {
+                const std::size_t e = css::valueEnd(t, i, n);
+                std::string names;
+                for (std::size_t j = i + 1; j + 1 < e; ++j)
+                    if (t[j].type == TokenType::Ident)
+                        names += (names.empty() ? "" : ", ") + std::string(t[j].text);
+                    else if (!isWs(t[j]) && t[j].type != TokenType::Comma)
+                        return false;
+                if (names.empty())
+                    return false;
+                out += (out.empty() ? "" : " ") + asciiLower(t[i].text) + "(" + names + ")";
+                i = e - 1;
+            } else if (isIdent(t[i], "historical-forms")) {
+                out += (out.empty() ? "" : " ") + std::string("historical-forms");
+            } else if (!(n == 1 && isIdent(t[i], "normal"))) {
+                return false;
+            }
+        }
+        s.fontAlternatesText = out.empty() ? nullptr : arenaString(c.arena, out);
+        return true;
+    }
     case P::FontVariantNumeric: {
         // normal, or keywords: kept as the OpenType features they turn on.
         static const std::pair<const char*, const char*> kFeatures[] = {
@@ -2885,6 +2920,8 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::TabSize: d.tabSize = s.tabSize; break;
     case P::FontFeatureSettings: d.fontFeatures = s.fontFeatures; break;
     case P::FontVariantNumeric: d.fontVariantNumeric = s.fontVariantNumeric; break;
+    case P::FontVariantAlternates: d.fontAlternatesText = s.fontAlternatesText; break;
+    case P::FontOpticalSizing: d.fontOpticalSizingNone = s.fontOpticalSizingNone; break;
     case P::FontKerning: d.fontKerningNone = s.fontKerningNone; break;
     case P::FontSizeAdjust: d.fontSizeAdjust = s.fontSizeAdjust; break;
     case P::TextRendering: d.textRendering = s.textRendering; break;
@@ -2940,6 +2977,9 @@ void inheritFrom(ComputedStyle& d, const ComputedStyle& p)
     d.textBoxEdgeUnder = p.textBoxEdgeUnder;
     d.fontFeatures = p.fontFeatures;
     d.fontVariantNumeric = p.fontVariantNumeric;
+    d.fontOpticalSizingNone = p.fontOpticalSizingNone;
+    d.fontAlternatesText = p.fontAlternatesText;
+    d.fontAlternates = p.fontAlternates;
     d.fontKerningNone = p.fontKerningNone;
     d.fontSizeAdjust = p.fontSizeAdjust;
     d.textRendering = p.textRendering;
@@ -3356,6 +3396,8 @@ struct StyleResolver::Impl
         std::vector<Applied> decls;
     };
     std::unordered_map<std::string, std::vector<KeyframeDecls>> keyframes;
+    /// The numbers of the names of @font-feature-values rules, by "family\nkind\nname" (the last rule of a name wins).
+    std::unordered_map<std::string, std::vector<int>> fontFeatureValues;
     /// The custom properties of @property rules, by name (the last rule of a name wins).
     struct Registered
     {
@@ -3504,6 +3546,8 @@ struct StyleResolver::Impl
                                                        pr.initialCount}};
             anyNonInherited = anyNonInherited || !pr.inherits;
         }
+        for (const css::FontFeatureValue& value : sheet.fontFeatureValues)
+            fontFeatureValues[value.family + "\n" + value.kind + "\n" + value.name] = value.values;
         for (const css::KeyframesRule& kf : sheet.keyframes) {
             bool ok = true;
             for (const auto& list : sheet.conditions[kf.condition])
@@ -4447,8 +4491,76 @@ struct StyleResolver::Impl
         return s;
     }
 
+    /// The OpenType features of font-variant-alternates for the font family of the style: the names are those of the
+    /// @font-feature-values rules of the first family that has them.
+    const char* fontAlternates(const ComputedStyle& s)
+    {
+        static const std::pair<const char*, const char*> kTags[] = {
+            {"stylistic", "salt"}, {"swash", "swsh"}, {"ornaments", "ornm"}, {"annotation", "nalt"}};
+        std::string out;
+        const auto add = [&](const std::string& feature) { out += (out.empty() ? "" : ",") + feature; };
+        const auto twoDigits = [](int v) { return (v < 10 ? "0" : "") + std::to_string(v); };
+        std::string_view rest = s.fontAlternatesText;
+        while (!rest.empty()) {
+            // (One entry: "kind(name, name)" or "historical-forms".)
+            const std::size_t open = rest.find('('), space = rest.find(' ');
+            if (open == std::string_view::npos || space < open) {
+                add("hist=1");
+                rest.remove_prefix(space == std::string_view::npos ? rest.size() : space + 1);
+                continue;
+            }
+            const std::string kind(rest.substr(0, open));
+            const std::size_t close = rest.find(')', open);
+            std::string_view names = rest.substr(open + 1, close - open - 1);
+            while (!names.empty()) {
+                const std::size_t comma = names.find(", ");
+                const std::string name(names.substr(0, comma));
+                names.remove_prefix(comma == std::string_view::npos ? names.size() : comma + 2);
+                // The families of the style, in their order.
+                std::string_view families = s.fontFamily ? s.fontFamily : "";
+                while (!families.empty()) {
+                    const std::size_t end = families.find(',');
+                    std::string family = asciiLower(trimSpace(families.substr(0, end)));
+                    families.remove_prefix(end == std::string_view::npos ? families.size() : end + 1);
+                    if (family.size() >= 2 && (family.front() == '"' || family.front() == '\''))
+                        family = family.substr(1, family.size() - 2);
+                    const auto found = fontFeatureValues.find(family + "\n" + kind + "\n" + name);
+                    if (found == fontFeatureValues.end())
+                        continue;
+                    const std::vector<int>& v = found->second;
+                    if (kind == "styleset") {
+                        for (int set : v)
+                            if (set >= 1 && set <= 99)
+                                add("ss" + twoDigits(set) + "=1");
+                    } else if (kind == "character-variant") {
+                        if (v[0] >= 1 && v[0] <= 99)
+                            add("cv" + twoDigits(v[0]) + "=" + std::to_string(v.size() > 1 ? v[1] : 1));
+                    } else {
+                        for (const auto& [css, tag] : kTags)
+                            if (kind == css)
+                                add(std::string(tag) + "=" + std::to_string(v[0]));
+                    }
+                    break;
+                }
+            }
+            rest.remove_prefix(std::min(rest.size(), close == std::string_view::npos ? rest.size() : close + 2));
+        }
+        return out.empty() ? nullptr : arenaString(arena, out);
+    }
+
     void finish(const Element& element, ComputedStyle& s, const ComputedStyle& parent, bool isRoot, bool pseudo)
     {
+        // font-variant-alternates: the features of its names for the font family. (As the parent: its features.)
+        if (!s.fontAlternatesText) {
+            if (s.fontAlternates)
+                s.font = nullptr;
+            s.fontAlternates = nullptr;
+        } else if (isRoot || s.fontAlternatesText != parent.fontAlternatesText || s.fontFamily != parent.fontFamily) {
+            const char* features = fontFeatureValues.empty() ? nullptr : fontAlternates(s);
+            if ((features == nullptr) != (s.fontAlternates == nullptr) || (features && std::strcmp(features, s.fontAlternates) != 0))
+                s.font = nullptr;
+            s.fontAlternates = features;
+        }
         // The padding of a text field and a text area is a whole number of px (0.25em 0.5em in the browser's sheet).
         if (!pseudo && (element.hasTag(names::input) || element.hasTag(names::textarea)))
             for (int i = 0; i < 4; ++i)
@@ -5081,7 +5193,8 @@ bool sameLayout(const ComputedStyle& before, const ComputedStyle& now)
     // Text and lists that layout reads: the same content in another place of the arena is the same value.
     for (const char* ComputedStyle::* text :
          {&ComputedStyle::fontFamily, &ComputedStyle::listStyleString, &ComputedStyle::listStyleImage, &ComputedStyle::fontFeatures,
-          &ComputedStyle::fontVariantNumeric, &ComputedStyle::fontVariations, &ComputedStyle::gridAreas,
+          &ComputedStyle::fontVariantNumeric, &ComputedStyle::fontVariations, &ComputedStyle::fontAlternatesText,
+          &ComputedStyle::fontAlternates, &ComputedStyle::gridAreas,
           &ComputedStyle::gridColumnStartName, &ComputedStyle::gridColumnEndName, &ComputedStyle::gridRowStartName,
           &ComputedStyle::gridRowEndName, &ComputedStyle::content, &ComputedStyle::contentImage, &ComputedStyle::containerName,
           &ComputedStyle::counterReset, &ComputedStyle::counterIncrement, &ComputedStyle::counterSet})
@@ -5522,7 +5635,7 @@ const std::vector<std::pair<std::string_view, std::string_view>>& unusedInitials
         {"overscroll-behavior", "auto"}, {"overscroll-behavior-x", "auto"}, {"overscroll-behavior-y", "auto"},
         {"touch-action", "auto"}, {"writing-mode", "horizontal-tb"},         {"font-variation-settings", "normal"}, {"font-variant-numeric", "normal"},
         {"font-variant-ligatures", "normal"}, {"font-variant-caps", "normal"}, {"font-stretch", "100%"},
-        {"font-optical-sizing", "auto"}, {"text-underline-offset", "auto"}, {"text-underline-position", "auto"},
+        {"text-underline-offset", "auto"}, {"text-underline-position", "auto"},
         {"text-decoration-thickness", "auto"}, {"text-decoration-skip-ink", "auto"}, {"zoom", "1"}, {"transform-style", "flat"},
         {"transform-box", "view-box"}, {"empty-cells", "show"}, {"scrollbar-gutter", "auto"},
         {"scrollbar-color", "auto"}, {"scroll-margin-top", "0px"}, {"scroll-margin-right", "0px"}, {"scroll-margin-bottom", "0px"},
@@ -5807,6 +5920,8 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
         return names[s.textRendering];
     }
     case P::FontSizeAdjust: return s.fontSizeAdjust > 0 ? formatNumber(std::round(double(s.fontSizeAdjust) * 1e6) / 1e6) : "none";
+    case P::FontVariantAlternates: return s.fontAlternatesText ? s.fontAlternatesText : "normal";
+    case P::FontOpticalSizing: return s.fontOpticalSizingNone ? "none" : "auto";
     case P::FontVariantNumeric: {
         static const std::pair<const char*, const char*> kNames[] = {
             {"lnum", "lining-nums"}, {"onum", "oldstyle-nums"}, {"pnum", "proportional-nums"}, {"tnum", "tabular-nums"},
