@@ -24,7 +24,9 @@
 #include "wasm/js.hpp"
 #include "webkit/platform.hpp"
 
+#ifdef WEBKIT_WITH_ZIP
 #include <zip/zip.hpp>
+#endif
 
 namespace webkit {
 
@@ -582,6 +584,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         }, 2);
         // CompressionStream and DecompressionStream: __zip(format, bytes, unpack) gives an ArrayBuffer, or null when
         // the data is not valid.
+#ifdef WEBKIT_WITH_ZIP
         method(g, "__zip", [this](CallInfo& c) {
             const std::string name = c.arg(0).toString();
             const zip::Format format = name == "gzip" ? zip::Format::Gzip : name == "deflate" ? zip::Format::Zlib : zip::Format::Raw;
@@ -595,6 +598,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             std::memcpy(buffer.bytes().data, out.data(), out.size());
             return buffer;
         }, 3);
+#endif
         // The WebAssembly object, libwasm's (the prelude makes it at its first use).
         method(g, "__webAssembly", [this](CallInfo&) { return wasm::js::makeWebAssembly(ctx); });
     }

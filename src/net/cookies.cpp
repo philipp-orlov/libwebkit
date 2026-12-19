@@ -75,7 +75,11 @@ std::int64_t parseDate(std::string_view s)
     tm.tm_hour = hour;
     tm.tm_min = minute;
     tm.tm_sec = second;
+#ifdef _WIN32
+    return std::int64_t(_mkgmtime(&tm));
+#else
     return std::int64_t(timegm(&tm));
+#endif
 }
 
 bool domainMatches(const std::string& host, const std::string& domain)

@@ -62,7 +62,7 @@ add_subdirectory("${WEBKIT_LIBS_DIR}/libhttp" libhttp EXCLUDE_FROM_ALL)
 add_subdirectory("${WEBKIT_LIBS_DIR}/libwasm" libwasm EXCLUDE_FROM_ALL)
 
 if(MSVC)
-    set(WEBKIT_WARNINGS /W4 /D_CRT_SECURE_NO_WARNINGS)
+    set(WEBKIT_WARNINGS /W4 /D_CRT_SECURE_NO_WARNINGS /D_USE_MATH_DEFINES)
 else()
     set(WEBKIT_WARNINGS -Wall -Wextra -Wno-unused-parameter)
 endif()
