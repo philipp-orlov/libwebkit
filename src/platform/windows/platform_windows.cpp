@@ -982,8 +982,7 @@ private:
             return;
         }
         busy_ = true;
-        do {
-            again_ = false;
+        const auto runTasks = [this] {
             std::deque<std::function<void()>> batch;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -992,7 +991,12 @@ private:
             }
             for (auto& task : batch)
                 task();
-            // The timers that are due now (not those that the timers add).
+        };
+        do {
+            again_ = false;
+            runTasks();
+            // The timers that are due now (not those that the timers add). The tasks that a timer posts run before the
+            // next timer, as in the other run loops: a timer that stops the loop comes after them.
             const double t = now();
             while (!timers_.empty() && timers_.begin()->first <= t) {
                 auto first = timers_.begin();
@@ -1000,6 +1004,7 @@ private:
                 ids_.erase(first->second.id);
                 timers_.erase(first);
                 task();
+                runTasks();
             }
         } while (again_);
         busy_ = false;
