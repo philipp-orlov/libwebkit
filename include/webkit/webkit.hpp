@@ -9,7 +9,7 @@
 //   view.navigationDelegate = &myNavigationDelegate;
 //   view.load(webkit::URLRequest("https://example.com/"));
 //
-// On macOS, view.nativeView() is an NSView to put in a window. Elsewhere (and for tests), the application draws
+// On macOS, view.nativeView() is an NSView to put in a window; on Windows, an HWND. Elsewhere (and for tests), the application draws
 // view.displayList() itself or takes snapshots, and sends the input with the input functions.
 //
 // Everything runs on the main thread: the thread that makes the view and runs the platform's run loop.
@@ -521,15 +521,16 @@ public:
     /// The count of the matches that findString finds in the page, one after the other.
     int countMatches(const std::string& text, bool caseSensitive = false);
 
-#if defined(__APPLE__)
-    /// The NSView (an object of the class WebKitView) that shows this view, made at the first call.
+#if defined(__APPLE__) || defined(_WIN32)
+    /// The NSView (an object of the class WebKitView) that shows this view, made at the first call. On Windows: the
+    /// HWND of a child window (class "WebKitView"); put it in a window with SetParent, and give it the size of its place.
     void* nativeView();
 #endif
 
     Page& page() { return *page_; }
 
 private:
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
     void releaseNativeView();
 #endif
     WebViewConfiguration configuration_;

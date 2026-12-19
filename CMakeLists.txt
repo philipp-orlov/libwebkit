@@ -3,9 +3,9 @@
 
 # libwebkit: a web engine with the interface of Apple's WebKit (WKWebView and its delegates), in C++17.
 #   webkit             the library: HTML, CSS, layout, paint, the DOM for JavaScript (libscript), the loader (libhttp)
-#   webkit_window      the example: one window with one web view, for macOS (examples/window)
-# System code is behind src/platform/<system>. macOS is done; Linux and Windows use the headless platform until their
-# folders are filled in (see docs/porting.md).
+#   webkit_window      the example: one window with one web view, for macOS and Windows (examples/window)
+# System code is behind src/platform/<system>. macOS and Windows are done; Linux uses the headless platform until its
+# folder is filled in (see docs/porting.md).
 cmake_minimum_required(VERSION 3.16...3.28)
 project(libwebkit VERSION 0.1 LANGUAGES CXX)
 
@@ -136,7 +136,8 @@ elseif(WIN32)
     list(APPEND WEBKIT_SOURCES
         src/platform/windows/platform_windows.cpp
         src/platform/windows/draw_windows.cpp
-        src/platform/windows/canvas_windows.cpp)
+        src/platform/windows/canvas_windows.cpp
+        src/platform/windows/view_windows.cpp)
 else()
     list(APPEND WEBKIT_SOURCES src/platform/linux/platform_linux.cpp)
 endif()
@@ -156,12 +157,12 @@ if(APPLE)
         "-framework ImageIO" "-framework QuartzCore" "-framework IOSurface" "-framework AVFoundation" "-framework CoreMedia"
         "-framework CoreVideo" "-framework VideoToolbox")
 elseif(WIN32)
-    target_link_libraries(webkit PUBLIC d2d1 d3d11 dxgi dxguid dwrite windowscodecs ole32 user32)
+    target_link_libraries(webkit PUBLIC d2d1 d3d11 dxgi dxguid dwrite windowscodecs ole32 user32 comctl32 imm32)
 endif()
 
 if(WEBKIT_BUILD_TESTS AND BUILD_TESTING)
     add_subdirectory(tests)
 endif()
-if(WEBKIT_BUILD_EXAMPLES AND APPLE)
+if(WEBKIT_BUILD_EXAMPLES AND (APPLE OR WIN32))
     add_subdirectory(examples/window)
 endif()

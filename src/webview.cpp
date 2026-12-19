@@ -276,7 +276,7 @@ WebView::WebView(const WebViewConfiguration& configuration)
 
 WebView::~WebView()
 {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
     releaseNativeView();
 #endif
     page_.reset();
