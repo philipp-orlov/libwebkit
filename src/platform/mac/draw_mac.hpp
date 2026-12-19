@@ -25,7 +25,7 @@ void drawDisplayItems(CGContextRef context, const DisplayList& list, const std::
 /// An image of the platform from `image`; it takes the reference.
 std::shared_ptr<Image> makeImage(CGImageRef image);
 /// Video and audio (media_mac.mm): Platform::createMediaPlayer and Platform::canPlayMedia.
-std::unique_ptr<MediaPlayer> createMacMediaPlayer(const std::string& url, const std::vector<std::pair<std::string, std::string>>& headers);
+std::unique_ptr<MediaPlayer> createMacMediaPlayer(const std::string& url, MediaFetch fetch);
 std::string canPlayMacMedia(std::string_view type);
 
 }  // namespace webkit::platform

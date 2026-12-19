@@ -1228,10 +1228,9 @@ public:
             format.comma = [both containsString:@","];
     }
 
-    std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url,
-                                                   const std::vector<std::pair<std::string, std::string>>& headers) override
+    std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url, MediaFetch fetch) override
     {
-        return createMacMediaPlayer(url, headers);
+        return createMacMediaPlayer(url, std::move(fetch));
     }
     std::string canPlayMedia(std::string_view type) override { return canPlayMacMedia(type); }
 

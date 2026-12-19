@@ -266,8 +266,9 @@ private:
     // Subresources.
     /// `destination`: what the resource is for, as Sec-Fetch-Dest names it ("script", "style", "image", "font").
     /// `from`: the element that asks, for its referrer policy.
+    /// `headers`: more request headers (a Range).
     std::uint64_t loadResource(const Url& url, std::function<void(ResourceResponse&&)> done, bool counts = true,
-                               const char* destination = "empty", const Element* from = nullptr);
+                               const char* destination = "empty", const Element* from = nullptr, HeaderList headers = {});
     /// The referrer policy of a request that `element` makes (rel="noreferrer", referrerpolicy), else of the document.
     ReferrerPolicy referrerPolicyOf(const Element* element) const;
     void loadStyleSheet(Element& link);  ///< also the fetch of a <link rel=preload>, which fires load or error

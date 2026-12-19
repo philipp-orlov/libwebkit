@@ -8,7 +8,6 @@
 #include <limits>
 
 #include "base/string.hpp"
-#include "net/cookies.hpp"
 #include "page/page.hpp"
 
 namespace webkit {
@@ -83,15 +82,40 @@ void Page::mediaLoad(Element& element)
         return;
     Url url = doc_->completeUrl(src);
     if (!src.empty() && url.valid && checkRequest(url, "video").empty()) {  // (mixed content: the player gets https)
-        std::vector<std::pair<std::string, std::string>> headers;
-        if (url.scheme == "http" || url.scheme == "https") {
-            headers.emplace_back("User-Agent", userAgent());
-            if (std::string referrer = referrerFor(doc_->url, url, doc_->referrerPolicy); !referrer.empty())
-                headers.emplace_back("Referer", std::move(referrer));
-            if (std::string cookie = cookies().get(url, cookieContextOf(firstParty())); !cookie.empty())
-                headers.emplace_back("Cookie", std::move(cookie));
+        // The player of the system makes no request: it asks the loader for each byte range, as an image loads.
+        platform::MediaFetch fetch;
+        if (url.isHttp()) {
+            const char* destination = element.hasTag(names::video) ? "video" : "audio";
+            fetch = [this, alive = alive_, url, destination, from = Ref<Element>(&element)](std::uint64_t first, std::uint64_t last,
+                                                                                          std::function<void(platform::MediaBytes&&)> done) {
+                if (!*alive)
+                    return;
+                const std::string range = "bytes=" + std::to_string(first) + "-" + std::to_string(last);
+                loadResource(url, [first, last, done = std::move(done)](ResourceResponse&& r) {
+                    platform::MediaBytes b;
+                    b.mimeType = r.mimeType;
+                    if (r.mimeType.find("mpegurl") != std::string::npos) {  // (HLS: the system loads its parts itself)
+                        done(std::move(b));
+                        return;
+                    }
+                    if (r.status == 206) {
+                        // Content-Range: bytes <first>-<last>/<total>
+                        const std::string cr = r.header("Content-Range");
+                        const std::size_t slash = cr.rfind('/');
+                        b.ok = cr.rfind("bytes " + std::to_string(first) + "-", 0) == 0 && slash != std::string::npos;
+                        b.total = b.ok ? std::strtoull(cr.c_str() + slash + 1, nullptr, 10) : 0;
+                        b.ranges = true;
+                        b.bytes = std::move(r.body);
+                    } else if (r.ok() && first < r.body.size()) {  // (the server sends the whole file)
+                        b.ok = true;
+                        b.total = r.body.size();
+                        b.bytes = r.body.substr(std::size_t(first), std::size_t(std::min<std::uint64_t>(last, r.body.size() - 1) - first + 1));
+                    }
+                    done(std::move(b));
+                }, false, destination, from.get(), {{"Range", range}});
+            };
         }
-        m.player = platform_.createMediaPlayer(url.href(), headers);
+        m.player = platform_.createMediaPlayer(url.href(), std::move(fetch));
     }
     if (!m.player) {
         m.error = 4;  // MEDIA_ERR_SRC_NOT_SUPPORTED

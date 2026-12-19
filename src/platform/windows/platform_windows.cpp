@@ -1158,10 +1158,9 @@ public:
 
     std::unique_ptr<Canvas> createCanvas(int width, int height) override { return win::createCanvas(width, height); }
 
-    std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url,
-                                                   const std::vector<std::pair<std::string, std::string>>& headers) override
+    std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url, MediaFetch fetch) override
     {
-        (void)headers;  // (the media engine makes its own requests)
+        (void)fetch;  // (the media engine makes its own requests)
         return win::createMediaPlayer(url);
     }
     std::string canPlayMedia(std::string_view type) override { return win::canPlayMedia(type); }

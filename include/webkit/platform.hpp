@@ -124,6 +124,18 @@ struct MediaState
     int height = 0;
 };
 
+/// Bytes of a media file from the engine's loader.
+struct MediaBytes
+{
+    bool ok = false;         ///< false: a network error, a blocked request, or an HTTP error
+    std::string mimeType;    ///< of the response
+    std::uint64_t total = 0; ///< the size of the whole file
+    bool ranges = false;     ///< the server gives byte ranges
+    std::string bytes;       ///< from the start of the asked range
+};
+/// Load the bytes `from` to `to` (both included) of the file. `done` runs on the main thread.
+using MediaFetch = std::function<void(std::uint64_t from, std::uint64_t to, std::function<void(MediaBytes&&)> done)>;
+
 /// A video or an audio file that the system plays: it loads the file, and plays the sound. The engine asks for the
 /// state and the picture (it does not get calls from the player).
 class MediaPlayer
@@ -273,13 +285,13 @@ public:
     /// The formats of date and time fields (the default: those of the United States). A platform sets it from the
     /// user's region.
     DateFormat dateFormat;
-    /// A player for the video or audio file at `url` (http, https or file), paused at the start. The system loads the
-    /// file with these request headers. Null when the platform plays no media.
-    virtual std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url,
-                                                           const std::vector<std::pair<std::string, std::string>>& headers)
+    /// A player for the video or audio file at `url` (http, https or file), paused at the start. The engine loads the
+    /// bytes of an http or https file: the player calls `fetch` for each range that it needs (the loader's rules apply).
+    /// Null when the platform plays no media.
+    virtual std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url, MediaFetch fetch)
     {
         (void)url;
-        (void)headers;
+        (void)fetch;
         return nullptr;
     }
     /// Can the platform play a file of this MIME type (with its codecs parameter)? "", "maybe" or "probably".

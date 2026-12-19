@@ -159,7 +159,7 @@ if(APPLE)
     target_compile_options(webkit PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     target_link_libraries(webkit PUBLIC "-framework Cocoa" "-framework CoreText" "-framework CoreGraphics"
         "-framework ImageIO" "-framework QuartzCore" "-framework IOSurface" "-framework AVFoundation" "-framework CoreMedia"
-        "-framework CoreVideo" "-framework VideoToolbox")
+        "-framework CoreVideo" "-framework VideoToolbox" "-framework UniformTypeIdentifiers")
 elseif(WIN32)
     target_link_libraries(webkit PUBLIC d2d1 d3d11 dxgi dxguid dwrite windowscodecs ole32 oleaut32 user32 comctl32 imm32 mfuuid)
 endif()

@@ -71,10 +71,9 @@ public:
     }
     std::string genericFamily(std::string_view generic) override { return base_.genericFamily(generic); }
     bool scrollbarsAlwaysShow() override { return base_.scrollbarsAlwaysShow(); }
-    std::unique_ptr<platform::MediaPlayer> createMediaPlayer(const std::string& url,
-                                                             const std::vector<std::pair<std::string, std::string>>& headers) override
+    std::unique_ptr<platform::MediaPlayer> createMediaPlayer(const std::string& url, platform::MediaFetch fetch) override
     {
-        return base_.createMediaPlayer(url, headers);
+        return base_.createMediaPlayer(url, std::move(fetch));
     }
     std::string canPlayMedia(std::string_view type) override { return base_.canPlayMedia(type); }
     std::unique_ptr<platform::Canvas> createCanvas(int width, int height) override { return base_.createCanvas(width, height); }

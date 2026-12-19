@@ -1181,7 +1181,7 @@ ReferrerPolicy Page::referrerPolicyOf(const Element* element) const
 }
 
 std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResponse&&)> done, bool counts, const char* destination,
-                                 const Element* from)
+                                 const Element* from, HeaderList headers)
 {
     if (counts) {
         ++pending_;
@@ -1196,6 +1196,7 @@ std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResp
         rq.referrerPolicy = referrerPolicyOf(from);
     }
     rq.credentials = true;
+    rq.headers = std::move(headers);
     if (url.isHttp()) {
         // Fetch metadata. (With no list of public suffixes, another host of the same site counts as cross-site.)
         rq.headers.emplace_back("Sec-Fetch-Dest", destination);

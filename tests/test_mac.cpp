@@ -7,6 +7,11 @@
 #include <fstream>
 #include <iterator>
 
+#include <mutex>
+#include <thread>
+
+#include <http/server.hpp>
+
 #include "webkit/webkit.hpp"
 
 #include "check.hpp"
@@ -506,6 +511,70 @@ int main()
                  "0");
         runUntil(mac.runLoop(), [&] { return eval("bad").find("Error") != std::string::npos; });
         CHECK_EQ(eval("bad"), "\"error4 NotSupportedError\"");
+    }
+    {
+        // A video from a server goes through the loader of the engine: the server gets byte ranges with the headers of
+        // the engine (Sec-GPC), never a request of the player of the system ("AppleCoreMedia").
+        std::ifstream in(WEBKIT_TEST_DATA "/red-blue.mp4", std::ios::binary);
+        const std::string video((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::mutex seenMutex;
+        std::vector<std::string> seen;  // for each request: its Range, and "engine" or the User-Agent
+        http::ServerConfig sc;
+        sc.host = "127.0.0.1";
+        sc.port = 0;
+        sc.ioThreads = 1;
+        http::Server server(sc);
+        server.onGet("/red-blue.mp4", [&](http::HttpContext& c) {
+            const std::string range(c.request().headers.get("Range"));
+            {
+                std::lock_guard<std::mutex> lock(seenMutex);
+                seen.push_back(range + " " + (c.request().headers.get("Sec-GPC") == "1" ? std::string("engine") : std::string(c.request().headers.get("User-Agent"))));
+            }
+            std::size_t from = 0, to = video.size() - 1;
+            if (range.rfind("bytes=", 0) == 0) {
+                from = std::stoul(range.substr(6));
+                const std::size_t dash = range.find('-');
+                if (dash + 1 < range.size())
+                    to = std::min<std::size_t>(std::stoul(range.substr(dash + 1)), video.size() - 1);
+                c.status(206).header("Content-Range", "bytes " + std::to_string(from) + "-" + std::to_string(to) + "/" + std::to_string(video.size()));
+            }
+            c.header("Accept-Ranges", "bytes").bytes(video.data() + from, to - from + 1, "video/mp4");
+        });
+        std::thread serverThread([&] { server.run(); });
+        for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        WebView v(cfg);
+        Done loaded;
+        v.navigationDelegate = &loaded;
+        v.loadHTMLString("<video id=v muted src='http://127.0.0.1:" + std::to_string(server.boundPort()) + "/red-blue.mp4'></video>", "about:blank");
+        runUntil(mac.runLoop(), [&] { return loaded.finished; });
+        std::string state;
+        for (int i = 0; i < 50 && state.rfind("\"4,2", 0) != 0; ++i) {
+            bool got = false;
+            v.evaluateJavaScript("const e = document.getElementById('v'); [e.readyState, e.duration, e.videoWidth].join()",
+                                 [&](const std::string& json, const Error*) {
+                                     state = json;
+                                     got = true;
+                                 });
+            runUntil(mac.runLoop(), [&] { return got; });
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+            runUntil(mac.runLoop(), [&] { return std::chrono::steady_clock::now() > until; });
+        }
+        CHECK_EQ(state, std::string("\"4,2,160\""));
+        // HLS: AVFoundation loads the parts of a playlist itself, so the engine does not offer it.
+        std::string hls;
+        v.evaluateJavaScript("document.getElementById('v').canPlayType('application/vnd.apple.mpegurl')",
+                             [&](const std::string& json, const Error*) { hls = json; });
+        runUntil(mac.runLoop(), [&] { return !hls.empty(); });
+        CHECK_EQ(hls, std::string("\"\""));
+        {
+            std::lock_guard<std::mutex> lock(seenMutex);
+            CHECK(!seen.empty());
+            for (const std::string& s : seen)
+                CHECK_EQ(s.substr(s.rfind(' ') + 1), std::string("engine"));
+        }
+        server.stop();
+        serverThread.join();
     }
     {
         // Strict fingerprint protection: a font that is not on the fixed list is as a font that is not installed.
