@@ -249,6 +249,11 @@ int main()
         });
         sockets.push_back(std::move(c));
     }, chat);
+    // What a request had: its cookies, its destination and its referrer.
+    server.onGet("/res", [](http::HttpContext& c) {
+        const auto& h = c.request().headers;
+        c.text("res " + std::string(h.get("cookie")) + "|" + std::string(h.get("sec-fetch-dest")) + "|" + std::string(h.get("referer")));
+    });
     std::thread serverThread([&] { server.run(); });
     for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1511,6 +1516,40 @@ int main()
         CHECK_EQ(eval(view, "scrollY"), std::string("0"));
     }
 
+    {
+        // loadResource: a load with the loader of the view, for the application. It sends no cookies; a failure is an
+        // error; a data: URL needs no request.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        HTTPCookie cookie;
+        cookie.name = "k";
+        cookie.value = "v";
+        cookie.domain = "127.0.0.1";
+        cfg.websiteDataStore->httpCookieStore().setCookie(cookie);
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/res")); });
+        CHECK_EQ(eval(view, "document.body.textContent"), std::string("\"res k=v|document|\""));
+        std::vector<std::string> got;
+        URLRequest request(base + "/res");
+        request.headers.emplace_back("Sec-Fetch-Dest", "image");
+        view.loadResource(request, [&](const URLResponse& response, const std::string& body, const Error* error) {
+            got.push_back(std::to_string(response.statusCode) + " " + response.mimeType + " " + body + (error ? " error" : ""));
+        });
+        view.loadResource(URLRequest("http://127.0.0.1:1/none"), [&](const URLResponse& response, const std::string& body, const Error* error) {
+            got.push_back(std::to_string(response.statusCode) + " " + body + (error && error->code == ErrorNetwork ? "network error" : "?") +
+                          (error ? " " + error->failingUrl : ""));
+        });
+        view.loadResource(URLRequest("data:text/plain,a%20b"), [&](const URLResponse& response, const std::string& body, const Error* error) {
+            got.push_back(response.mimeType + " " + body + (error ? " error" : ""));
+        });
+        CHECK(runUntil([&] { return got.size() == 3; }));
+        std::sort(got.begin(), got.end());
+        CHECK_EQ(got.size() == 3 ? got[0] + ";" + got[1] + ";" + got[2] : std::string(),
+                 std::string("0 network error http://127.0.0.1:1/none;200 text/plain res |image|;text/plain a b"));
+    }
     server.stop();
     serverThread.join();
     {

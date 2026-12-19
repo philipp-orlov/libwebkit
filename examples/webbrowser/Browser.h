@@ -58,8 +58,13 @@ NSString* searchEngineName();
 /// The icon of a site, by its host. The completion runs on the main thread, with nil when the site has none.
 @interface Favicons : NSObject
 + (NSImage*)cachedIconForHost:(NSString*)host;
-/// `store`: keep the icon in a file for the next run (not for a private window).
-+ (void)iconForPage:(NSString*)pageURL candidates:(NSArray<NSString*>*)candidates store:(BOOL)store completion:(void (^)(NSImage*))completion;
+/// `store`: keep the icon in a file for the next run (not for a private window). `view`: the web view of the tab,
+/// whose loader makes the requests, or null when the tab is gone (then the completion does not run).
++ (void)iconForPage:(NSString*)pageURL
+         candidates:(NSArray<NSString*>*)candidates
+              store:(BOOL)store
+               view:(webkit::WebView* (^)(void))view
+         completion:(void (^)(NSImage*))completion;
 @end
 
 @class BrowserWindowController;

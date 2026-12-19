@@ -462,6 +462,12 @@ public:
     std::string customUserAgent;
     std::string userAgent() const;
 
+    /// Load a resource with the loader of this view. `completion` runs on the main thread: the response and its
+    /// body, or an error. The request sends no cookies and stores none. A new document of the view cancels the load:
+    /// then `completion` does not run.
+    void loadResource(const URLRequest& request,
+                      std::function<void(const URLResponse&, const std::string& body, const Error* error)> completion);
+
     // Size, zoom, scrolling.
     void setFrame(float width, float height);
     float width() const;

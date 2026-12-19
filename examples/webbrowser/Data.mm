@@ -337,36 +337,36 @@ static NSString* typedForm(NSString* url)
     return stored;
 }
 
-+ (void)fetch:(NSArray<NSURL*>*)urls at:(NSUInteger)index host:(NSString*)host store:(BOOL)store completion:(void (^)(NSImage*))completion
+/// The first of `urls` that gives an image, with the loader of the web view that `view` returns: the request obeys the
+/// rules of the engine and of the store of that view. `view` returns null when the tab is gone: the work stops there.
++ (void)fetch:(NSArray<NSURL*>*)urls at:(NSUInteger)index host:(NSString*)host store:(BOOL)store view:(WebView* (^)(void))view completion:(void (^)(NSImage*))completion
 {
+    WebView* webView = view();
+    if (!webView)
+        return;
     if (index >= urls.count) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(nil);
-        });
+        completion(nil);
         return;
     }
-    static NSURLSession* session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
-    [[session dataTaskWithURL:urls[index]
-            completionHandler:^(NSData* data, NSURLResponse* response, NSError* error) {
-                // (The session gives the text of a data: URL as it is in the URL, with its percent escapes.)
-                if ([urls[index].scheme isEqualToString:@"data"] && [urls[index].absoluteString rangeOfString:@";base64,"].location == NSNotFound)
-                    data = [[[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] stringByRemovingPercentEncoding]
-                        dataUsingEncoding:NSUTF8StringEncoding];
-                NSImage* image = data.length ? [[NSImage alloc] initWithData:data] : nil;
-                if (!image.isValid || image.size.width < 1) {
-                    [self fetch:urls at:index + 1 host:host store:store completion:completion];
-                    return;
-                }
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self.cache setObject:image forKey:host];
-                    if (store)
-                        [data writeToURL:[self fileForHost:host] atomically:YES];
-                    completion(image);
-                });
-            }] resume];
+    // (A data: URL is decoded in place by the loader, with no request.)
+    URLRequest request(str(urls[index].absoluteString));
+    request.headers.emplace_back("Accept", "image/*,*/*;q=0.8");
+    request.headers.emplace_back("Sec-Fetch-Dest", "image");
+    webView->loadResource(request, [=](const URLResponse& response, const std::string& body, const Error* error) {
+        NSData* data = error || response.statusCode != 200 ? nil : [NSData dataWithBytes:body.data() length:body.size()];
+        NSImage* image = data.length ? [[NSImage alloc] initWithData:data] : nil;
+        if (!image.isValid || image.size.width < 1) {
+            [self fetch:urls at:index + 1 host:host store:store view:view completion:completion];
+            return;
+        }
+        [self.cache setObject:image forKey:host];
+        if (store)
+            [data writeToURL:[self fileForHost:host] atomically:YES];
+        completion(image);
+    });
 }
 
-+ (void)iconForPage:(NSString*)pageURL candidates:(NSArray<NSString*>*)candidates store:(BOOL)store completion:(void (^)(NSImage*))completion
++ (void)iconForPage:(NSString*)pageURL candidates:(NSArray<NSString*>*)candidates store:(BOOL)store view:(WebView* (^)(void))view completion:(void (^)(NSImage*))completion
 {
     NSURL* page = [NSURL URLWithString:pageURL];
     if (!page.host.length || ![page.scheme hasPrefix:@"http"]) {
@@ -385,7 +385,7 @@ static NSString* typedForm(NSString* url)
     // (with the port of the site: a local server is not at port 80)
     if (NSURL* root = [NSURL URLWithString:@"/favicon.ico" relativeToURL:page])
         [urls addObject:root.absoluteURL];
-    [self fetch:urls at:0 host:page.host store:store completion:completion];
+    [self fetch:urls at:0 host:page.host store:store view:view completion:completion];
 }
 
 @end

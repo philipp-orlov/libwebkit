@@ -331,6 +331,30 @@ void WebView::evaluateJavaScript(const std::string& source, std::function<void(c
 
 std::string WebView::userAgent() const { return page_->userAgent(); }
 
+void WebView::loadResource(const URLRequest& request,
+                           std::function<void(const URLResponse&, const std::string&, const Error*)> completion)
+{
+    ResourceRequest rq;
+    rq.url = Url::parse(request.url);
+    rq.method = request.httpMethod;
+    rq.headers = request.headers;
+    rq.body = request.httpBody;
+    rq.credentials = false;
+    page_->loader().load(std::move(rq), [url = request.url, completion = std::move(completion)](ResourceResponse&& r) {
+        URLResponse response;
+        response.url = r.url.href();
+        response.statusCode = r.status;
+        response.mimeType = r.mimeType;
+        response.headers = r.headers;
+        if (r.status == 0) {
+            const Error error{ErrorNetwork, "NSURLErrorDomain", r.error, url};
+            completion(response, std::string(), &error);
+            return;
+        }
+        completion(response, r.body, nullptr);
+    });
+}
+
 void WebView::setFrame(float w, float h) { page_->setViewport(w, h); }
 float WebView::width() const { return page_->viewWidth; }
 float WebView::height() const { return page_->viewHeight; }

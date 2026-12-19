@@ -744,6 +744,10 @@ static NSString* const kAlwaysShowTabBar = @"AlwaysShowTabBar";
     [Favicons iconForPage:url
                candidates:candidates
                     store:!_private
+                     view:^WebView* {
+                         BrowserTab* t = weakTab;
+                         return t ? &t.webView : nullptr;
+                     }
                completion:^(NSImage* icon) {
                    BrowserTab* t = weakTab;
                    // (the tab can be on another site by now)
