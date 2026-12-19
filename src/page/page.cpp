@@ -331,7 +331,7 @@ void Page::stop()
 }
 
 void Page::startNavigation(URLRequest request, NavigationType type, bool replace, int historyIndex, bool fromScript,
-                           std::optional<ReferrerPolicy> referrerPolicy)
+                           std::optional<ReferrerPolicy> referrerPolicy, bool fromPage)
 {
     if (fromScript) {
         // A script's navigation starts after the script: it must not tear down the document it runs in.
@@ -339,11 +339,12 @@ void Page::startNavigation(URLRequest request, NavigationType type, bool replace
         const std::uint64_t gen = generation_;
         platform_.runLoop().post([this, alive, gen, request = std::move(request), type, replace, historyIndex, referrerPolicy]() mutable {
             if (*alive && gen == generation_)
-                startNavigation(std::move(request), type, replace, historyIndex, false, referrerPolicy);
+                startNavigation(std::move(request), type, replace, historyIndex, false, referrerPolicy, true);
         });
         return;
     }
     navigationReferrerPolicy_ = referrerPolicy;
+    navigationFirstParty_ = fromPage || parent_ ? firstParty() : std::string();
     Url url = doc_ ? Url::parse(request.url, &doc_->url) : Url::parse(request.url);
     static std::uint64_t ids = 0;
     if (!url.valid) {
@@ -474,6 +475,8 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
         rq.referrerPolicy = parent_->referrerPolicyOf(owner_);
     }
     rq.credentials = true;
+    rq.firstParty = navigationFirstParty_;
+    rq.topLevelNavigation = !parent_;
     rq.navigation = !parent_ && type != NavigationType::FormSubmitted && type != NavigationType::FormResubmitted;
     rq.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
     // Fetch metadata of a navigation. The site is "none" for a load that the host starts; with no list of public
@@ -1093,6 +1096,7 @@ std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResp
     ResourceRequest rq;
     rq.url = url;
     rq.blocked = checkRequest(rq.url, destination);
+    rq.firstParty = firstParty();
     if (doc_->url.isHttp()) {
         rq.referrer = doc_->url.withoutFragment();
         rq.referrerPolicy = referrerPolicyOf(from);
@@ -1791,6 +1795,14 @@ std::vector<std::pair<std::string, std::string>>& Page::storage(const std::strin
 std::vector<std::pair<std::string, std::string>>& Page::databases(const std::string& origin)
 {
     return store_->indexedDatabases(origin);
+}
+
+std::string Page::firstParty()
+{
+    const Page* top = this;
+    while (top->parent_)
+        top = top->parent_;
+    return top->doc_ && top->doc_->url.isHttp() ? top->doc_->url.host : std::string();
 }
 
 std::string Page::checkRequest(Url& url, const char* destination)

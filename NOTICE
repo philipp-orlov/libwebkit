@@ -3,3 +3,6 @@ Copyright (c) 2026 Philipp Orlov
 
 This product includes software developed by Philipp Orlov.
 Licensed under the Apache License, Version 2.0.
+
+src/net/public_suffixes.cpp is made from the Public Suffix List (https://publicsuffix.org/), which is subject to the
+terms of the Mozilla Public License, v. 2.0 (https://mozilla.org/MPL/2.0/).

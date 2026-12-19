@@ -71,6 +71,8 @@ public:
     virtual platform::Platform& platform() = 0;
     virtual Loader& loader() = 0;
     virtual CookieJar& cookies() = 0;
+    /// The host of the page in the address field: cookies and the loader know a third party by it. Empty: none.
+    virtual std::string firstParty() { return std::string(); }
 
     /// Bring style and layout up to date; the root box after it (null without a body to show).
     virtual LayoutBox* updateLayout() = 0;

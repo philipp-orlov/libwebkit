@@ -266,6 +266,16 @@ int main()
         refLog[std::string(c.request().queryString)] = std::string(c.request().headers.get("referer"));
         c.text("ok");
     });
+    // A page that sets the cookie tp to its query, with a picture whose request the log keeps with its Cookie header.
+    server.onGet("/tp-frame", [](http::HttpContext& c) {
+        const std::string value(c.request().queryString);
+        c.header("Set-Cookie", "tp=" + value).text("<img src=\"/cookie-log?log-" + value + "\">", "text/html");
+    });
+    server.onGet("/cookie-log", [](http::HttpContext& c) {
+        std::lock_guard<std::mutex> lock(refMutex);
+        refLog[std::string(c.request().queryString)] = std::string(c.request().headers.get("cookie"));
+        c.text("ok");
+    });
     // A script that says that it ran; the log has its request.
     server.onGet("/mixed.js", [](http::HttpContext& c) {
         std::lock_guard<std::mutex> lock(refMutex);
@@ -1623,6 +1633,38 @@ int main()
         loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track?z=3")); });
         eval(view, "document.head.innerHTML = '<meta name=referrer content=origin>'; document.body.innerHTML = '<img src=\"/ref-log?meta\">'; 0");
         CHECK_EQ(sent("meta"), base + "/");
+    }
+    {
+        // Cookies of a third party: a frame of another site has its cookies in the partition of the page. The site
+        // itself, as the page in the address field, does not get them, and its own cookie does not go to the frame.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        const std::string other = "http://localhost:" + std::to_string(server.boundPort());
+        auto sent = [&](const std::string& key) {
+            std::string value = "(no request)";
+            runUntil([&] {
+                std::lock_guard<std::mutex> lock(refMutex);
+                auto it = refLog.find(key);
+                if (it == refLog.end())
+                    return false;
+                value = it->second;
+                return true;
+            }, 3000);
+            return value;
+        };
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track?frames")); });
+        eval(view, "document.body.innerHTML = '<iframe src=\"" + other + "/tp-frame?framed\"></iframe>'; 0");
+        CHECK_EQ(sent("log-framed"), std::string("tp=framed"));
+        loadAndWait(view, d, [&] { view.load(URLRequest(other + "/tp-frame?first")); });
+        CHECK_EQ(sent("log-first"), std::string("tp=first"));
+        CHECK_EQ(eval(view, "document.cookie"), std::string("\"tp=first\""));
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track?frames")); });
+        eval(view, "document.body.innerHTML = '<iframe src=\"" + other + "/cookie-log?log-frame-request\"></iframe>'; 0");
+        CHECK_EQ(sent("log-frame-request"), std::string("tp=framed"));
     }
     {
         // Mixed content. A page with https does not load a script or a fetch with http, and asks for an image with https.

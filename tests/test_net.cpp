@@ -18,6 +18,7 @@
 #include "net/hsts.hpp"
 #include "net/loader.hpp"
 #include "net/mixed_content.hpp"
+#include "net/public_suffix.hpp"
 #include "net/referrer.hpp"
 #include "net/tracking_params.hpp"
 #include "webkit/platform.hpp"
@@ -47,6 +48,12 @@ int main()
         c.setCookie(a).setCookie(h).text("ok");
     });
     server.onGet("/echo", [](http::HttpContext& c) { c.text(std::string(c.request().headers.get("cookie"))); });
+    // Cookies with their SameSite, and the Cookie header that a request had.
+    server.onGet("/cookie-set", [](http::HttpContext& c) {
+        c.header("Set-Cookie", std::string(c.request().queryString) + "=1").text("set");
+    });
+    server.onGet("/cookie-strict", [](http::HttpContext& c) { c.header("Set-Cookie", "st=1; SameSite=Strict").text("set"); });
+    server.onGet("/cookie-echo", [](http::HttpContext& c) { c.text(std::string(c.request().headers.get("cookie"))); });
     server.onGet("/hsts", [](http::HttpContext& c) { c.header("Strict-Transport-Security", "max-age=1000").text("plain"); });
     server.onGet("/gpc", [](http::HttpContext& c) {
         c.text(std::string(c.request().headers.get("sec-gpc")) + "|" + std::string(c.request().headers.get("dnt")));
@@ -146,6 +153,37 @@ int main()
         CHECK(live == 0);
     }
     {
+        // The loader gives the party of each request to the cookie jar.
+        CookieJar jar;
+        Loader loader(loop, jar);
+        std::string body;
+        auto fetch = [&](const std::string& path, const std::string& firstParty, bool navigation = false, const char* method = "GET") {
+            ResourceRequest rq;
+            rq.url = Url::parse(base + path);
+            rq.firstParty = firstParty;
+            rq.topLevelNavigation = navigation;
+            rq.method = method;
+            loader.load(std::move(rq), [&](ResourceResponse&& r) {
+                body = r.body;
+                loop.stop();
+            });
+            loop.run();
+            return body;
+        };
+        fetch("/cookie-set?lx", "");
+        fetch("/cookie-strict", "");
+        CHECK_EQ(fetch("/cookie-echo", ""), "lx=1; st=1");            // a request of the application: the same site
+        CHECK_EQ(fetch("/cookie-echo", "127.0.0.1"), "lx=1; st=1");   // a page of the same site
+        CHECK_EQ(fetch("/cookie-echo", "other.test"), "");            // a subresource of another site
+        CHECK_EQ(fetch("/cookie-echo", "other.test", true), "lx=1");  // a link from another site
+        // A cookie that a third party sets is in the partition of the page: only that site sees it.
+        fetch("/cookie-set?tp", "www.other.test");
+        CHECK_EQ(fetch("/cookie-echo", "other.test"), "tp=1");
+        CHECK_EQ(fetch("/cookie-echo", "third.test"), "");
+        CHECK_EQ(fetch("/cookie-echo", ""), "lx=1; st=1");
+        CHECK_EQ(fetch("/cookie-echo", "other.test", true), "lx=1");
+    }
+    {
         // HSTS: a host on the list gets https in place of http. A response with http does not put its host on the list.
         HstsList hsts;
         Loader loader(loop, cookies);
@@ -201,6 +239,121 @@ int main()
 #endif
     CHECK_EQ(results[7], "302 text/plain ");  // too many redirects: the last response
     CHECK_EQ(cookies.get(Url::parse(base + "/"), true), "a=1");
+    // The site of a host, by the Public Suffix List.
+    CHECK_EQ(registrableDomain("www.example.com"), "example.com");
+    CHECK_EQ(registrableDomain("example.com"), "example.com");
+    CHECK_EQ(registrableDomain("a.b.example.co.uk"), "example.co.uk");
+    CHECK_EQ(registrableDomain("co.uk"), "co.uk");
+    CHECK_EQ(registrableDomain("com"), "com");
+    CHECK_EQ(registrableDomain("localhost"), "localhost");
+    CHECK_EQ(registrableDomain("127.0.0.1"), "127.0.0.1");
+    CHECK_EQ(registrableDomain("[::1]"), "[::1]");
+    CHECK_EQ(registrableDomain("x.user.github.io"), "user.github.io");
+    CHECK_EQ(registrableDomain("www.ck"), "www.ck");          // an exception of the wildcard *.ck
+    CHECK_EQ(registrableDomain("a.www.ck"), "www.ck");
+    CHECK_EQ(registrableDomain("x.foo.bar.ck"), "foo.bar.ck");  // the wildcard: bar.ck is a public suffix
+    CHECK_EQ(registrableDomain("city.kobe.jp"), "city.kobe.jp");
+    CHECK_EQ(registrableDomain("x.a.unknowntld"), "a.unknowntld");
+    CHECK_EQ(registrableDomain("xn--bcher-kva.example"), "xn--bcher-kva.example");
+    CHECK(isPublicSuffix("com"));
+    CHECK(isPublicSuffix("co.uk"));
+    CHECK(isPublicSuffix("github.io"));
+    CHECK(isPublicSuffix("bar.ck"));
+    CHECK(!isPublicSuffix("www.ck"));
+    CHECK(!isPublicSuffix("example.com"));
+    CHECK(!isPublicSuffix("localhost"));
+    CHECK(!isPublicSuffix("127.0.0.1"));
+    // Cookies: SameSite.
+    {
+        CookieJar jar;
+        const Url a = Url::parse("https://a.test/dir/page");
+        jar.set(a, "lax=1; Path=/");
+        jar.set(a, "strict=1; Path=/; SameSite=Strict");
+        jar.set(a, "none=1; Path=/; SameSite=None; Secure");
+        jar.set(a, "odd=1; Path=/; SameSite=what");  // (a value that is not known is Lax)
+        jar.set(a, "bad=1; Path=/; SameSite=None");  // (None needs Secure)
+        CookieContext same{"a.test"};
+        CookieContext cross{"b.test"};
+        CookieContext link{"b.test", true};
+        CookieContext post{"b.test", true, true};
+        CHECK_EQ(jar.get(a, same), "lax=1; strict=1; none=1; odd=1");
+        CHECK_EQ(jar.get(a, cross), "none=1");
+        CHECK_EQ(jar.get(a, link), "lax=1; none=1; odd=1");
+        CHECK_EQ(jar.get(a, post), "none=1");
+        CHECK_EQ(jar.get(a, CookieContext()), "lax=1; strict=1; none=1; odd=1");
+        CHECK_EQ(jar.get(a), "lax=1; strict=1; none=1; odd=1");
+        jar.set(a, "sub=1; Path=/; Domain=a.test");
+        CHECK_EQ(jar.get(Url::parse("https://www.a.test/"), same), "sub=1");  // (another host of the same site)
+        jar.set(a, "hidden=1; Path=/; HttpOnly");
+        CookieContext script{"a.test"};
+        script.forScript = true;
+        CHECK_EQ(jar.get(a, script), "lax=1; strict=1; none=1; odd=1; sub=1");
+    }
+    // Cookies: Secure and the name prefixes.
+    {
+        CookieJar jar;
+        const Url page = Url::parse("https://a.test/dir/page");
+        jar.set(Url::parse("http://a.test/"), "s=1; Secure");
+        CHECK_EQ(jar.get(Url::parse("https://a.test/")), "");
+        jar.set(page, "__Secure-a=1; Path=/");
+        jar.set(page, "__Secure-b=1; Path=/; Secure");
+        jar.set(page, "__Host-a=1; Path=/; Secure");
+        jar.set(page, "__Host-b=1; Secure");                         // (the path is /dir)
+        jar.set(page, "__Host-c=1; Path=/; Secure; Domain=a.test");  // (it has a domain)
+        jar.set(page, "__Host-d=1; Path=/");                         // (not Secure)
+        jar.set(page, "__host-e=1; Path=/");                         // (the prefix in another case)
+        CHECK_EQ(jar.get(page), "__Secure-b=1; __Host-a=1");
+        jar.set(Url::parse("https://a.co.uk/"), "wide=1; Domain=co.uk");  // (a public suffix)
+        CHECK_EQ(jar.get(Url::parse("https://b.co.uk/")), "");
+    }
+    // Cookies: the partition of a third party.
+    {
+        CookieJar jar;
+        const Url tracker = Url::parse("https://tracker.test/");
+        CookieContext inA{"a.test"};
+        CookieContext inB{"b.test"};
+        jar.set(tracker, "id=1; SameSite=None; Secure", inA);
+        jar.set(tracker, "lax=1", inA);
+        CHECK_EQ(jar.get(tracker, inA), "id=1; lax=1");
+        CHECK_EQ(jar.get(tracker, inB), "");
+        CHECK_EQ(jar.get(tracker, CookieContext()), "");
+        CHECK_EQ(jar.get(tracker, CookieContext{"a.test", true}), "");  // (a link from a.test to the tracker: its own page)
+        CHECK_EQ(jar.all().at(0).partition, "a.test");
+        jar.set(tracker, "id=2; SameSite=None; Secure", inB);
+        CHECK_EQ(jar.get(tracker, inB), "id=2");
+        CHECK_EQ(jar.get(tracker, inA), "id=1; lax=1");
+        // The response of a navigation of the main frame is the first party, also when another site started it.
+        jar.set(tracker, "own=1", CookieContext{"a.test", true});
+        CHECK_EQ(jar.get(tracker, CookieContext()), "own=1");
+        CHECK_EQ(jar.get(tracker, inB), "id=2");
+        // Script in a frame of another site.
+        CookieContext frame{"a.test"};
+        frame.forScript = true;
+        jar.set(tracker, "js=1", frame);
+        CHECK_EQ(jar.get(tracker, frame), "id=1; lax=1; js=1");
+        CHECK_EQ(jar.get(tracker, CookieContext()), "own=1");
+    }
+    // Cookies: the limits.
+    {
+        CookieJar jar;
+        const Url a = Url::parse("https://a.test/");
+        jar.set(a, "big=" + std::string(4096, 'x'));
+        CHECK_EQ(jar.get(a), "");
+        jar.set(a, "ok=" + std::string(4093, 'x'));
+        CHECK(jar.get(a).size() == 4096);
+        jar.clear();
+        for (int i = 0; i < 185; ++i)
+            jar.set(a, "c" + std::to_string(i) + "=1");
+        jar.set(Url::parse("https://b.test/"), "other=1");
+        CHECK(jar.all().size() == 181);
+        CHECK(jar.get(a).rfind("c5=1; ", 0) == 0);  // (the oldest went out)
+        jar.clear();
+        jar.set(a, "long=1; Max-Age=999999999");
+        const std::int64_t limit = std::int64_t(std::time(nullptr)) + 400 * 86400;
+        CHECK(jar.all().at(0).expires <= limit + 5 && jar.all().at(0).expires >= limit - 5);
+        jar.set(a, "date=1; Expires=Fri, 31 Dec 2100 23:59:59 GMT");
+        CHECK(jar.all().at(1).expires <= limit + 5);
+    }
     // The HSTS list.
     {
         HstsList hsts;

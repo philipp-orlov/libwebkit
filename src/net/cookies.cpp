@@ -8,12 +8,20 @@
 #include <ctime>
 
 #include "base/string.hpp"
+#include "net/public_suffix.hpp"
 
 namespace webkit {
 
 namespace {
 
+constexpr std::size_t kMaxCookieBytes = 4096;         // the name and the value of one cookie
+constexpr std::size_t kMaxCookiesOfDomain = 180;
+constexpr std::int64_t kMaxLifetime = 400 * 86400;    // seconds
+
 std::int64_t now() { return std::int64_t(std::time(nullptr)); }
+
+/// The host can have a Secure cookie without https: this computer.
+bool isLocalHost(const Url& url) { return url.host == "localhost" || url.host == "127.0.0.1"; }
 
 int monthOf(std::string_view m)
 {
@@ -96,8 +104,31 @@ std::string defaultPath(const Url& url)
 
 }  // namespace
 
+CookieContext cookieContextOf(std::string_view firstParty, bool forScript)
+{
+    CookieContext context;
+    context.topLevelSite = registrableDomain(firstParty);
+    context.forScript = forScript;
+    return context;
+}
+
 void CookieJar::set(const Url& url, std::string_view header, bool fromScript)
 {
+    CookieContext context;
+    context.forScript = fromScript;
+    set(url, header, context);
+}
+
+std::string CookieJar::get(const Url& url, bool forScript)
+{
+    CookieContext context;
+    context.forScript = forScript;
+    return get(url, context);
+}
+
+void CookieJar::set(const Url& url, std::string_view header, const CookieContext& context)
+{
+    const bool fromScript = context.forScript;
     if (!url.isHttp() && url.scheme != "file")
         return;
     Cookie c;
@@ -111,6 +142,8 @@ void CookieJar::set(const Url& url, std::string_view header, bool fromScript)
         c.value = std::string(trimSpace(pair.substr(eq + 1)));
     }
     if (c.name.empty() && c.value.empty())
+        return;
+    if (c.name.size() + c.value.size() > kMaxCookieBytes)
         return;
     c.domain = url.host;
     c.path = defaultPath(url);
@@ -140,8 +173,8 @@ void CookieJar::set(const Url& url, std::string_view header, bool fromScript)
                 continue;
             if (!domainMatches(url.host, d))
                 return;
-            // A public suffix (one label) cannot take cookies.
-            if (d.find('.') == std::string::npos && d != url.host)
+            // A public suffix cannot take cookies.
+            if ((d.find('.') == std::string::npos || isPublicSuffix(d)) && d != url.host)
                 return;
             c.domain = d;
             c.hostOnly = false;
@@ -152,17 +185,35 @@ void CookieJar::set(const Url& url, std::string_view header, bool fromScript)
             c.secure = true;
         } else if (equalsIgnoringCase(key, "httponly")) {
             c.httpOnly = true;
+        } else if (equalsIgnoringCase(key, "samesite")) {
+            c.sameSite = equalsIgnoringCase(value, "strict") ? SameSite::Strict
+                         : equalsIgnoringCase(value, "none") ? SameSite::None
+                                                             : SameSite::Lax;
         }
     }
     if (hasMaxAge)
-        c.expires = maxAge <= 0 ? 0 : now() + maxAge;
+        c.expires = maxAge <= 0 ? 0 : now() + std::min(maxAge, kMaxLifetime);
+    else if (c.expires > now() + kMaxLifetime)
+        c.expires = now() + kMaxLifetime;
     if (fromScript && c.httpOnly)
         return;
-    if (c.secure && url.scheme != "https" && url.host != "localhost" && url.host != "127.0.0.1")
+    if (c.secure && url.scheme != "https" && !isLocalHost(url))
         return;
+    if (c.sameSite == SameSite::None && !c.secure)
+        return;
+    // The name prefixes: what the cookie must have to use the name.
+    if (startsWithIgnoringCase(c.name, "__Secure-") && !c.secure)
+        return;
+    if (startsWithIgnoringCase(c.name, "__Host-") && (!c.secure || !c.hostOnly || c.path != "/"))
+        return;
+    // A third party (another site than the page, and not the document of the main frame): its cookie is in the
+    // partition of the site of the page.
+    const std::string site = registrableDomain(url.host);
+    if (!context.topLevelNavigation && !context.topLevelSite.empty() && context.topLevelSite != site)
+        c.partition = context.topLevelSite;
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = std::find_if(cookies_.begin(), cookies_.end(), [&](const Cookie& o) {
-        return o.name == c.name && o.domain == c.domain && o.path == c.path;
+        return o.name == c.name && o.domain == c.domain && o.path == c.path && o.partition == c.partition;
     });
     if (it != cookies_.end()) {
         if (fromScript && it->httpOnly)
@@ -171,11 +222,21 @@ void CookieJar::set(const Url& url, std::string_view header, bool fromScript)
     }
     if (c.expires >= 0 && c.expires <= now())
         return;  // an expired cookie only removes the old one
+    // The limit of one domain: the oldest cookie goes out.
+    const auto ofDomain = [&](const Cookie& o) { return o.domain == c.domain; };
+    if (std::size_t(std::count_if(cookies_.begin(), cookies_.end(), ofDomain)) >= kMaxCookiesOfDomain)
+        cookies_.erase(std::find_if(cookies_.begin(), cookies_.end(), ofDomain));
     cookies_.push_back(std::move(c));
 }
 
-std::string CookieJar::get(const Url& url, bool forScript)
+std::string CookieJar::get(const Url& url, const CookieContext& context)
 {
+    const bool forScript = context.forScript;
+    const std::string site = registrableDomain(url.host);
+    const std::string& top = context.topLevelSite.empty() ? site : context.topLevelSite;
+    const bool sameSite = site == top;
+    // The site that the address field has for this request: of the URL itself for the document of the main frame.
+    const std::string& partition = context.topLevelNavigation ? site : top;
     std::lock_guard<std::mutex> lock(mutex_);
     const std::int64_t t = now();
     cookies_.erase(std::remove_if(cookies_.begin(), cookies_.end(),
@@ -188,10 +249,18 @@ std::string CookieJar::get(const Url& url, bool forScript)
             continue;
         if (!pathMatches(path, c.path))
             continue;
-        if (c.secure && url.scheme != "https" && url.host != "localhost" && url.host != "127.0.0.1")
+        if (c.secure && url.scheme != "https" && !isLocalHost(url))
             continue;
         if (forScript && c.httpOnly)
             continue;
+        if (!c.partition.empty()) {
+            if (c.partition != partition)
+                continue;
+        } else if (!sameSite) {
+            const bool link = context.topLevelNavigation && !context.unsafeMethod;
+            if (c.sameSite == SameSite::Strict || (c.sameSite == SameSite::Lax && !link))
+                continue;
+        }
         match.push_back(&c);
     }
     // Longer paths first; else in creation order (the vector's order).
@@ -220,7 +289,8 @@ void CookieJar::insert(Cookie cookie)
     std::lock_guard<std::mutex> lock(mutex_);
     cookies_.erase(std::remove_if(cookies_.begin(), cookies_.end(),
                                   [&](const Cookie& c) {
-                                      return c.domain == cookie.domain && c.name == cookie.name && c.path == cookie.path;
+                                      return c.domain == cookie.domain && c.name == cookie.name && c.path == cookie.path &&
+                                             c.partition == cookie.partition;
                                   }),
                    cookies_.end());
     if (cookie.expires >= 0 && cookie.expires <= now())

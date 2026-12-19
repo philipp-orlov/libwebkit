@@ -88,7 +88,7 @@ void Page::mediaLoad(Element& element)
             headers.emplace_back("User-Agent", userAgent());
             if (std::string referrer = referrerFor(doc_->url, url, doc_->referrerPolicy); !referrer.empty())
                 headers.emplace_back("Referer", std::move(referrer));
-            if (std::string cookie = cookies().get(url); !cookie.empty())
+            if (std::string cookie = cookies().get(url, cookieContextOf(firstParty())); !cookie.empty())
                 headers.emplace_back("Cookie", std::move(cookie));
         }
         m.player = platform_.createMediaPlayer(url.href(), headers);

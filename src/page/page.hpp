@@ -158,6 +158,7 @@ public:
     std::vector<std::pair<std::string, std::string>>& databases(const std::string& origin) override;
     void consoleMessage(ConsoleLevel level, std::string_view text) override;
     std::string checkRequest(Url& url, const char* destination) override;
+    std::string firstParty() override;
     /// True after the document, or a frame of it, got content with http while it has https itself.
     bool showedInsecureContent() const { return insecureContent_; }
     void alert(const std::string& message) override;
@@ -211,8 +212,9 @@ private:
 
     // Navigation and the document.
     /// `referrerPolicy`: of the link that starts the navigation, when it is not the policy of the document.
+    /// `fromPage`: the page started it (a link, a form, a script), not the application.
     void startNavigation(URLRequest request, NavigationType type, bool replace, int historyIndex, bool fromScript,
-                         std::optional<ReferrerPolicy> referrerPolicy = std::nullopt);
+                         std::optional<ReferrerPolicy> referrerPolicy = std::nullopt, bool fromPage = false);
     void beginLoad(const Url& url, const URLRequest& request, NavigationType type, bool replace, int historyIndex);
     void receive(ResourceResponse&& response, NavigationType type, bool replace, int historyIndex);
     void commit(const Url& url, const std::string& html, const std::string& mimeType, bool replace, int historyIndex,
@@ -372,6 +374,7 @@ private:
     std::uint64_t provisional_ = 0;
     bool insecureContent_ = false;  ///< see showedInsecureContent
     std::optional<ReferrerPolicy> navigationReferrerPolicy_;  ///< of the navigation that started last (see startNavigation)
+    std::string navigationFirstParty_;                        ///< and the host of the page that started it; empty: the application
     std::string commitReferrer_;                              ///< what the next committed document gets: its referrer
     ReferrerPolicy commitReferrerPolicy_ = ReferrerPolicy::Default;  ///< and its Referrer-Policy header
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);

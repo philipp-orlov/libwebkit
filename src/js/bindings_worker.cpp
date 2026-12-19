@@ -169,6 +169,7 @@ struct Bindings::Impl::Worker final : ScriptHost
     platform::Platform& platform() override { return owner.host.platform(); }
     Loader& loader() override { return owner.host.loader(); }
     CookieJar& cookies() override { return owner.host.cookies(); }
+    std::string firstParty() override { return owner.host.firstParty(); }
     LayoutBox* updateLayout() override { return nullptr; }
     void updateStyle() override {}
     const css::MediaEnvironment& media() override { return owner.host.media(); }
@@ -231,6 +232,7 @@ void Bindings::Impl::installWorkers()
         ResourceRequest rq;
         rq.url = w->url;
         rq.blocked = host.checkRequest(rq.url, "worker");
+        rq.firstParty = host.firstParty();
         rq.referrer = host.document().url.withoutFragment();
         rq.referrerPolicy = host.document().referrerPolicy;
         w->loading = true;
@@ -284,6 +286,7 @@ void Bindings::Impl::installWorkers()
         ResourceRequest rq;
         rq.url = Url::parse(c.arg(0).toString());
         rq.blocked = host.checkRequest(rq.url, "script");
+        rq.firstParty = host.firstParty();
         rq.referrer = host.document().url.withoutFragment();
         rq.referrerPolicy = host.document().referrerPolicy;
         ResourceResponse r = host.loader().loadNow(std::move(rq));

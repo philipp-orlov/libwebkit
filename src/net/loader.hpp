@@ -35,6 +35,10 @@ struct ResourceRequest
     std::string referrer;  ///< the address of the page that asks; the loader makes the Referer of each hop from it
     ReferrerPolicy referrerPolicy = ReferrerPolicy::Default;
     bool credentials = true;  ///< send and store cookies
+    /// The host of the page in the address field when the request starts: cookies know a third party by it. Empty: the
+    /// application started the load, so the URL is its own first party.
+    std::string firstParty;
+    bool topLevelNavigation = false;  ///< the request is for the document of the main frame
     std::string blocked;      ///< not empty: a policy does not allow the request. The loader sends nothing; this is the error
     bool navigation = false;  ///< a navigation of the main frame: a redirect loses its tracking parameters
     int timeoutMs = 60000;
@@ -90,8 +94,9 @@ public:
     };
     /// Open a WebSocket to `url` (ws: or wss:) for a document of `origin`, offering `protocols`: an id for the calls
     /// below. cancelAll closes it too.
+    /// `firstParty`: as ResourceRequest::firstParty.
     std::uint64_t openWebSocket(const Url& url, const std::vector<std::string>& protocols, const std::string& origin,
-                                WebSocketEvents events);
+                                const std::string& firstParty, WebSocketEvents events);
     void sendWebSocket(std::uint64_t id, std::string data, bool binary);
     /// Start the closing handshake: `close` follows.
     void closeWebSocket(std::uint64_t id, int code, std::string reason);

@@ -3231,10 +3231,11 @@ void Bindings::Impl::installNodes()
         accessor(p, "lastModified", [this, docThis](CallInfo& c) { return str(docThis(c).lastModified); });
         accessor(p, "cookie", [this, docThis](CallInfo& c) {
             Document& d = docThis(c);
-            return str(d.url.isHttp() || d.url.scheme == "file" ? host.cookies().get(d.url, true) : std::string());
+            return str(d.url.isHttp() || d.url.scheme == "file" ? host.cookies().get(d.url, cookieContextOf(host.firstParty(), true))
+                                                                : std::string());
         }, [this, docThis](CallInfo& c) {
             Document& d = docThis(c);
-            host.cookies().set(d.url, c.arg(0).toString(), true);
+            host.cookies().set(d.url, c.arg(0).toString(), cookieContextOf(host.firstParty(), true));
             return Value::undefined();
         });
         accessor(p, "readyState", [this, docThis](CallInfo& c) {

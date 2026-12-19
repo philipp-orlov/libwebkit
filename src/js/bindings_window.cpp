@@ -646,6 +646,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             ResourceRequest rq;
             rq.url = u;
             rq.blocked = host.checkRequest(rq.url, "empty");
+            rq.firstParty = host.firstParty();
             rq.method = "POST";
             if (c.size() > 1 && !c.arg(1).isNullish())
                 rq.body = c.arg(1).isTypedArray() || c.arg(1).isArrayBuffer()
@@ -1211,6 +1212,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             rq.method = asciiUpper(c.arg(0).toString());
             rq.url = host.document().completeUrl(c.arg(1).toString());
             rq.blocked = host.checkRequest(rq.url, "empty");
+            rq.firstParty = host.firstParty();
             Value headers = c.arg(2);
             const std::uint32_t n = headers.isObject() ? headers.length() : 0;
             for (std::uint32_t i = 0; i + 1 < n; i += 2)
@@ -1305,7 +1307,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                 if (*aliveFlag)
                     run({str("close"), Value(code), str(reason), Value(clean)});
             };
-            return Value(double(host.loader().openWebSocket(url, protocols, host.document().url.origin(), std::move(e))));
+            return Value(double(host.loader().openWebSocket(url, protocols, host.document().url.origin(), host.firstParty(), std::move(e))));
         }, 3);
         method(g, "__wsSend", [this](CallInfo& c) {
             const Value data = c.arg(1);

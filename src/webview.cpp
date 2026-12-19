@@ -157,6 +157,10 @@ void WebsiteDataStore::load()
         c.hostOnly = f[5] == "1";
         c.secure = f[6] == "1";
         c.httpOnly = f[7] == "1";
+        if (f.size() >= 10) {
+            c.sameSite = f[8] == "strict" ? SameSite::Strict : f[8] == "none" ? SameSite::None : SameSite::Lax;
+            c.partition = f[9];
+        }
         jar_->insert(std::move(c));
     }
     std::ifstream hsts(fs::path(directory_) / "hsts.tsv");
@@ -192,7 +196,9 @@ void WebsiteDataStore::save()
                 continue;
             out << escapeField(c.name) << '\t' << escapeField(c.value) << '\t' << escapeField(c.domain) << '\t'
                 << escapeField(c.path) << '\t' << c.expires << '\t' << (c.hostOnly ? 1 : 0) << '\t' << (c.secure ? 1 : 0)
-                << '\t' << (c.httpOnly ? 1 : 0) << '\n';
+                << '\t' << (c.httpOnly ? 1 : 0) << '\t'
+                << (c.sameSite == SameSite::Strict ? "strict" : c.sameSite == SameSite::None ? "none" : "lax") << '\t'
+                << escapeField(c.partition) << '\n';
         }
     }
     {

@@ -488,15 +488,19 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
         ex->response.referrer = rq.referrer.empty() ? std::string() : referrerFor(Url::parse(rq.referrer), u, rq.referrerPolicy);
         if (!ex->response.referrer.empty())
             req.headers.emplace_back("Referer", ex->response.referrer);
+        // The party of the request to the page in the address field, for the cookies.
+        CookieContext context = cookieContextOf(rq.firstParty);
+        context.topLevelNavigation = rq.topLevelNavigation;
+        context.unsafeMethod = rq.method != "GET" && rq.method != "HEAD";
         if (rq.credentials) {
-            const std::string c = cookies->get(u);
+            const std::string c = cookies->get(u, context);
             if (!c.empty())
                 req.headers.emplace_back("Cookie", c);
         }
         ex->response.body.clear();
         ex->response.headers.clear();
         http::ClientHandlers handlers;
-        handlers.onHead = [ex, cookies, hsts](http::ClientResponseHead&& head) {
+        handlers.onHead = [ex, cookies, hsts, context](http::ClientResponseHead&& head) {
             ResourceResponse& r = ex->response;
             r.status = head.status;
             r.statusText = std::move(head.reason);
@@ -505,7 +509,7 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
             ex->encoding.clear();
             for (const auto& h : r.headers) {
                 if (ex->request.credentials && equalsIgnoringCase(h.first, "set-cookie"))
-                    cookies->set(ex->request.url, h.second);
+                    cookies->set(ex->request.url, h.second, context);
                 else if (hsts && ex->request.url.scheme == "https" && equalsIgnoringCase(h.first, "strict-transport-security"))
                     hsts->set(ex->request.url.host, h.second, std::time(nullptr));
                 else if (equalsIgnoringCase(h.first, "content-encoding"))
@@ -597,7 +601,7 @@ void Loader::cancelAll(std::uint64_t except)
 }
 
 std::uint64_t Loader::openWebSocket(const Url& url, const std::vector<std::string>& protocols, const std::string& origin,
-                                    WebSocketEvents events)
+                                    const std::string& firstParty, WebSocketEvents events)
 {
     const std::uint64_t id = newLoadId();
     sockets_->emplace(id, std::move(events));
@@ -642,16 +646,17 @@ std::uint64_t Loader::openWebSocket(const Url& url, const std::vector<std::strin
     }
     // The cookies of the URL as http: or https: has them.
     const Url cookieUrl = Url::parse((req.tls ? "https" : "http") + url.href().substr(url.scheme.size()));
-    const std::string cookie = cookies_.get(cookieUrl);
+    const CookieContext context = cookieContextOf(firstParty);
+    const std::string cookie = cookies_.get(cookieUrl, context);
     if (!cookie.empty())
         req.headers.emplace_back("Cookie", cookie);
     network();
     Network* network = net_.get();
     CookieJar* cookies = &cookies_;
     logRequest("WEBSOCKET", url);
-    network->loop.post([network, id, post, cookies, cookieUrl, req = std::move(req)]() mutable {
+    network->loop.post([network, id, post, cookies, cookieUrl, context, req = std::move(req)]() mutable {
         http::ClientWebSocketHandlers h;
-        h.onOpen = [post, cookies, cookieUrl](http::ClientResponseHead&& head) {
+        h.onOpen = [post, cookies, cookieUrl, context](http::ClientResponseHead&& head) {
             std::string protocol, extensions;
             for (const auto& x : head.headers) {
                 if (equalsIgnoringCase(x.first, "sec-websocket-protocol"))
@@ -659,7 +664,7 @@ std::uint64_t Loader::openWebSocket(const Url& url, const std::vector<std::strin
                 else if (equalsIgnoringCase(x.first, "sec-websocket-extensions"))
                     extensions = x.second;
                 else if (equalsIgnoringCase(x.first, "set-cookie"))
-                    cookies->set(cookieUrl, x.second);
+                    cookies->set(cookieUrl, x.second, context);
             }
             post([protocol, extensions](WebSocketEvents& e) { e.open(protocol, extensions); }, false);
         };
