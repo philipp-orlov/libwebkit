@@ -328,18 +328,20 @@ void Page::stop()
     }
 }
 
-void Page::startNavigation(URLRequest request, NavigationType type, bool replace, int historyIndex, bool fromScript)
+void Page::startNavigation(URLRequest request, NavigationType type, bool replace, int historyIndex, bool fromScript,
+                           std::optional<ReferrerPolicy> referrerPolicy)
 {
     if (fromScript) {
         // A script's navigation starts after the script: it must not tear down the document it runs in.
         auto alive = alive_;
         const std::uint64_t gen = generation_;
-        platform_.runLoop().post([this, alive, gen, request = std::move(request), type, replace, historyIndex]() mutable {
+        platform_.runLoop().post([this, alive, gen, request = std::move(request), type, replace, historyIndex, referrerPolicy]() mutable {
             if (*alive && gen == generation_)
-                startNavigation(std::move(request), type, replace, historyIndex, false);
+                startNavigation(std::move(request), type, replace, historyIndex, false, referrerPolicy);
         });
         return;
     }
+    navigationReferrerPolicy_ = referrerPolicy;
     Url url = doc_ ? Url::parse(request.url, &doc_->url) : Url::parse(request.url);
     static std::uint64_t ids = 0;
     if (!url.valid) {
@@ -456,10 +458,13 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
     for (const auto& h : request.headers)
         rq.headers.emplace_back(h.first, h.second);
     rq.body = request.httpBody;
-    if (doc_ && doc_->url.isHttp())
+    if (doc_ && doc_->url.isHttp()) {
         rq.referrer = doc_->url.withoutFragment();
-    else if ((!doc_ || replaceBlank_) && parent_ && parent_->doc_ && parent_->doc_->url.isHttp())
+        rq.referrerPolicy = navigationReferrerPolicy_ ? *navigationReferrerPolicy_ : doc_->referrerPolicy;
+    } else if ((!doc_ || replaceBlank_) && parent_ && parent_->doc_ && parent_->doc_->url.isHttp()) {
         rq.referrer = parent_->doc_->url.withoutFragment();  // (the first load of a frame)
+        rq.referrerPolicy = parent_->referrerPolicyOf(owner_);
+    }
     rq.credentials = true;
     rq.navigation = !parent_ && type != NavigationType::FormSubmitted && type != NavigationType::FormResubmitted;
     rq.headers.emplace_back("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
@@ -524,6 +529,8 @@ void Page::beginLoad(const Url& url, const URLRequest& request, NavigationType t
                        escapeHtml(decodeText(response->body, response->charset, false)) + "</pre></body></html>";
                 shownMime = "text/html";
             }
+            commitReferrer_ = response->referrer;
+            commitReferrerPolicy_ = parseReferrerPolicy(response->header("referrer-policy"), ReferrerPolicy::Default);
             commit(response->url, html, shownMime, replace, historyIndex, type, request);
         };
         if (navigationDelegate())
@@ -618,6 +625,10 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
     tearDown();
     doc_ = Ref<Document>(new Document());
     doc_->url = url;
+    doc_->referrer = std::move(commitReferrer_);
+    doc_->referrerPolicy = commitReferrerPolicy_;
+    commitReferrer_.clear();
+    commitReferrerPolicy_ = ReferrerPolicy::Default;
     doc_->contentType = mimeType;
     doc_->page = this;
     pageScrollX = pageScrollY = 0;
@@ -940,7 +951,7 @@ void Page::prepareScript(Element& script, bool parserInserted)
             return;
         parserBlocked_ = false;
         continueParsing();
-    }, true, "script");
+    }, true, "script", &script);
 }
 
 void Page::runScript(PendingScript& p)
@@ -1009,8 +1020,17 @@ void Page::elementClosed(Element& element)
 {
     if (element.hasTag(names::title))
         titleChanged();
+    else if (element.hasTag(names::meta))
+        metaChanged(element);
     else if (element.hasTag(names::style))
         invalidate();
+}
+
+void Page::metaChanged(Element& meta)
+{
+    // <meta name="referrer" content="...">: the referrer policy of the document from here on.
+    if (meta.isConnected() && equalsIgnoringCase(meta.attribute(names::name), "referrer"))
+        doc_->referrerPolicy = parseReferrerPolicy(meta.attribute(names::content), doc_->referrerPolicy);
 }
 
 void Page::runUserScripts(UserScriptInjectionTime time)
@@ -1044,7 +1064,18 @@ void Page::evaluate(const std::string& source, std::function<void(const std::str
 
 // ------------------------------------------------------------------------------------------- subresources ---
 
-std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResponse&&)> done, bool counts, const char* destination)
+ReferrerPolicy Page::referrerPolicyOf(const Element* element) const
+{
+    const ReferrerPolicy ofDocument = doc_->referrerPolicy;
+    if (!element)
+        return ofDocument;
+    if (hasToken(element->attribute(names::rel), "noreferrer"))
+        return ReferrerPolicy::NoReferrer;
+    return parseReferrerPolicy(element->attribute(doc_->atoms().intern("referrerpolicy")), ofDocument);
+}
+
+std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResponse&&)> done, bool counts, const char* destination,
+                                 const Element* from)
 {
     if (counts) {
         ++pending_;
@@ -1052,8 +1083,10 @@ std::uint64_t Page::loadResource(const Url& url, std::function<void(ResourceResp
     }
     ResourceRequest rq;
     rq.url = url;
-    if (doc_->url.isHttp())
+    if (doc_->url.isHttp()) {
         rq.referrer = doc_->url.withoutFragment();
+        rq.referrerPolicy = referrerPolicyOf(from);
+    }
     rq.credentials = true;
     if (url.isHttp()) {
         // Fetch metadata. (With no list of public suffixes, another host of the same site counts as cross-site.)
@@ -1096,7 +1129,8 @@ void Page::loadStyleSheet(Element& link)
     if (preload) {
         // (Pages wait for it to make the link a stylesheet: <link rel=preload as=style onload="this.rel='stylesheet'">.)
         Ref<Element> keep(&link);
-        loadResource(url, [this, keep](ResourceResponse&& r) { fireSimpleEvent(*keep, r.status == 0 || r.status >= 400 ? "error" : "load"); });
+        loadResource(url, [this, keep](ResourceResponse&& r) { fireSimpleEvent(*keep, r.status == 0 || r.status >= 400 ? "error" : "load"); },
+                     true, "empty", &link);
         return;
     }
     ElementRare& rare = link.rare();
@@ -1126,7 +1160,7 @@ void Page::loadStyleSheet(Element& link)
         ++epoch_;
         invalidate();
         fireSimpleEvent(*keep, "load");
-    }, true, "style");
+    }, true, "style", &link);
 }
 
 void Page::loadImports(const std::shared_ptr<css::StyleSheet>& sheet, std::function<void()> done)
@@ -1197,7 +1231,7 @@ void Page::loadFonts(const std::shared_ptr<css::StyleSheet>& sheet)
     }
 }
 
-std::shared_ptr<ImageResource> Page::image(const std::string& url, bool counts)
+std::shared_ptr<ImageResource> Page::image(const std::string& url, bool counts, const Element* from)
 {
     auto it = images_.find(url);
     if (it != images_.end())
@@ -1219,7 +1253,7 @@ std::shared_ptr<ImageResource> Page::image(const std::string& url, bool counts)
         }
         res->failed = !res->image;
         imageArrived(res);
-    }, counts, "image");
+    }, counts, "image", from);
     return resource;
 }
 
@@ -1280,7 +1314,7 @@ void Page::loadImage(Element& img)
         });
         return;
     }
-    auto resource = image(url.href(), true);
+    auto resource = image(url.href(), true, &img);
     rare.image = resource;
     if (poster) {
         ++layoutEpoch_;
@@ -1554,6 +1588,8 @@ void Page::nodeInserted(Node& node)
         return;
     if (node.isConnected())
         watchSubtree(node);
+    if (node.isElement() && static_cast<Element&>(node).hasTag(names::meta))
+        metaChanged(static_cast<Element&>(node));
     if (node.parent())
         pictureChanged(node, *node.parent());
     invalidate();

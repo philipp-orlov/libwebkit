@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "base/url.hpp"
+#include "net/referrer.hpp"
 
 namespace webkit {
 
@@ -30,7 +31,8 @@ struct ResourceRequest
     std::string method = "GET";
     HeaderList headers;
     std::string body;
-    std::string referrer;
+    std::string referrer;  ///< the address of the page that asks; the loader makes the Referer of each hop from it
+    ReferrerPolicy referrerPolicy = ReferrerPolicy::Default;
     bool credentials = true;  ///< send and store cookies
     bool navigation = false;  ///< a navigation of the main frame: a redirect loses its tracking parameters
     int timeoutMs = 60000;
@@ -46,6 +48,7 @@ struct ResourceResponse
     std::string charset;     ///< lower case; empty when the response names none
     std::string body;        ///< without its content encoding
     std::string error;       ///< a network error, when status is 0
+    std::string referrer;    ///< the Referer that the last request had
     bool redirected = false;
 
     std::string header(std::string_view name) const;

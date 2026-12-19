@@ -10,6 +10,7 @@
 
 #include "base/url.hpp"
 #include "dom/node.hpp"
+#include "net/referrer.hpp"
 
 namespace webkit {
 
@@ -54,7 +55,8 @@ public:
     Url url;
     std::string contentType = "text/html";
     std::string characterSet = "UTF-8";
-    std::string referrer;
+    std::string referrer;  ///< the Referer that the request for the document had
+    ReferrerPolicy referrerPolicy = ReferrerPolicy::Default;  ///< of the Referrer-Policy header, then of <meta name="referrer">
     std::string lastModified;
     ReadyState readyState = ReadyState::Loading;
     bool quirksMode = false;

@@ -943,7 +943,7 @@ void Page::activate(Element& element, int modifiers)
                 return;
             }
             URLRequest request(url.href());
-            startNavigation(request, NavigationType::LinkActivated, false, -1, true);
+            startNavigation(request, NavigationType::LinkActivated, false, -1, true, referrerPolicyOf(e));
             return;
         }
         if (isDisabled(*e))

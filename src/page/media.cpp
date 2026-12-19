@@ -86,8 +86,8 @@ void Page::mediaLoad(Element& element)
         std::vector<std::pair<std::string, std::string>> headers;
         if (url.scheme == "http" || url.scheme == "https") {
             headers.emplace_back("User-Agent", userAgent());
-            if (doc_->url.scheme == "http" || doc_->url.scheme == "https")
-                headers.emplace_back("Referer", doc_->url.href());
+            if (std::string referrer = referrerFor(doc_->url, url, doc_->referrerPolicy); !referrer.empty())
+                headers.emplace_back("Referer", std::move(referrer));
             if (std::string cookie = cookies().get(url); !cookie.empty())
                 headers.emplace_back("Cookie", std::move(cookie));
         }

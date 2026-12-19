@@ -1222,6 +1222,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             }
             rq.credentials = c.arg(4).toBool();
             rq.referrer = host.document().url.withoutFragment();
+            rq.referrerPolicy = host.document().referrerPolicy;
             if (rq.url.isHttp()) {
                 rq.headers.emplace_back("Sec-Fetch-Dest", "empty");
                 rq.headers.emplace_back("Sec-Fetch-Mode", "cors");

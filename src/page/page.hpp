@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -206,7 +207,9 @@ private:
     };
 
     // Navigation and the document.
-    void startNavigation(URLRequest request, NavigationType type, bool replace, int historyIndex, bool fromScript);
+    /// `referrerPolicy`: of the link that starts the navigation, when it is not the policy of the document.
+    void startNavigation(URLRequest request, NavigationType type, bool replace, int historyIndex, bool fromScript,
+                         std::optional<ReferrerPolicy> referrerPolicy = std::nullopt);
     void beginLoad(const Url& url, const URLRequest& request, NavigationType type, bool replace, int historyIndex);
     void receive(ResourceResponse&& response, NavigationType type, bool replace, int historyIndex);
     void commit(const Url& url, const std::string& html, const std::string& mimeType, bool replace, int historyIndex,
@@ -227,16 +230,20 @@ private:
     void checkLoadComplete();
     void elementClosed(Element& element);
     void runUserScripts(UserScriptInjectionTime time);
+    void metaChanged(Element& meta);  ///< a <meta> element is in the document: what it says to the page
 
     // Subresources.
     /// `destination`: what the resource is for, as Sec-Fetch-Dest names it ("script", "style", "image", "font").
+    /// `from`: the element that asks, for its referrer policy.
     std::uint64_t loadResource(const Url& url, std::function<void(ResourceResponse&&)> done, bool counts = true,
-                               const char* destination = "empty");
+                               const char* destination = "empty", const Element* from = nullptr);
+    /// The referrer policy of a request that `element` makes (rel="noreferrer", referrerpolicy), else of the document.
+    ReferrerPolicy referrerPolicyOf(const Element* element) const;
     void loadStyleSheet(Element& link);  ///< also the fetch of a <link rel=preload>, which fires load or error
     void loadImports(const std::shared_ptr<css::StyleSheet>& sheet, std::function<void()> done);
     void loadFonts(const std::shared_ptr<css::StyleSheet>& sheet);
     void loadImage(Element& img);
-    std::shared_ptr<ImageResource> image(const std::string& url, bool counts);
+    std::shared_ptr<ImageResource> image(const std::string& url, bool counts, const Element* from = nullptr);
     void imageArrived(const std::shared_ptr<ImageResource>& resource);
     void collectSheets(std::vector<std::shared_ptr<css::StyleSheet>>& out);
     void watchSubtree(Node& node);
@@ -360,6 +367,9 @@ private:
     std::unique_ptr<HtmlParser> parser_;
     std::uint64_t generation_ = 0;  ///< changes with each document: late callbacks of an older one do nothing
     std::uint64_t provisional_ = 0;
+    std::optional<ReferrerPolicy> navigationReferrerPolicy_;  ///< of the navigation that started last (see startNavigation)
+    std::string commitReferrer_;                              ///< what the next committed document gets: its referrer
+    ReferrerPolicy commitReferrerPolicy_ = ReferrerPolicy::Default;  ///< and its Referrer-Policy header
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
     // The document's loads.

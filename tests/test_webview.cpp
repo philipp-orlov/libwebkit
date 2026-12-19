@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -254,6 +255,18 @@ int main()
         const auto& h = c.request().headers;
         c.text("res " + std::string(h.get("cookie")) + "|" + std::string(h.get("sec-fetch-dest")) + "|" + std::string(h.get("referer")));
     });
+    // The Referer of each request to /ref-log, by its query. /ref-redirect goes there on the other origin.
+    static std::mutex refMutex;
+    static std::map<std::string, std::string> refLog;
+    server.onGet("/ref-log", [](http::HttpContext& c) {
+        std::lock_guard<std::mutex> lock(refMutex);
+        refLog[std::string(c.request().queryString)] = std::string(c.request().headers.get("referer"));
+        c.text("ok");
+    });
+    server.onGet("/ref-redirect", [&server](http::HttpContext& c) {
+        c.status(302).header("Location", "http://localhost:" + std::to_string(server.boundPort()) + "/ref-log?redirect").text("");
+    });
+    server.onGet("/ref-policy", [](http::HttpContext& c) { c.header("Referrer-Policy", "no-referrer").text("<p>policy</p>", "text/html"); });
     // What tracking parameters do: a redirect to an address with one, and the query that a request arrived with.
     server.onGet("/track-redirect", [](http::HttpContext& c) { c.status(302).header("Location", "/track?a=1&gclid=5&b=2").text(""); });
     server.onGet("/track", [](http::HttpContext& c) { c.text("query " + std::string(c.request().queryString), "text/html"); });
@@ -1553,6 +1566,51 @@ int main()
         std::sort(got.begin(), got.end());
         CHECK_EQ(got.size() == 3 ? got[0] + ";" + got[1] + ";" + got[2] : std::string(),
                  std::string("0 network error http://127.0.0.1:1/none;200 text/plain res |image|;text/plain a b"));
+    }
+    {
+        // The referrer. Another origin gets only the origin of the page; the same origin gets the address without the
+        // fragment. An element, a header and a <meta> can ask for less.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        const std::string other = "http://localhost:" + std::to_string(server.boundPort());  // (the same server, another origin)
+        auto sent = [&](const std::string& key) {
+            std::string value = "(no request)";
+            runUntil([&] {
+                std::lock_guard<std::mutex> lock(refMutex);
+                auto it = refLog.find(key);
+                if (it == refLog.end())
+                    return false;
+                value = it->second;
+                return true;
+            }, 3000);
+            return value;
+        };
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track?x=1#part")); });
+        eval(view, "document.body.innerHTML = '<img src=\"" + other + "/ref-log?cross\"><img src=\"/ref-log?same\">"
+                   "<img referrerpolicy=no-referrer src=\"/ref-log?attribute\"><img src=\"/ref-redirect\">'; 0");
+        CHECK_EQ(sent("cross"), base + "/");
+        CHECK_EQ(sent("same"), base + "/track?x=1");
+        CHECK_EQ(sent("attribute"), std::string());
+        CHECK_EQ(sent("redirect"), base + "/");
+        eval(view, "fetch('" + other + "/ref-log?fetch', {mode: 'no-cors'}).catch(() => {}); 0");
+        CHECK_EQ(sent("fetch"), base + "/");
+        // A link: the next document sees what the server received. rel=noreferrer sends nothing.
+        loadAndWait(view, d, [&] { eval(view, "document.body.innerHTML = '<a id=l1 href=\"/track?y=2\">x</a>'; l1.click(); 0"); });
+        CHECK_EQ(eval(view, "document.referrer"), "\"" + base + "/track?x=1\"");
+        loadAndWait(view, d, [&] { eval(view, "document.body.innerHTML = '<a id=l2 rel=noreferrer href=\"/res\">x</a>'; l2.click(); 0"); });
+        CHECK_EQ(eval(view, "document.body.textContent"), std::string("\"res |document|\""));
+        CHECK_EQ(eval(view, "document.referrer"), std::string("\"\""));
+        // The header of the document, and a <meta>.
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/ref-policy")); });
+        eval(view, "document.body.innerHTML = '<img src=\"/ref-log?header\">'; 0");
+        CHECK_EQ(sent("header"), std::string());
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/track?z=3")); });
+        eval(view, "document.head.innerHTML = '<meta name=referrer content=origin>'; document.body.innerHTML = '<img src=\"/ref-log?meta\">'; 0");
+        CHECK_EQ(sent("meta"), base + "/");
     }
     {
         // Tracking parameters: a navigation of the main frame loses them (a load of the application, a link, a redirect).

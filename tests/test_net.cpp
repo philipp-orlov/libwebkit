@@ -15,6 +15,7 @@
 
 #include "net/cookies.hpp"
 #include "net/loader.hpp"
+#include "net/referrer.hpp"
 #include "net/tracking_params.hpp"
 #include "webkit/platform.hpp"
 
@@ -167,6 +168,31 @@ int main()
 #endif
     CHECK_EQ(results[7], "302 text/plain ");  // too many redirects: the last response
     CHECK_EQ(cookies.get(Url::parse(base + "/"), true), "a=1");
+    // The Referer of a request, by the policy.
+    auto referrer = [](const char* from, const char* to, ReferrerPolicy policy = ReferrerPolicy::Default) {
+        return referrerFor(Url::parse(from), Url::parse(to), policy);
+    };
+    CHECK_EQ(referrer("https://a.test/p?x=1#f", "https://a.test/q"), "https://a.test/p?x=1");
+    CHECK_EQ(referrer("https://a.test/p?x=1", "https://b.test/q"), "https://a.test/");
+    CHECK_EQ(referrer("https://a.test/p", "http://a.test/q"), "");
+    CHECK_EQ(referrer("http://a.test/p", "https://b.test/q"), "http://a.test/");
+    CHECK_EQ(referrer("https://user:pw@a.test/p", "https://a.test/q"), "https://a.test/p");
+    CHECK_EQ(referrer("about:blank", "https://b.test/q"), "");
+    CHECK_EQ(referrer("file:///tmp/x.html", "https://b.test/q"), "");
+    CHECK_EQ(referrer("https://a.test/p", "https://a.test/q", ReferrerPolicy::NoReferrer), "");
+    CHECK_EQ(referrer("https://a.test/p", "https://a.test/q", ReferrerPolicy::SameOrigin), "https://a.test/p");
+    CHECK_EQ(referrer("https://a.test/p", "https://b.test/q", ReferrerPolicy::SameOrigin), "");
+    CHECK_EQ(referrer("https://a.test/p", "https://a.test/q", ReferrerPolicy::Origin), "https://a.test/");
+    CHECK_EQ(referrer("https://a.test/p", "http://b.test/q", ReferrerPolicy::Origin), "https://a.test/");
+    CHECK_EQ(referrer("https://a.test/p", "https://a.test/q", ReferrerPolicy::StrictOrigin), "https://a.test/");
+    CHECK_EQ(referrer("https://a.test/p", "http://b.test/q", ReferrerPolicy::StrictOrigin), "");
+    CHECK(parseReferrerPolicy("no-referrer", ReferrerPolicy::Default) == ReferrerPolicy::NoReferrer);
+    CHECK(parseReferrerPolicy(" Same-Origin ", ReferrerPolicy::Default) == ReferrerPolicy::SameOrigin);
+    CHECK(parseReferrerPolicy("no-referrer, strict-origin", ReferrerPolicy::Default) == ReferrerPolicy::StrictOrigin);
+    CHECK(parseReferrerPolicy("origin, what", ReferrerPolicy::Default) == ReferrerPolicy::Origin);
+    CHECK(parseReferrerPolicy("unsafe-url", ReferrerPolicy::NoReferrer) == ReferrerPolicy::Default);
+    CHECK(parseReferrerPolicy("no-referrer-when-downgrade", ReferrerPolicy::NoReferrer) == ReferrerPolicy::Default);
+    CHECK(parseReferrerPolicy("", ReferrerPolicy::Origin) == ReferrerPolicy::Origin);
     // The tracking parameters go out of a query; the others keep their order.
     auto clean = [](const char* text) {
         Url url = Url::parse(text);

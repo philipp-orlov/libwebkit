@@ -462,8 +462,10 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
         // Global Privacy Control: the user does not allow the sale or the sharing of their data. (No DNT header: it is
         // out of use.)
         req.headers.emplace_back("Sec-GPC", "1");
-        if (!rq.referrer.empty())
-            req.headers.emplace_back("Referer", rq.referrer);
+        // The Referer, for this hop: a redirect to another origin gets less.
+        ex->response.referrer = rq.referrer.empty() ? std::string() : referrerFor(Url::parse(rq.referrer), u, rq.referrerPolicy);
+        if (!ex->response.referrer.empty())
+            req.headers.emplace_back("Referer", ex->response.referrer);
         if (rq.credentials) {
             const std::string c = cookies->get(u);
             if (!c.empty())

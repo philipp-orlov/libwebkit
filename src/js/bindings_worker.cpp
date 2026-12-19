@@ -229,7 +229,8 @@ void Bindings::Impl::installWorkers()
         workers.emplace(id, std::move(made));
         ResourceRequest rq;
         rq.url = w->url;
-        rq.referrer = host.document().url.href();
+        rq.referrer = host.document().url.withoutFragment();
+        rq.referrerPolicy = host.document().referrerPolicy;
         w->loading = true;
         w->load = host.loader().load(std::move(rq), [w, keep = w->alive](ResourceResponse&& r) {
             if (*keep)
@@ -280,7 +281,8 @@ void Bindings::Impl::installWorkers()
     method(global, "__workerImport", [this](CallInfo& c) {
         ResourceRequest rq;
         rq.url = Url::parse(c.arg(0).toString());
-        rq.referrer = host.document().url.href();
+        rq.referrer = host.document().url.withoutFragment();
+        rq.referrerPolicy = host.document().referrerPolicy;
         ResourceResponse r = host.loader().loadNow(std::move(rq));
         if (!r.ok())
             throwDom("NetworkError", "Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '" +
