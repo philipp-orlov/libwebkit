@@ -765,7 +765,9 @@ int main()
         h.spin(50);
         CHECK_EQ(h.joined(), "t1|t2");
         h.run("let n = 0; const id = setInterval(() => { if (++n === 3) { clearInterval(id); console.log('n', n) } }, 1)");
-        h.spin(40);
+        // (Until it logs, at most 1 s: a runner with the sanitizers can be slow.)
+        for (int i = 0; i < 50 && h.log.empty(); ++i)
+            h.spin(20);
         CHECK_EQ(h.joined(), "n 3");
         // A microtask that dispatches an event finishes before the microtasks that the listener queues.
         CHECK_EQ(h.run("document.body.addEventListener('z', () => { console.log('L'); queueMicrotask(() => console.log('inner')) });"
