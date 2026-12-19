@@ -16,6 +16,8 @@ bool isDark(NSAppearance* appearance);
 
 /// What the address field holds, as a URL: a URL, a host name, or words to search for.
 std::string urlForInput(std::string text);
+/// The name of the file for a download: from Content-Disposition, else from the address. It is one name, never a path.
+NSString* downloadFileName(const webkit::URLResponse& response);
 /// The host of a URL without "www." ("example.com"); the last path component of a file; empty when it has none.
 NSString* displayHost(NSString* url);
 

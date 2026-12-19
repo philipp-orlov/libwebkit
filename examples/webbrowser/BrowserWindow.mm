@@ -182,24 +182,7 @@ void TabHost::didFailNavigation(WebView&, const Navigation&, const Error&) { [ta
 
 void TabHost::didReceiveDownload(WebView&, const URLResponse& response, const std::string& body)
 {
-    NSString* name = [NSURL URLWithString:ns(response.url)].lastPathComponent;
-    for (const auto& h : response.headers) {
-        if (strcasecmp(h.first.c_str(), "content-disposition") != 0)
-            continue;
-        const std::size_t f = h.second.find("filename=");
-        if (f == std::string::npos)
-            continue;
-        std::string v = h.second.substr(f + 9);
-        if (!v.empty() && v[0] == '"')
-            v = v.substr(1, v.find('"', 1) - 1);
-        else
-            v = v.substr(0, v.find(';'));
-        if (!v.empty())
-            name = ns(v);
-    }
-    name = name.lastPathComponent;
-    if (name.length == 0 || [name isEqualToString:@"/"])
-        name = @"download";
+    NSString* name = downloadFileName(response);
     NSURL* folder = [NSFileManager.defaultManager URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
     NSURL* target = [folder URLByAppendingPathComponent:name];
     NSString* stem = name.stringByDeletingPathExtension;
