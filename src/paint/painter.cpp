@@ -1406,10 +1406,12 @@ private:
         }
         const auto text = std::uint32_t(out_.text.size()), images = std::uint32_t(out_.images.size()),
                    gradients = std::uint32_t(out_.gradients.size()), paths = std::uint32_t(out_.paths.size()),
+                   filters = std::uint32_t(out_.filters.size()),
                    verbs = std::uint32_t(out_.pathVerbs.size()), points = std::uint32_t(out_.pathPoints.size());
         out_.text += list.text;
         out_.images.insert(out_.images.end(), list.images.begin(), list.images.end());
         out_.gradients.insert(out_.gradients.end(), list.gradients.begin(), list.gradients.end());
+        out_.filters.insert(out_.filters.end(), list.filters.begin(), list.filters.end());
         out_.pathVerbs.insert(out_.pathVerbs.end(), list.pathVerbs.begin(), list.pathVerbs.end());
         out_.pathPoints.insert(out_.pathPoints.end(), list.pathPoints.begin(), list.pathPoints.end());
         for (DisplayPath p : list.paths) {
@@ -1426,6 +1428,8 @@ private:
                 item.index += images;
             else if (item.kind == DisplayItem::Kind::Gradient)
                 item.index += gradients;
+            else if (item.kind == DisplayItem::Kind::Filter)
+                item.index += filters;
             else if (item.kind == DisplayItem::Kind::Path || item.kind == DisplayItem::Kind::ClipPath)
                 item.index += paths;
             out_.items.push_back(item);
@@ -1664,10 +1668,11 @@ void cullItems(const DisplayList& list, std::vector<DisplayItem>& items, const C
         case DisplayItem::Kind::ClipPath:
         case DisplayItem::Kind::Opacity:
         case DisplayItem::Kind::Transform:
+        case DisplayItem::Kind::Filter:
         case DisplayItem::Kind::Mask: {
             Group g{out, clip, {m[0], m[1], m[2], m[3], m[4], m[5]}, bounds, draws};
             CullRect inner = clip;
-            if (it.kind == DisplayItem::Kind::Clip || (it.kind == DisplayItem::Kind::Mask && it.w > 0))
+            if (it.kind == DisplayItem::Kind::Clip || it.kind == DisplayItem::Kind::Filter || (it.kind == DisplayItem::Kind::Mask && it.w > 0))
                 inner = intersect(clip, mapRect(m, CullRect{it.x, it.y, it.x + it.w, it.y + it.h}));
             const bool hidden = inner.empty() || (it.kind == DisplayItem::Kind::Opacity && it.alpha <= 0);
             if (hidden) {
@@ -1678,14 +1683,15 @@ void cullItems(const DisplayList& list, std::vector<DisplayItem>& items, const C
                     if (k == DisplayItem::Kind::Restore)
                         --depth;
                     else if (k == DisplayItem::Kind::Clip || k == DisplayItem::Kind::ClipPath || k == DisplayItem::Kind::Opacity ||
-                             k == DisplayItem::Kind::Transform || k == DisplayItem::Kind::Mask)
+                             k == DisplayItem::Kind::Transform || k == DisplayItem::Kind::Mask || k == DisplayItem::Kind::Filter)
                         ++depth;
                 }
                 break;
             }
             groups.push_back(g);
             keep(i);
-            clip = inner;
+            // (A filter can move what is outside the view into it: all of the group stays.)
+            clip = it.kind == DisplayItem::Kind::Filter ? CullRect{-1e30f, -1e30f, 1e30f, 1e30f} : inner;
             bounds = CullRect{1e30f, 1e30f, -1e30f, -1e30f};
             draws = false;
             if (it.kind == DisplayItem::Kind::Transform) {
@@ -1727,10 +1733,15 @@ void cullItems(const DisplayList& list, std::vector<DisplayItem>& items, const C
                 }
                 keep(i);
             }
-            const CullRect inner = bounds;
+            CullRect inner = bounds;
             const bool innerDraws = draws;
             clip = g.clip;
             std::copy(g.m, g.m + 6, m);
+            if (innerDraws && items[g.opener].kind == DisplayItem::Kind::Filter) {
+                // (What a filter shows is in its area.)
+                const DisplayItem& f = items[g.opener];
+                inner = intersect(clip, mapRect(m, CullRect{f.x, f.y, f.x + f.w, f.y + f.h}));
+            }
             bounds = g.bounds;
             draws = g.draws;
             if (innerDraws)
@@ -1885,6 +1896,24 @@ std::uint64_t itemKey(const DisplayList& list, const DisplayItem& it, const floa
         return pathKey(h, list, it.index, anchor);
     }
     case DisplayItem::Kind::Mask: return mix(h, std::uint64_t(it.inset) | std::uint64_t(it.index) << 8);
+    case DisplayItem::Kind::Filter: {
+        if (it.index >= list.filters.size())
+            return mix(h, 0xBAD);
+        const DisplayFilter& f = list.filters[it.index];
+        h = mix(h, std::uint64_t(f.linear) | std::uint64_t(f.primitives.size()) << 8);
+        for (const DisplayFilter::Primitive& p : f.primitives) {
+            h = mix(h, std::uint64_t(p.type) | std::uint64_t(p.mode) << 8 | std::uint64_t(p.bounded) << 16 | std::uint64_t(bits(p.color)) << 32);
+            h = mix(h, std::uint64_t(std::uint32_t(p.in)) | std::uint64_t(std::uint32_t(p.in2)) << 32);
+            h = mix(h, std::uint64_t(p.begin) | std::uint64_t(p.count) << 32);
+            for (const float v : p.v)
+                h = mix(h, bits(v));
+            h = mix(h, bits(p.x) | bits(p.y) << 32);
+            h = mix(h, bits(p.w) | bits(p.h) << 32);
+        }
+        for (const float v : f.values)
+            h = mix(h, bits(v));
+        return h;
+    }
     default: return h;
     }
 }
@@ -1919,8 +1948,13 @@ void damageEntries(const DisplayList& list, float moveX, float moveY, std::vecto
         CullRect clip;
         float m[6];
         std::uint64_t context;
+        bool filtered;
+        CullRect area;
     };
     std::vector<Group> groups;
+    // In a filter: a change of an item can change all of the area of the filter.
+    bool filtered = false;
+    CullRect area{0, 0, 0, 0};
     CullRect clip{moveX, moveY, list.width + moveX, list.height + moveY};
     float m[6] = {1, 0, 0, 1, 0, 0};
     std::uint64_t context = 1;
@@ -1933,12 +1967,17 @@ void damageEntries(const DisplayList& list, float moveX, float moveY, std::vecto
         case DisplayItem::Kind::ClipPath:
         case DisplayItem::Kind::Opacity:
         case DisplayItem::Kind::Transform:
+        case DisplayItem::Kind::Filter:
         case DisplayItem::Kind::Mask: {
-            groups.push_back(Group{clip, {m[0], m[1], m[2], m[3], m[4], m[5]}, context});
+            groups.push_back(Group{clip, {m[0], m[1], m[2], m[3], m[4], m[5]}, context, filtered, area});
             context = mix(context, itemKey(list, it, m, moveX, moveY));
-            if (it.kind == DisplayItem::Kind::Clip || (it.kind == DisplayItem::Kind::Mask && it.w > 0)) {
+            if (it.kind == DisplayItem::Kind::Clip || it.kind == DisplayItem::Kind::Filter || (it.kind == DisplayItem::Kind::Mask && it.w > 0)) {
                 CullRect r = mapRect(m, CullRect{it.x, it.y, it.x + it.w, it.y + it.h});
                 clip = intersect(clip, CullRect{r.l + moveX, r.t + moveY, r.r + moveX, r.b + moveY});
+            }
+            if (it.kind == DisplayItem::Kind::Filter && !filtered) {
+                filtered = true;
+                area = clip;
             }
             if (it.kind == DisplayItem::Kind::Transform) {
                 const float n[6] = {m[0] * it.m[0] + m[2] * it.m[1], m[1] * it.m[0] + m[3] * it.m[1], m[0] * it.m[2] + m[2] * it.m[3],
@@ -1964,12 +2003,14 @@ void damageEntries(const DisplayList& list, float moveX, float moveY, std::vecto
             clip = g.clip;
             std::copy(g.m, g.m + 6, m);
             context = g.context;
+            filtered = g.filtered;
+            area = g.area;
             groups.pop_back();
             break;
         }
         default: {
             CullRect r = mapRect(m, damageBounds(list, it));
-            r = intersect(clip, CullRect{r.l + moveX, r.t + moveY, r.r + moveX, r.b + moveY});
+            r = filtered ? area : intersect(clip, CullRect{r.l + moveX, r.t + moveY, r.r + moveX, r.b + moveY});
             if (r.empty())
                 break;  // (it draws nothing)
             out.push_back(DamageEntry{mix(context, itemKey(list, it, m, moveX, moveY)), r});

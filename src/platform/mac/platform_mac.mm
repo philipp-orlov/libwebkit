@@ -1743,6 +1743,58 @@ void drawLine(CGContextRef context, const DisplayItem& it)
 }  // namespace
 
 /// Draw the items [begin, end) of `items`, which are items of the list.
+static void drawItems(CGContextRef context, const DisplayList& list, const DisplayItem* items, std::size_t begin, std::size_t end);
+
+// A Filter group: the items begin ... end draw into a picture of the filter's area in device pixels (the part that
+// can show, and what the filter can bring into it); the filter runs on the picture; the picture goes to the context.
+static void drawFiltered(CGContextRef context, const DisplayList& list, const DisplayItem* items, const DisplayItem& it, std::size_t begin,
+                         std::size_t end)
+{
+    if (it.index >= list.filters.size()) {
+        drawItems(context, list, items, begin, end);
+        return;
+    }
+    const CGAffineTransform ctm = CGContextGetCTM(context);
+    const CGFloat reach = std::ceil(it.spread * std::sqrt(std::abs(ctm.a * ctm.d - ctm.b * ctm.c))) + 1;
+    const CGRect clip = CGRectApplyAffineTransform(CGContextGetClipBoundingBox(context), ctm);
+    const CGRect device = CGRectIntegral(CGRectIntersection(CGRectApplyAffineTransform(CGRectMake(it.x, it.y, it.w, it.h), ctm),
+                                                            CGRectInset(clip, -reach, -reach)));
+    if (CGRectIsNull(device) || device.size.width < 1 || device.size.height < 1)
+        return;
+    // (At most 4 million pixels: a larger area has a picture with fewer pixels.)
+    CGFloat shrink = 1;
+    while (device.size.width * device.size.height * shrink * shrink > 4e6)
+        shrink /= 2;
+    const std::size_t pw = std::size_t(std::ceil(device.size.width * shrink)), ph = std::size_t(std::ceil(device.size.height * shrink));
+    // (The picture has the color space of the filter, as in Safari.)
+    const DisplayFilter& filter = list.filters[it.index];
+    std::vector<float> pixels(pw * ph * 4);
+    static CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB), linear = CGColorSpaceCreateWithName(kCGColorSpaceLinearSRGB);
+    CF<CGContextRef> picture(CGBitmapContextCreate(pixels.data(), pw, ph, 32, pw * 16, filter.linear ? linear : srgb,
+                                                   kCGImageAlphaPremultipliedLast | kCGBitmapFloatComponents | kCGBitmapByteOrder32Host));
+    if (!picture)
+        return;
+    CGContextScaleCTM(picture, shrink, shrink);
+    CGContextTranslateCTM(picture, -device.origin.x, -device.origin.y);
+    CGContextConcatCTM(picture, ctm);
+    CGContextClipToRect(picture, CGRectMake(it.x, it.y, it.w, it.h));
+    CGContextSetShouldSmoothFonts(picture, false);
+    drawItems(picture, list, items, begin, end);
+    CGContextFlush(picture);
+    // The coordinates of the group in the pixels of the picture; its first row is the top (the y of the bitmap goes up).
+    const float m[6] = {float(shrink * ctm.a),  float(-shrink * ctm.b), float(shrink * ctm.c), float(-shrink * ctm.d),
+                        float(shrink * (ctm.tx - device.origin.x)), float(CGFloat(ph) - shrink * (ctm.ty - device.origin.y))};
+    runFilter(filter, pixels.data(), int(pw), int(ph), m);
+    CF<CGImageRef> image(CGBitmapContextCreateImage(picture));
+    if (!image)
+        return;
+    CGContextSaveGState(context);
+    CGContextClipToRect(context, CGRectMake(it.x, it.y, it.w, it.h));
+    CGContextConcatCTM(context, CGAffineTransformInvert(ctm));
+    CGContextDrawImage(context, CGRectMake(device.origin.x, device.origin.y, CGFloat(pw) / shrink, CGFloat(ph) / shrink), image);
+    CGContextRestoreGState(context);
+}
+
 static void drawItems(CGContextRef context, const DisplayList& list, const DisplayItem* items, std::size_t begin, std::size_t end)
 {
     // What each Restore undoes: true for a layer of opacity.
@@ -1824,6 +1876,23 @@ static void drawItems(CGContextRef context, const DisplayList& list, const Displ
                 CGContextClipToRect(context, CGRectZero);
             }
             at += count;
+            break;
+        }
+        case DisplayItem::Kind::Filter: {
+            // The group to its Restore.
+            std::size_t close = at + 1;
+            for (std::size_t depth = 1; close < end; ++close) {
+                const DisplayItem::Kind k = items[close].kind;
+                if (k == DisplayItem::Kind::Restore) {
+                    if (--depth == 0)
+                        break;
+                } else if (k == DisplayItem::Kind::Clip || k == DisplayItem::Kind::ClipPath || k == DisplayItem::Kind::Opacity ||
+                           k == DisplayItem::Kind::Transform || k == DisplayItem::Kind::Mask || k == DisplayItem::Kind::Filter) {
+                    ++depth;
+                }
+            }
+            drawFiltered(context, list, items, it, at + 1, close);
+            at = close;
             break;
         }
         case DisplayItem::Kind::Opacity:

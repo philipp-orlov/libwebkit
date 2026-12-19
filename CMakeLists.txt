@@ -102,6 +102,7 @@ set(WEBKIT_SOURCES
     src/layout/grid.cpp
     src/layout/table.cpp
     src/layout/layout.cpp
+    src/paint/filter.cpp
     src/paint/painter.cpp
     src/svg/svg.cpp
     src/net/loader.cpp

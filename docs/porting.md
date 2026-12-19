@@ -49,6 +49,7 @@ A display list is a flat array of `DisplayItem` values. Draw them in order. The 
 - `Rect`, `Border`, `Text`, `Image`, `Gradient`, `Shadow` and `Line` draw.
 - `Clip`, `Opacity` and `Transform` save the state and change it. `Restore` ends the last of them.
 - `Text` items point to a `Font` of your backend. Their text is in `DisplayList::text`.
+- `Filter` starts a group that ends at its `Restore`. Draw the items of the group into a picture of float pixels. Call `runFilter` on the picture. Draw the picture. `drawFiltered` in `platform_mac.mm` is the example.
 
 The macOS renderer (`drawDisplayList` in `platform_mac.mm`) is a complete example of about 400 lines.
 

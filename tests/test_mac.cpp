@@ -258,7 +258,15 @@ int main()
         "-webkit-mask:url(\"data:image/svg+xml,<svg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 2 1%27>"
         "<rect width=%271%27 height=%271%27/></svg>\") no-repeat center / contain'></i>"
         "<i style='position:absolute;left:164px;top:20px;width:32px;height:16px;background:rgb(0,0,255);"
-        "mask-image:linear-gradient(black, transparent)'></i>",
+        "mask-image:linear-gradient(black, transparent)'></i>"
+        "<svg style='position:absolute;left:0;top:75px' width='100' height='25'><defs>"
+        "<filter id='fm'><feColorMatrix values='0 0 1 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0'/></filter>"
+        "<filter id='fo' x='0' y='0' width='4' height='1'><feOffset dx='20'/></filter>"
+        "<filter id='fb' x='-1' y='-1' width='3' height='3'><feGaussianBlur stdDeviation='2'/></filter></defs>"
+        "<rect x='10' y='5' width='20' height='10' fill='rgb(0,0,255)' filter='url(#fm)'/>"
+        "<rect x='40' y='5' width='10' height='10' fill='rgb(0,128,0)' filter='url(#fo)'/>"
+        "<rect x='80' y='5' width='10' height='10' fill='rgb(0,0,0)' filter='url(#fb)'/>"
+        "<rect x='10' y='18' width='20' height='5' fill='rgb(0,0,255)' filter='url(#none)'/></svg>",
         "about:blank");
     runUntil(mac.runLoop(), [&] { return svgDone.finished; });
     platform::Bitmap svgShot;
@@ -290,6 +298,14 @@ int main()
         CHECK_EQ(pixel(svgShot, 140, 51), "0,128,0");      // its stroke at the top
         CHECK_EQ(pixel(svgShot, 170, 8), "255,0,0");       // a color under an SVG mask: the left half has the shape
         CHECK_EQ(pixel(svgShot, 190, 8), "255,255,255");   // the right half does not
+        // Filters: a color matrix makes blue into red; an offset moves the box; a blur spreads it.
+        CHECK_EQ(pixel(svgShot, 20, 85), "255,0,0");
+        CHECK_EQ(pixel(svgShot, 45, 85), "255,255,255");
+        CHECK(channel(65, 85, 0) <= 1 && std::abs(channel(65, 85, 1) - 128) <= 1 && channel(65, 85, 2) <= 1);
+        CHECK(channel(81, 85, 0) > 20 && channel(81, 85, 0) < 235);  // (in the box at its edge: lighter than black)
+        CHECK(channel(77, 85, 0) > 60 && channel(77, 85, 0) < 250);  // (3 px outside the box: darker than white)
+        CHECK_EQ(pixel(svgShot, 99, 99), "255,255,255");
+        CHECK_EQ(pixel(svgShot, 20, 95), "255,255,255");   // a filter that is not there: the box does not show
         // A gradient mask that fades to nothing: about half of the background shows in its middle.
         CHECK(channel(180, 28, 2) == 255 && channel(180, 28, 0) > 100 && channel(180, 28, 0) < 160);
     }

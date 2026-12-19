@@ -422,6 +422,35 @@ int main()
                             "[bb(sr, 'getBoundingClientRect'), bb(sr, 'getBBox'), bb(sg, 'getBBox'), bb(sg, 'getBoundingClientRect'),"
                             " bb(sc, 'getBBox'), bb(se, 'getBBox'), bb(sv, 'getBBox'), bb(sv, 'getBoundingClientRect')].join('|')"),
                  std::string("\"52 52 40 20|5 5 20 10|6 6 54 24|52 52 108 48|40 10 20 20|0 0 0 0|16 11 54 24|20 30 200 100\""));
+        // A <textPath>: each character is on the path of its href, turned as the path goes (here: down).
+        {
+            eval(view, "document.body.innerHTML = '<svg width=200 height=300 style=\"position:absolute;left:0;top:0\"><path id=tpp d=\"M 50 10 L 50 110\"/>"
+                       "<text font-size=20><textPath id=tpt href=\"#tpp\" startOffset=\"20\">AB<tspan id=tps>C</tspan> DEFGHIJKLM</textPath></text></svg>'; 0");
+            int turned = 0, letters = 0;
+            float last = 0;
+            bool down = true;
+            const DisplayList& list = view.displayList();
+            for (std::size_t i = 0; i + 1 < list.items.size(); ++i) {
+                const DisplayItem& item = list.items[i];
+                if (item.kind != DisplayItem::Kind::Transform || list.items[i + 1].kind != DisplayItem::Kind::Text)
+                    continue;
+                ++turned;
+                letters += list.items[i + 1].textLength;
+                down = down && std::fabs(item.m[0]) < 1e-4f && std::fabs(item.m[1] - 1) < 1e-4f && std::fabs(item.m[4] - 50) < 1e-3f &&
+                       item.m[5] > last && item.m[5] <= 110;
+                last = item.m[5];
+            }
+            // (The path has room for some of the 13 characters; the space is not drawn.)
+            CHECK(turned >= 5 && turned < 12);
+            CHECK(letters == turned);
+            CHECK(down);
+            // The bounds are those of the turned characters; the point of a character gives its element.
+            CHECK_EQ(eval(view, "const tpb = tpt.getBBox(); [tpb.x < 50 && tpb.x + tpb.width > 50, tpb.width < 30, tpb.y >= 29 && tpb.y < 31, tpb.height > 60].join()"),
+                     std::string("\"true,true,true,true\""));
+            CHECK_EQ(eval(view, "const tph = []; for (let y = 32; y < 100; y += 2) { const id = document.elementFromPoint(52, y).id; if (tph.at(-1) != id) tph.push(id); }"
+                                "tph.join() + ',' + document.elementFromPoint(90, 37).localName"),
+                     std::string("\"tpt,tps,tpt,svg\""));
+        }
         // The scroll bar of a box that scrolls is over its positioned descendants, those with a z-index too.
         {
             eval(view, "document.body.innerHTML = '<div id=sb style=\"width:100px;height:100px;overflow:auto\"><div style=\"height:400px\">"

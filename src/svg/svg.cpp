@@ -369,6 +369,12 @@ public:
         w = std::max(0.f, maxX_ - minX_);
         h = std::max(0.f, maxY_ - minY_);
     }
+    /// The path as straight lines: fn(x0, y0, x1, y1).
+    template <class F>
+    void flatten(F&& fn) const
+    {
+        lines(false, fn);
+    }
     /// Take the path's points back.
     void discard()
     {
@@ -816,7 +822,12 @@ private:
             item.alpha = opacity;
             out_.items.push_back(item);
         }
-        if (tag == "g" || tag == "a" || tag == "switch") {
+        // (The filter is the first effect on the element: the clip, the mask and the opacity work on its result.)
+        bool hidden = false;
+        const bool filtered = !hitTesting_ && !clipping_ && !measure_ && !color_ && filter(e, m, state, hidden);
+        if (hidden) {
+            // (Nothing to draw.)
+        } else if (tag == "g" || tag == "a" || tag == "switch") {
             children(e, m, state, instance, depth);
         } else if (clipping_ && (tag == "svg" || tag == "text")) {
             // (Not a part of a clip path here.)
@@ -832,7 +843,7 @@ private:
             shape(e, tag, m, state);
         }
         inside_ -= measured;
-        for (int i = 0; i < int(layer) + int(clipped) + int(masked); ++i) {
+        for (int i = 0; i < int(layer) + int(clipped) + int(masked) + int(filtered); ++i) {
             DisplayItem item;
             item.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(item);
@@ -934,6 +945,264 @@ private:
             return nullptr;
         const Element* c = byId(v.substr(1));
         return c && isSvg(*c, tag) ? c : nullptr;
+    }
+
+    /// The value of a presentation attribute of `e`, or of that property in its style attribute.
+    static std::string_view property(const Element& e, std::string_view name)
+    {
+        std::string_view v = trimSpace(attr(e, std::string(name).c_str()));
+        const std::string_view style = attr(e, "style");
+        for (std::size_t k = style.find(name); k != std::string_view::npos; k = style.find(name, k + 1)) {
+            const std::string_view rest = trimSpace(style.substr(k + name.size()));
+            if ((k == 0 || style[k - 1] == ';' || style[k - 1] == ' ') && !rest.empty() && rest[0] == ':')
+                v = trimSpace(rest.substr(1, rest.find(';') == std::string_view::npos ? rest.npos : rest.find(';') - 1));
+        }
+        return v;
+    }
+
+    /// filter="url(#id)" on `e`: a Filter item with the primitives of that <filter>. False when `e` has none, or
+    /// when the filter has a primitive or an input that this engine does not have (`e` is drawn without the filter).
+    /// `hidden` is set when the url has no <filter>.
+    /// The primitives: feGaussianBlur, feOffset, feFlood, feColorMatrix, feComposite, feMerge, feBlend, feDropShadow,
+    /// feMorphology, feComponentTransfer. The inputs: SourceGraphic, SourceAlpha, the results of primitives.
+    bool filter(const Element& e, const Matrix& m, const State& state, bool& hidden)
+    {
+        const Element* f = referenced(e, "filter", "filter");
+        if (!f) {
+            // (A filter that is not there: the element does not show.)
+            hidden = property(e, "filter").substr(0, 4) == "url(";
+            return false;
+        }
+        DisplayList scratch;
+        float b[4] = {0, 0, 0, 0};
+        const bool boxed = Painter(root_, scratch, nullptr, platform_).measureRoot(0, 0, 100, 100, e, true, b) && b[2] > 0 && b[3] > 0;
+        const bool areaInBox = trimSpace(attr(*f, "filterUnits")) != "userSpaceOnUse";
+        const bool lengthsInBox = trimSpace(attr(*f, "primitiveUnits")) == "objectBoundingBox";
+        if (!boxed && (areaInBox || lengthsInBox))
+            return false;
+        // The area of the filter: -10%, -10%, 120%, 120% of the box when nothing else is given.
+        auto side = [&](const char* name, float fraction, float box, float viewport) {
+            return areaInBox ? length(attr(*f, name), 1, fraction) * box : length(attr(*f, name), viewport, fraction * viewport);
+        };
+        const float area[4] = {(areaInBox ? b[0] : 0) + side("x", -0.1f, b[2], viewportW_), (areaInBox ? b[1] : 0) + side("y", -0.1f, b[3], viewportH_),
+                               side("width", 1.2f, b[2], viewportW_), side("height", 1.2f, b[3], viewportH_)};
+        if (area[2] <= 0 || area[3] <= 0)
+            return false;
+        // A rectangle of the user space in the coordinates of the list (the box around it).
+        auto place = [&](const float r[4], float& x, float& y, float& w, float& h) {
+            float l = 1e30f, t = 1e30f, rr = -1e30f, bb = -1e30f;
+            for (const float px : {r[0], r[0] + r[2]})
+                for (const float py : {r[1], r[1] + r[3]}) {
+                    const float qx = m.a * px + m.c * py + m.e, qy = m.b * px + m.d * py + m.f;
+                    l = std::min(l, qx), t = std::min(t, qy), rr = std::max(rr, qx), bb = std::max(bb, qy);
+                }
+            x = l, y = t, w = rr - l, h = bb - t;
+        };
+        // The lengths of the primitives are in the user space; the list has the lengths after the matrix.
+        const float unitX = lengthsInBox ? b[2] : 1, unitY = lengthsInBox ? b[3] : 1;
+        const float scaleX = std::hypot(m.a, m.b) * unitX, scaleY = std::hypot(m.c, m.d) * unitY;
+        DisplayFilter out;
+        out.linear = property(*f, "color-interpolation-filters") != "sRGB";
+        std::vector<std::string> names;
+        bool known = true;
+        float reach = 0;
+        for (const Node* n = f->firstChild(); n && known; n = n->nextSibling()) {
+            const Element* c = toElement(n);
+            if (!c || c->ns() != Namespace::Svg)
+                continue;
+            const std::string_view tag = c->localName().view();
+            if (tag == "title" || tag == "desc" || tag == "metadata" || tag == "animate" || tag == "set")
+                continue;
+            const std::size_t self = out.primitives.size();
+            auto input = [&](std::string_view name) -> std::int32_t {
+                name = trimSpace(name);
+                if (name.empty())
+                    return self == 0 ? DisplayFilter::kSource : std::int32_t(self - 1);
+                if (name == "SourceGraphic")
+                    return DisplayFilter::kSource;
+                if (name == "SourceAlpha")
+                    return DisplayFilter::kSourceAlpha;
+                for (std::size_t i = self; i-- > 0;)
+                    if (names[i] == name)
+                        return std::int32_t(i);
+                known = false;  // (BackgroundImage, FillPaint, StrokePaint, or no such result)
+                return DisplayFilter::kSource;
+            };
+            // Up to `max` numbers of an attribute; the count.
+            auto numbers = [&](const Element& from, const char* name, float* v, int max) {
+                Scanner s(attr(from, name));
+                int count = 0;
+                while (count < max && s.number(v[count]))
+                    ++count;
+                return count;
+            };
+            auto color = [&](const char* colorName, const char* opacityName) {
+                std::vector<css::Token> tokens;
+                std::deque<std::string> storage;
+                css::tokenize(property(*c, colorName), tokens, storage);
+                css::Color col = css::Color::rgb(0, 0, 0);
+                bool current = false;
+                if (!tokens.empty() && css::parseColor(tokens.data(), tokens.size(), col, &current) && current)
+                    col = state.color;
+                float opacity = 1;
+                Scanner so(property(*c, opacityName));
+                if (so.number(opacity) && so.p < so.end && *so.p == '%')
+                    opacity /= 100;
+                return alpha(RGBA{col.r, col.g, col.b, col.a}, opacity);
+            };
+            DisplayFilter::Primitive p;
+            p.in = input(attr(*c, "in"));
+            if (tag == "feGaussianBlur" || tag == "feDropShadow") {
+                p.type = tag == "feGaussianBlur" ? DisplayFilter::Type::Blur : DisplayFilter::Type::DropShadow;
+                float d[2] = {tag == "feDropShadow" ? 2.f : 0.f, 0};
+                if (numbers(*c, "stdDeviation", d, 2) < 2)
+                    d[1] = d[0];
+                p.v[0] = std::max(0.f, d[0]) * scaleX;
+                p.v[1] = std::max(0.f, d[1]) * scaleY;
+                reach += 3 * std::max(p.v[0], p.v[1]) + 1;
+                if (tag == "feDropShadow") {
+                    float dx = 2, dy = 2;
+                    numbers(*c, "dx", &dx, 1);
+                    numbers(*c, "dy", &dy, 1);
+                    dx *= unitX, dy *= unitY;
+                    p.v[2] = m.a * dx + m.c * dy;
+                    p.v[3] = m.b * dx + m.d * dy;
+                    p.color = color("flood-color", "flood-opacity");
+                    reach += std::max(std::abs(p.v[2]), std::abs(p.v[3]));
+                }
+            } else if (tag == "feOffset") {
+                p.type = DisplayFilter::Type::Offset;
+                float dx = 0, dy = 0;
+                numbers(*c, "dx", &dx, 1);
+                numbers(*c, "dy", &dy, 1);
+                dx *= unitX, dy *= unitY;
+                p.v[0] = m.a * dx + m.c * dy;
+                p.v[1] = m.b * dx + m.d * dy;
+                reach += std::max(std::abs(p.v[0]), std::abs(p.v[1]));
+            } else if (tag == "feFlood") {
+                p.type = DisplayFilter::Type::Flood;
+                p.color = color("flood-color", "flood-opacity");
+            } else if (tag == "feColorMatrix") {
+                p.type = DisplayFilter::Type::ColorMatrix;
+                const std::string_view type = trimSpace(attr(*c, "type"));
+                float v[20] = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
+                float one = type == "saturate" ? 1.f : 0.f;
+                const bool given = !trimSpace(attr(*c, "values")).empty();
+                if (type == "saturate" || type == "hueRotate") {
+                    numbers(*c, "values", &one, 1);
+                    // (The matrices of the specification.)
+                    const float s = type == "saturate" ? one : 0, a = one * 3.14159265f / 180;
+                    const float co = type == "saturate" ? 0 : std::cos(a), si = type == "saturate" ? 0 : std::sin(a);
+                    const float sat[9] = {0.213f + 0.787f * s, 0.715f - 0.715f * s, 0.072f - 0.072f * s, 0.213f - 0.213f * s, 0.715f + 0.285f * s,
+                                          0.072f - 0.072f * s, 0.213f - 0.213f * s, 0.715f - 0.715f * s, 0.072f + 0.928f * s};
+                    const float hue[9] = {0.213f + co * 0.787f - si * 0.213f, 0.715f - co * 0.715f - si * 0.715f, 0.072f - co * 0.072f + si * 0.928f,
+                                          0.213f - co * 0.213f + si * 0.143f, 0.715f + co * 0.285f + si * 0.140f, 0.072f - co * 0.072f - si * 0.283f,
+                                          0.213f - co * 0.213f - si * 0.787f, 0.715f - co * 0.715f + si * 0.715f, 0.072f + co * 0.928f + si * 0.072f};
+                    const float* k = type == "saturate" ? sat : hue;
+                    for (int r = 0; r < 3; ++r)
+                        for (int col = 0; col < 3; ++col)
+                            v[r * 5 + col] = k[r * 3 + col];
+                } else if (type == "luminanceToAlpha") {
+                    const float l[20] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2125f, 0.7154f, 0.0721f, 0, 0};
+                    std::copy(l, l + 20, v);
+                } else if (given) {
+                    float values[20];
+                    if (numbers(*c, "values", values, 20) == 20)
+                        std::copy(values, values + 20, v);
+                }
+                std::copy(v, v + 20, p.v);
+            } else if (tag == "feComposite" || tag == "feBlend") {
+                p.in2 = input(attr(*c, "in2"));
+                if (tag == "feComposite") {
+                    p.type = DisplayFilter::Type::Composite;
+                    const std::string_view op = trimSpace(attr(*c, "operator"));
+                    p.mode = op == "in" ? 1 : op == "out" ? 2 : op == "atop" ? 3 : op == "xor" ? 4 : op == "arithmetic" ? 5 : 0;
+                    numbers(*c, "k1", &p.v[0], 1);
+                    numbers(*c, "k2", &p.v[1], 1);
+                    numbers(*c, "k3", &p.v[2], 1);
+                    numbers(*c, "k4", &p.v[3], 1);
+                } else {
+                    p.type = DisplayFilter::Type::Blend;
+                    const std::string_view mode = trimSpace(attr(*c, "mode"));
+                    known = known && (mode.empty() || mode == "normal" || mode == "multiply" || mode == "screen" || mode == "darken" || mode == "lighten");
+                    p.mode = mode == "multiply" ? 1 : mode == "screen" ? 2 : mode == "darken" ? 3 : mode == "lighten" ? 4 : 0;
+                }
+            } else if (tag == "feMerge") {
+                p.type = DisplayFilter::Type::Merge;
+                p.begin = std::uint32_t(out.values.size());
+                for (const Node* k = c->firstChild(); k; k = k->nextSibling())
+                    if (const Element* node = toElement(k); node && isSvg(*node, "feMergeNode"))
+                        out.values.push_back(float(input(attr(*node, "in"))));
+                p.count = std::uint32_t(out.values.size()) - p.begin;
+            } else if (tag == "feMorphology") {
+                p.type = DisplayFilter::Type::Morphology;
+                p.mode = trimSpace(attr(*c, "operator")) == "dilate" ? 1 : 0;
+                float r[2] = {0, 0};
+                if (numbers(*c, "radius", r, 2) < 2)
+                    r[1] = r[0];
+                p.v[0] = std::max(0.f, r[0]) * scaleX;
+                p.v[1] = std::max(0.f, r[1]) * scaleY;
+                reach += std::max(p.v[0], p.v[1]) + 1;
+            } else if (tag == "feComponentTransfer") {
+                p.type = DisplayFilter::Type::Transfer;
+                p.begin = std::uint32_t(out.values.size());
+                for (const char* channel : {"feFuncR", "feFuncG", "feFuncB", "feFuncA"}) {
+                    const Element* fn = nullptr;
+                    for (const Node* k = c->firstChild(); k; k = k->nextSibling())
+                        if (const Element* node = toElement(k); node && isSvg(*node, channel))
+                            fn = node;  // (the last one counts)
+                    const std::string_view type = fn ? trimSpace(attr(*fn, "type")) : std::string_view();
+                    if (type == "table" || type == "discrete") {
+                        std::vector<float> table(256);
+                        table.resize(std::size_t(numbers(*fn, "tableValues", table.data(), 256)));
+                        out.values.push_back(type == "table" ? 1.f : 2.f);
+                        out.values.push_back(float(table.size()));
+                        out.values.insert(out.values.end(), table.begin(), table.end());
+                    } else if (type == "linear") {
+                        float slope = 1, intercept = 0;
+                        numbers(*fn, "slope", &slope, 1);
+                        numbers(*fn, "intercept", &intercept, 1);
+                        out.values.insert(out.values.end(), {3.f, 2.f, slope, intercept});
+                    } else if (type == "gamma") {
+                        float amplitude = 1, exponent = 1, offset = 0;
+                        numbers(*fn, "amplitude", &amplitude, 1);
+                        numbers(*fn, "exponent", &exponent, 1);
+                        numbers(*fn, "offset", &offset, 1);
+                        out.values.insert(out.values.end(), {4.f, 3.f, amplitude, exponent, offset});
+                    } else {
+                        out.values.insert(out.values.end(), {0.f, 0.f});
+                    }
+                }
+                p.count = std::uint32_t(out.values.size()) - p.begin;
+            } else {
+                known = false;  // (feImage, feTile, feTurbulence, the lights, ...)
+            }
+            // The area of the primitive, when it gives one: a side it does not give is that of the filter's area.
+            const char* sides[4] = {"x", "y", "width", "height"};
+            float sub[4] = {area[0], area[1], area[2], area[3]};
+            for (int i = 0; i < 4; ++i) {
+                const std::string_view v = trimSpace(attr(*c, sides[i]));
+                if (v.empty())
+                    continue;
+                p.bounded = true;
+                const float box = i % 2 ? b[3] : b[2], viewport = i % 2 ? viewportH_ : viewportW_;
+                sub[i] = lengthsInBox ? (i < 2 ? b[i] : 0) + length(v, 1, 0) * box : length(v, viewport, 0);
+            }
+            if (p.bounded)
+                place(sub, p.x, p.y, p.w, p.h);
+            names.emplace_back(trimSpace(attr(*c, "result")));
+            out.primitives.push_back(p);
+        }
+        if (!known || out.primitives.empty())
+            return false;
+        DisplayItem item;
+        item.kind = DisplayItem::Kind::Filter;
+        place(area, item.x, item.y, item.w, item.h);
+        item.spread = reach;
+        item.index = std::uint32_t(out_.filters.size());
+        out_.filters.push_back(std::move(out));
+        out_.items.push_back(item);
+        return true;
     }
 
     /// mask="url(#id)" on `e`: a Mask item, then the items that draw that <mask>. False when `e` has none.
@@ -1189,11 +1458,16 @@ private:
             return;
         for (Node* n = e.firstChild(); n; n = n->nextSibling()) {
             if (const Element* c = toElement(n)) {
-                if (!isSvg(*c, "tspan") && !isSvg(*c, "a"))
+                const bool onPath = isSvg(*c, "textPath");
+                if (!onPath && !isSvg(*c, "tspan") && !isSvg(*c, "a"))
                     continue;
                 State inner;
                 float opacity;
-                if (stateOf(*c, state, false, inner, opacity))
+                if (!stateOf(*c, state, false, inner, opacity))
+                    continue;
+                if (onPath)
+                    textPath(*c, inner, t);
+                else
                     span(*c, inner, t, depth + 1);
                 continue;
             }
@@ -1234,6 +1508,176 @@ private:
             t.x += r.width;
             t.runs.push_back(r);
         }
+    }
+
+    /// A <textPath>: its text (that of the <tspan> and <a> elements in it too) along the <path> of its href. Each
+    /// character has its middle on the path and is turned as the path goes there; a character off the path is not
+    /// drawn. startOffset (a length, or a percentage of the path) and text-anchor move the text along the path.
+    void textPath(const Element& e, const State& state, Text& t)
+    {
+        flush(t, false);
+        std::string_view href = trimSpace(attr(e, "href"));
+        if (href.empty())
+            href = trimSpace(attr(e, "xlink:href"));
+        if (!e.style || href.size() < 2 || href[0] != '#')
+            return;
+        const Element* path = byId(href.substr(1));
+        platform::Font* font = fontFor(*e.style, *platform_);
+        if (!path || !isSvg(*path, "path") || !font)
+            return;
+        // The path as lines in the user space of the text; `at` is the length of the path before the line.
+        struct Piece
+        {
+            float x0, y0, x1, y1, at;
+        };
+        std::vector<Piece> pieces;
+        float total = 0;
+        {
+            PathBuilder p(out_, parseTransform(attr(*path, "transform")));
+            parsePathData(attr(*path, "d"), p);
+            p.flatten([&](float x0, float y0, float x1, float y1) {
+                const float d = std::hypot(x1 - x0, y1 - y0);
+                if (d > 0) {
+                    pieces.push_back(Piece{x0, y0, x1, y1, total});
+                    total += d;
+                }
+            });
+            p.discard();
+        }
+        if (pieces.empty())
+            return;
+        // The text: runs of one style (the <textPath>, or a <tspan> or an <a> in it).
+        struct Part
+        {
+            std::size_t end;  // in `chars`
+            platform::Font* font;
+            const ComputedStyle* style;
+            const Element* element;
+            RGBA color;
+            float shift;  // of the baseline
+        };
+        std::string chars;
+        std::vector<Part> parts;
+        bool space = true;
+        const std::function<void(const Element&, const State&, int)> collect = [&](const Element& owner, const State& st, int depth) {
+            platform::Font* f = depth == 0 ? font : fontFor(*owner.style, *platform_);
+            if (!f || depth > kMaxDepth)
+                return;
+            for (const Node* n = owner.firstChild(); n; n = n->nextSibling()) {
+                if (const Element* c = toElement(n)) {
+                    State inner;
+                    float opacity;
+                    if ((isSvg(*c, "tspan") || isSvg(*c, "a")) && c->style && stateOf(*c, st, false, inner, opacity))
+                        collect(*c, inner, depth + 1);
+                    continue;
+                }
+                if (!n->isText())
+                    continue;
+                for (const char ch : static_cast<const CharacterData*>(n)->data()) {
+                    const bool white = ch == ' ' || ch == '\n' || ch == '\t' || ch == '\r' || ch == '\f';
+                    if (!white || !space)
+                        chars += white ? ' ' : ch;
+                    space = white;
+                }
+                if (!parts.empty() && parts.back().end == chars.size())
+                    continue;
+                Part part{chars.size(), f, owner.style, &owner, RGBA{0, 0, 0, 0}, 0};
+                const platform::FontMetrics& metrics = f->metrics;
+                const float shifts[] = {0, metrics.xHeight / 2, (metrics.ascent - metrics.descent) / 2, metrics.ascent * 0.8f,
+                                        metrics.ascent, -metrics.descent};
+                part.shift = shifts[std::min<int>(st.svg.dominantBaseline, 5)];
+                if (owner.style->visibility == Visibility::Visible) {
+                    part.color = paintColor(st.svg.fill, st, st.svg.fillOpacity);
+                    RGBA first;
+                    if (st.svg.fill.kind == SvgPaint::Url && stops(st.svg.fill.url, st, first, nullptr))
+                        part.color = alpha(first, st.svg.fillOpacity);
+                    if (color_)
+                        part.color = alpha(*color_, part.color.a / 255.f);
+                }
+                parts.push_back(part);
+            }
+        };
+        collect(e, state, 0);
+        if (space && !chars.empty())
+            chars.pop_back();  // (the space at the end of the text does not count)
+        if (chars.empty())
+            return;
+        // The place of each character (a UTF-8 sequence) on the line of the text: as in Safari, each has its own
+        // advance (no kerning between the characters).
+        struct Glyph
+        {
+            std::size_t begin, size;
+            const Part* part;
+            float x, advance;
+        };
+        std::vector<Glyph> glyphs;
+        float width = 0;
+        for (std::size_t i = 0, p = 0; i < chars.size();) {
+            std::size_t size = 1;
+            while (i + size < chars.size() && (std::uint8_t(chars[i + size]) & 0xC0) == 0x80)
+                ++size;
+            while (p + 1 < parts.size() && parts[p].end <= i)
+                ++p;
+            const float advance = measureText(*parts[p].font, std::string_view(chars).substr(i, size), *parts[p].style);
+            glyphs.push_back(Glyph{i, size, &parts[p], width, advance});
+            width += advance;
+            i += size;
+        }
+        float start = 0;
+        if (Scanner s(trimSpace(attr(e, "startOffset"))); s.number(start) && s.p < s.end && *s.p == '%')
+            start = start * total / 100;
+        start += state.svg.textAnchor == 1 ? -width / 2 : state.svg.textAnchor == 2 ? -width : 0;
+        for (const Glyph& g : glyphs) {
+            const float advance = g.advance, middle = start + g.x + advance / 2;
+            if (middle < 0 || middle > total)
+                continue;
+            const Piece& piece = *std::prev(std::upper_bound(pieces.begin(), pieces.end(), middle,
+                                                             [](float v, const Piece& p) { return v < p.at; }));
+            const float length = std::hypot(piece.x1 - piece.x0, piece.y1 - piece.y0);
+            const float ux = (piece.x1 - piece.x0) / length, uy = (piece.y1 - piece.y0) / length;
+            // The space of the character: its middle on the baseline is the point of the path, x goes along the path.
+            const Matrix local{ux, uy, -uy, ux, piece.x0 + ux * (middle - piece.at), piece.y0 + uy * (middle - piece.at)};
+            const Part& part = *g.part;
+            const float top = part.shift - part.font->metrics.ascent, bottom = part.shift + part.font->metrics.descent;
+            if (measure_) {
+                if (inside_)
+                    addBounds(-advance / 2, top, advance / 2, bottom, t.m * local);
+                else if (part.element == measure_ || &e == measure_)
+                    addBounds(-advance / 2, top, advance / 2, bottom, measureLocal_ ? local : t.m * local);
+                continue;
+            }
+            if (hitTesting_) {
+                const float dx = t.px - local.e, dy = t.py - local.f;
+                const float along = dx * ux + dy * uy, across = dy * ux - dx * uy;
+                if (!part.style->pointerEventsNone && std::abs(along) <= advance / 2 && across >= top && across < bottom)
+                    t.hit = part.element;
+                continue;
+            }
+            if (part.color.a == 0 || chars[g.begin] == ' ')
+                continue;
+            const Matrix m = t.direct ? translate(t.m.e, t.m.f) * local : local;
+            DisplayItem turn;
+            turn.kind = DisplayItem::Kind::Transform;
+            const float values[6] = {m.a, m.b, m.c, m.d, m.e, m.f};
+            std::copy(values, values + 6, turn.m);
+            out_.items.push_back(turn);
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Text;
+            item.font = part.font;
+            item.x = -advance / 2;
+            item.y = part.shift;
+            item.color = part.color;
+            item.textOffset = std::uint32_t(out_.text.size());
+            item.textLength = std::uint32_t(g.size);
+            out_.text.append(chars, g.begin, g.size);
+            out_.items.push_back(item);
+            DisplayItem restore;
+            restore.kind = DisplayItem::Kind::Restore;
+            out_.items.push_back(restore);
+        }
+        // The text after the path goes on from the end of the path.
+        t.x = t.chunkX = pieces.back().x1;
+        t.y = pieces.back().y1;
     }
 
     /// Place the chunk as its text-anchor says, and draw it (or test the point against it).

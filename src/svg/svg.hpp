@@ -21,7 +21,7 @@ struct Url;
 namespace svg {
 
 /// Draw the <svg> element `root` into the box x, y, w, h (CSS px): its viewBox fits the box as preserveAspectRatio
-/// says. Gradients fill, clip paths clip and markers are drawn; masks and filters are not. With `color`, every fill and
+/// says. Gradients fill, clip paths clip, masks mask, markers are drawn and filters run. With `color`, every fill and
 /// stroke has that color, with its own opacity (the SVG is a mask over the color). Text needs the fonts of `platform`.
 /// `images` gives the decoded image of a URL (null while it loads), for <image>; without it, no <image> is drawn.
 void paint(const Element& root, float x, float y, float w, float h, DisplayList& out, const RGBA* color = nullptr,
