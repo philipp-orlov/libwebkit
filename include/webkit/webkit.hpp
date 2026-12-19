@@ -362,6 +362,15 @@ struct WebViewConfiguration
     /// Block the requests of third parties to the hosts of a list of trackers (never a top-level navigation). A blocked
     /// request fails with the error "blocked" and sends nothing; WebView::blockedTrackers tells the hosts.
     bool blockTrackers = false;
+    /// DNS over HTTPS (RFC 8484): the names of the hosts go to this resolver, in place of the system's. `url`: the
+    /// address of the resolver ("https://dns.example/dns-query"); `address`: the numeric address of its host, so that
+    /// its own name needs no lookup. An empty url: the system resolver. A name that the resolver does not answer fails
+    /// the load: there is no fallback to the system resolver. (The frames of a page use the resolver of the page.)
+    struct DnsOverHttps
+    {
+        std::string url;
+        std::string address;
+    } dnsOverHttps;
     /// Strict fingerprint protection: a CSS font family of the system takes only a fixed list of fonts that every macOS
     /// has (web fonts still load); canvas pixels that script reads have a pattern of each site; performance.now() and
     /// the time stamps of events have a precision of 1 ms. It can break some sites.

@@ -229,6 +229,8 @@ Page::Page(WebView& view, const WebViewConfiguration& configuration, Page* paren
 {
     parent_ = parent;
     loader_.setHsts(&store_->hstsList());
+    if (!parent)
+        loader_.setDnsOverHttps(config_.dnsOverHttps.url, config_.dnsOverHttps.address);
     if (config_.blockTrackers) {
         // The frames use the list of the top page; the bundled list lives as long as the program.
         trackers_ = parent ? parent->trackers_

@@ -16,7 +16,9 @@
 #include <thread>
 #include <unordered_map>
 
+#include <http/base64.hpp>
 #include <http/client.hpp>
+#include <http/dns.hpp>
 #include <net/io_loop.hpp>
 
 #ifdef WEBKIT_WITH_ZIP
@@ -340,6 +342,12 @@ void Loader::setTestNetwork(std::vector<std::pair<std::string, std::string>> hos
     testNetwork() = TestNetwork{std::move(hostAddresses), std::move(caFile)};
 }
 
+void Loader::setDnsOverHttps(std::string url, std::string address)
+{
+    dohUrl_ = std::move(url);
+    dohAddress_ = std::move(address);
+}
+
 struct Loader::Network
 {
     net::IoLoop loop;
@@ -348,15 +356,74 @@ struct Loader::Network
     std::unordered_map<std::uint64_t, std::uint64_t> active;  ///< load id → http id; on the network thread only
     std::unordered_map<std::uint64_t, std::uint64_t> sockets;  ///< WebSocket id → http id; on the network thread only
 
-    Network() : loop(4096, 4096)
+    Url doh;  ///< the resolver of DNS over HTTPS; not valid: the system resolver
+
+    Network(const std::string& dohUrl, const std::string& dohAddress) : loop(4096, 4096)
     {
         // HTTP/2 where the server takes it (ALPN): the requests to one origin share one connection.
         http::ClientOptions options;
         options.http2 = true;
         options.hostAddresses = testNetwork().hostAddresses;
         options.caFile = testNetwork().caFile;
+        if (!dohUrl.empty()) {
+            doh = Url::parse(dohUrl);
+            if (doh.valid && (doh.scheme == "https" || doh.scheme == "http") && !doh.host.empty()) {
+                // The name of the resolver has the address of the configuration; the other names go to the resolver.
+                // (Later on the loop: the hook runs inside the client.)
+                options.hostAddresses.emplace_back(doh.host, dohAddress);
+                options.resolve = [this](const std::string& host, std::function<void(int, std::string)> done) {
+                    loop.post([this, host, done = std::move(done)] { dohLookup(host, http::kDnsTypeA, done); });
+                };
+            } else {
+                // (A resolver address that is not valid: no load gets a name, rather than one that goes to the system.)
+                options.resolve = [](const std::string&, std::function<void(int, std::string)> done) {
+                    done(EHOSTUNREACH, "the address of the encrypted DNS resolver is not valid");
+                };
+            }
+        }
         client = std::make_unique<http::Client>(loop, std::move(options));
         thread = std::thread([this] { loop.run(); });
+    }
+
+    /// Ask the resolver for the records of `type` of `host` (GET with ?dns=, RFC 8484); after A comes AAAA.
+    void dohLookup(const std::string& host, int type, std::function<void(int, std::string)> done)
+    {
+        const std::string query = http::dnsQuery(host, type);
+        if (query.empty()) {
+            done(EHOSTUNREACH, "not a valid host name");
+            return;
+        }
+        std::string encoded = http::base64Encode(reinterpret_cast<const std::uint8_t*>(query.data()), query.size());
+        for (char& ch : encoded)
+            ch = ch == '+' ? '-' : ch == '/' ? '_' : ch;
+        while (!encoded.empty() && encoded.back() == '=')
+            encoded.pop_back();
+        http::ClientRequest request;
+        request.host = doh.host;
+        request.port = std::uint16_t(doh.effectivePort());
+        request.tls = doh.scheme == "https";
+        request.target = (doh.path.empty() ? "/" : doh.path) + "?" + (doh.query.empty() ? "" : doh.query + "&") + "dns=" + encoded;
+        request.headers = {{"Accept", "application/dns-message"}};
+        request.timeout = std::chrono::milliseconds(10000);
+        auto status = std::make_shared<int>(0);
+        auto body = std::make_shared<std::string>();
+        http::ClientHandlers handlers;
+        handlers.onHead = [status](http::ClientResponseHead&& head) { *status = head.status; };
+        handlers.onBody = [body](std::string_view chunk) {
+            if (body->size() < 65536)
+                body->append(chunk);
+        };
+        handlers.onEnd = [this, host, type, done, status, body] {
+            const std::vector<std::string> addresses = *status == 200 ? http::dnsAddresses(*body, type) : std::vector<std::string>();
+            if (!addresses.empty())
+                done(0, addresses.front());
+            else if (type == http::kDnsTypeA)
+                dohLookup(host, http::kDnsTypeAAAA, done);
+            else
+                done(EHOSTUNREACH, "the encrypted DNS resolver has no address for the name");
+        };
+        handlers.onError = [done](int code, std::string message) { done(code, "the encrypted DNS resolver did not answer: " + message); };
+        client->request(std::move(request), std::move(handlers));
     }
 
     ~Network()
@@ -736,7 +803,7 @@ void Loader::send(std::uint64_t id, ResourceRequest request, std::function<void(
 std::shared_ptr<Loader::Network> Loader::network()
 {
     if (!net_)
-        net_ = share_ ? share_->network() : std::make_shared<Network>();
+        net_ = share_ ? share_->network() : std::make_shared<Network>(dohUrl_, dohAddress_);
     return net_;
 }
 

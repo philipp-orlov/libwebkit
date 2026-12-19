@@ -129,6 +129,8 @@ public:
     /// For test runners (the Web Platform Tests): names with a fixed address in place of the resolver, and a PEM file of
     /// trusted roots in place of the system's. For the networks made after the call.
     static void setTestNetwork(std::vector<std::pair<std::string, std::string>> hostAddresses, std::string caFile);
+    /// DNS over HTTPS (WebViewConfiguration::dnsOverHttps): before the first load. Empty `url`: the system resolver.
+    void setDnsOverHttps(std::string url, std::string address);
     Loader(const Loader&) = delete;
     Loader& operator=(const Loader&) = delete;
 
@@ -191,6 +193,7 @@ private:
     std::string userAgent_;
     std::shared_ptr<Network> net_;
     Loader* share_ = nullptr;
+    std::string dohUrl_, dohAddress_;  ///< DNS over HTTPS, for the network that this loader makes
     /// The network thread, made at the first use.
     std::shared_ptr<Network> network();
     std::shared_ptr<bool> alive_;

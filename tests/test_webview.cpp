@@ -14,6 +14,7 @@
 #include <mutex>
 #include <thread>
 
+#include <http/base64.hpp>
 #include <http/server.hpp>
 
 #include "net/cookies.hpp"
@@ -410,6 +411,29 @@ int main()
     // What tracking parameters do: a redirect to an address with one, and the query that a request arrived with.
     server.onGet("/track-redirect", [](http::HttpContext& c) { c.status(302).header("Location", "/track?a=1&gclid=5&b=2").text(""); });
     server.onGet("/track", [](http::HttpContext& c) { c.text("query " + std::string(c.request().queryString), "text/html"); });
+    // DNS over HTTPS (P7.8): a resolver that knows doh.test (127.0.0.1, for A); other names: NXDOMAIN. It counts the
+    // queries.
+    static std::atomic<int> dohQueries{0};
+    server.onGet("/dns-query", [](http::HttpContext& c) {
+        ++dohQueries;
+        std::string encoded(c.query("dns"));
+        std::replace(encoded.begin(), encoded.end(), '-', '+');
+        std::replace(encoded.begin(), encoded.end(), '_', '/');
+        std::string r = http::base64Decode(encoded);
+        if (r.size() < 17 || c.request().headers.get("accept") != "application/dns-message") {
+            c.status(400).text("");
+            return;
+        }
+        const bool known = r.compare(12, 10, std::string("\x03" "doh\x04" "test", 9) + std::string(1, '\0')) == 0;
+        const bool a = r[r.size() - 4] == 0 && r[r.size() - 3] == 1;  // (QTYPE A)
+        r[2] = char(0x81);
+        r[3] = char(known ? 0x80 : 0x83);
+        r[6] = 0;
+        r[7] = char(known && a ? 1 : 0);
+        if (known && a)
+            r += std::string("\xC0\x0C\x00\x01\x00\x01\x00\x00\x00\x3C\x00\x04\x7F\x00\x00\x01", 16);
+        c.text(r, "application/dns-message");
+    });
     std::thread serverThread([&] { server.run(); });
     for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -2598,6 +2622,36 @@ int main()
         for (int i = 0; i < 3; ++i)
             found += view.findString("find") ? 1 : 0;
         CHECK(found == 3);
+    }
+    {
+        // DNS over HTTPS (P7.8): the names go to the resolver of the configuration (its own name has the address of
+        // the configuration); a name that it does not know fails the load, with no lookup by the system.
+        WebViewConfiguration dc;
+        dc.platform = &platform::headlessPlatform();
+        dc.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        const std::string port = std::to_string(server.boundPort());
+        dc.dnsOverHttps.url = "http://resolver.test:" + port + "/dns-query";
+        dc.dnsOverHttps.address = "127.0.0.1";
+        WebView view(dc);
+        view.setFrame(800, 600);
+        Delegate d;
+        view.navigationDelegate = &d;
+        const int before = dohQueries;
+        loadAndWait(view, d, [&] { view.load(URLRequest("http://doh.test:" + port + "/track?x")); });
+        CHECK_EQ(eval(view, "document.body.textContent"), std::string("\"query x\""));
+        CHECK(dohQueries == before + 1);  // (A only: it has an answer)
+        loadAndWait(view, d, [&] { view.load(URLRequest("http://nowhere.test:" + port + "/track")); });
+        CHECK(!d.events.empty() && d.events.back().rfind("fail", 0) == 0);
+        CHECK(dohQueries == before + 3);  // (A, then AAAA)
+        // A view without it uses the system resolver: the resolver sees nothing.
+        WebViewConfiguration plain;
+        plain.platform = &platform::headlessPlatform();
+        WebView other(plain);
+        Delegate od;
+        other.navigationDelegate = &od;
+        loadAndWait(other, od, [&] { other.load(URLRequest("http://127.0.0.1:" + port + "/track?y")); });
+        CHECK_EQ(eval(other, "document.body.textContent"), std::string("\"query y\""));
+        CHECK(dohQueries == before + 3);
     }
     tlsServer.stop();
     tlsThread.join();
