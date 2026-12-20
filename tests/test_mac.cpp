@@ -15,6 +15,7 @@
 
 #include <http/server.hpp>
 
+#include "platform/webm.hpp"
 #include "webkit/webkit.hpp"
 
 #include "check.hpp"
@@ -622,11 +623,78 @@ int main()
         runUntil(mac.runLoop(), [&] { return eval("bad").find("Error") != std::string::npos; });
         CHECK_EQ(eval("bad"), "\"error4 NotSupportedError\"");
     }
+    // A WebM video (VP9, 2 s, 160 x 120: red for 1 s, then blue; made by tests/data/red-blue-webm.swift). The demuxer
+    // gets the file in small parts; the player of the engine decodes it with VideoToolbox.
+    {
+        std::ifstream in(WEBKIT_TEST_DATA "/red-blue.webm", std::ios::binary);
+        const std::string webmFile((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        platform::webm::Demuxer demuxer;
+        for (std::size_t i = 0; i < webmFile.size(); i += 7)
+            CHECK(demuxer.append(std::string_view(webmFile).substr(i, 7)));
+        CHECK(demuxer.tracksKnown() && demuxer.video() && demuxer.video()->codec == "V_VP9" && demuxer.video()->width == 160);
+        CHECK(demuxer.duration() == 2 && demuxer.frames().size() == 20);
+        CHECK(demuxer.frames()[10].time == 1 && demuxer.frames()[10].key && !demuxer.frames()[9].key);
+        platform::webm::Demuxer notWebm;
+        CHECK(!notWebm.append(std::string_view("\x00\x00\x00\x18" "ftypmp42", 12)));
+
+        WebView videoView(cfg);
+        Done videoDone;
+        videoView.navigationDelegate = &videoDone;
+        videoView.setFrame(200, 150);
+        videoView.loadHTMLString(
+            "<body style='margin:0;background:#fff'><video id=v muted src='file://" WEBKIT_TEST_DATA "/red-blue.webm'></video><script>"
+            "const v = document.getElementById('v'); window.log = [];"
+            "for (const t of ['loadedmetadata', 'canplay', 'play', 'playing', 'seeked', 'pause', 'ended']) v.addEventListener(t, () => log.push(t));"
+            "</script>",
+            "about:blank");
+        runUntil(mac.runLoop(), [&] { return videoDone.finished; });
+        auto eval = [&](const char* js) {
+            std::string out;
+            videoView.evaluateJavaScript(js, [&](const std::string& result, const Error* error) {
+                out = error ? "error: " + error->description : result;
+            });
+            runUntil(mac.runLoop(), [&] { return !out.empty(); });
+            return out;
+        };
+        auto shot = [&](int x, int y) {
+            platform::Bitmap bitmap;
+            videoView.takeSnapshot(whole, [&](const platform::Bitmap* b, const Error*) {
+                if (b)
+                    bitmap = *b;
+            });
+            if (bitmap.width != 400)
+                return std::string("no picture");
+            const std::uint8_t* p = &bitmap.pixels[(std::size_t(y) * std::size_t(bitmap.width) + std::size_t(x)) * 4];
+            return std::string(p[0] > 180 && p[2] < 80 ? "red" : p[2] > 180 && p[0] < 80 ? "blue" : p[0] > 240 && p[2] > 240 ? "white" : "other");
+        };
+        runUntil(mac.runLoop(), [&] { return eval("v.readyState") == "4" || eval("v.error ? 'e' : ''") != "\"\""; });
+        CHECK_EQ(eval("[v.readyState, v.duration, v.videoWidth, v.videoHeight, v.paused, v.canPlayType('video/webm'),"
+                      " v.canPlayType('video/webm; codecs=\"vp9\"'), v.canPlayType('video/webm; codecs=\"vp09.00.10.08\"'),"
+                      " v.canPlayType('video/webm; codecs=\"vp8\"'), v.canPlayType('video/webm; codecs=\"vp9, opus\"'),"
+                      " v.canPlayType('audio/webm')].join()"),
+                 "\"4,2,160,120,true,maybe,probably,probably,,,\"");
+        runUntil(mac.runLoop(), [&] { return shot(100, 100) == "red"; });
+        CHECK_EQ(shot(100, 100), "red");  // the first frame
+        CHECK_EQ(shot(360, 100), "white");
+        eval("v.currentTime = 1.5; 0");  // (a frame after the second keyframe)
+        runUntil(mac.runLoop(), [&] { return shot(100, 100) == "blue"; });
+        CHECK_EQ(shot(100, 100), "blue");
+        eval("v.currentTime = 0.5; 0");  // (back: from the first keyframe)
+        runUntil(mac.runLoop(), [&] { return shot(100, 100) == "red"; });
+        CHECK_EQ(shot(100, 100), "red");
+        eval("v.currentTime = 0; v.play().then(() => log.push('promise')); 0");
+        runUntil(mac.runLoop(), [&] { return eval("v.ended") == "true"; });
+        CHECK_EQ(eval("[v.ended, v.paused, v.currentTime].join()"), "\"true,true,2\"");
+        CHECK_EQ(eval("log.join()"), "\"loadedmetadata,canplay,seeked,seeked,promise,play,playing,seeked,pause,ended\"");
+        CHECK_EQ(shot(100, 100), "blue");  // the last frame
+    }
     {
         // A video from a server goes through the loader of the engine: the server gets byte ranges with the headers of
         // the engine (Sec-GPC), never a request of the player of the system ("AppleCoreMedia").
         std::ifstream in(WEBKIT_TEST_DATA "/red-blue.mp4", std::ios::binary);
         const std::string video((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::ifstream inWebm(WEBKIT_TEST_DATA "/red-blue.webm", std::ios::binary);
+        const std::string webmVideo((std::istreambuf_iterator<char>(inWebm)), std::istreambuf_iterator<char>());
         std::mutex seenMutex;
         std::vector<std::string> seen;  // for each request: its Range, and "engine" or the User-Agent
         http::ServerConfig sc;
@@ -634,22 +702,26 @@ int main()
         sc.port = 0;
         sc.ioThreads = 1;
         http::Server server(sc);
-        server.onGet("/red-blue.mp4", [&](http::HttpContext& c) {
-            const std::string range(c.request().headers.get("Range"));
-            {
-                std::lock_guard<std::mutex> lock(seenMutex);
-                seen.push_back(range + " " + (c.request().headers.get("Sec-GPC") == "1" ? std::string("engine") : std::string(c.request().headers.get("User-Agent"))));
-            }
-            std::size_t from = 0, to = video.size() - 1;
-            if (range.rfind("bytes=", 0) == 0) {
-                from = std::stoul(range.substr(6));
-                const std::size_t dash = range.find('-');
-                if (dash + 1 < range.size())
-                    to = std::min<std::size_t>(std::stoul(range.substr(dash + 1)), video.size() - 1);
-                c.status(206).header("Content-Range", "bytes " + std::to_string(from) + "-" + std::to_string(to) + "/" + std::to_string(video.size()));
-            }
-            c.header("Accept-Ranges", "bytes").bytes(video.data() + from, to - from + 1, "video/mp4");
-        });
+        auto serve = [&](const std::string& body, const char* type) {
+            return [&, type](http::HttpContext& c) {
+                const std::string range(c.request().headers.get("Range"));
+                {
+                    std::lock_guard<std::mutex> lock(seenMutex);
+                    seen.push_back(range + " " + (c.request().headers.get("Sec-GPC") == "1" ? std::string("engine") : std::string(c.request().headers.get("User-Agent"))));
+                }
+                std::size_t from = 0, to = body.size() - 1;
+                if (range.rfind("bytes=", 0) == 0) {
+                    from = std::stoul(range.substr(6));
+                    const std::size_t dash = range.find('-');
+                    if (dash + 1 < range.size())
+                        to = std::min<std::size_t>(std::stoul(range.substr(dash + 1)), body.size() - 1);
+                    c.status(206).header("Content-Range", "bytes " + std::to_string(from) + "-" + std::to_string(to) + "/" + std::to_string(body.size()));
+                }
+                c.header("Accept-Ranges", "bytes").bytes(body.data() + from, to - from + 1, type);
+            };
+        };
+        server.onGet("/red-blue.mp4", serve(video, "video/mp4"));
+        server.onGet("/clip", serve(webmVideo, "video/webm"));  // (a WebM file of no extension)
         std::thread serverThread([&] { server.run(); });
         for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -671,6 +743,26 @@ int main()
             runUntil(mac.runLoop(), [&] { return std::chrono::steady_clock::now() > until; });
         }
         CHECK_EQ(state, std::string("\"4,2,160\""));
+        {
+            WebView w(cfg);
+            Done webmLoaded;
+            w.navigationDelegate = &webmLoaded;
+            w.loadHTMLString("<video id=v muted src='http://127.0.0.1:" + std::to_string(server.boundPort()) + "/clip'></video>", "about:blank");
+            runUntil(mac.runLoop(), [&] { return webmLoaded.finished; });
+            std::string webmState;
+            for (int i = 0; i < 50 && webmState.rfind("\"4,2", 0) != 0; ++i) {
+                bool got = false;
+                w.evaluateJavaScript("const e = document.getElementById('v'); [e.readyState, e.duration, e.videoWidth].join()",
+                                     [&](const std::string& json, const Error*) {
+                                         webmState = json;
+                                         got = true;
+                                     });
+                runUntil(mac.runLoop(), [&] { return got; });
+                const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+                runUntil(mac.runLoop(), [&] { return std::chrono::steady_clock::now() > until; });
+            }
+            CHECK_EQ(webmState, std::string("\"4,2,160\""));
+        }
         // HLS: AVFoundation loads the parts of a playlist itself, so the engine does not offer it.
         std::string hls;
         v.evaluateJavaScript("document.getElementById('v').canPlayType('application/vnd.apple.mpegurl')",

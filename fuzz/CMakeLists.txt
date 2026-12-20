@@ -6,7 +6,7 @@
 #         -DCMAKE_C_COMPILER=/opt/homebrew/opt/llvm/bin/clang -DCMAKE_CXX_COMPILER=/opt/homebrew/opt/llvm/bin/clang++
 #   ../build/webkit-fuzz/fuzz/fuzz_html -dict=fuzz/html.dict -max_total_time=3600 <new corpus folder> fuzz/corpus/html
 
-foreach(target html css url cookies text svg_path page)
+foreach(target html css url cookies text svg_path page webm)
     add_executable(fuzz_${target} fuzz_${target}.cpp)
     target_link_libraries(fuzz_${target} PRIVATE webkit::webkit)
     target_include_directories(fuzz_${target} PRIVATE ${PROJECT_SOURCE_DIR}/src)

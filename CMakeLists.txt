@@ -142,6 +142,7 @@ set(WEBKIT_SOURCES
     src/page/fullscreen.cpp
     src/webview.cpp
     src/platform/headless.cpp
+    src/platform/webm.cpp
     ${PROJECT_BINARY_DIR}/generated/ua_css.cpp
     ${PROJECT_BINARY_DIR}/generated/prelude_js.cpp
 )
