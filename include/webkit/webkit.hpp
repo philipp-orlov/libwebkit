@@ -698,6 +698,8 @@ void* makeNativeView(ViewPage& page, float width, float height);
 void releaseNativeView(void* view);
 /// What the page of such a view asks of it: draw the next frame, show a cursor, show a tool tip (empty: none).
 void viewNeedsDisplay(void* view);
+/// The accessibility tree of the page changed: the view asks the page again and tells the assistive applications.
+void viewAccessibilityChanged(void* view);
 void setViewCursor(void* view, CursorType cursor);
 void setViewToolTip(void* view, const std::string& text);
 #endif

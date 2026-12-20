@@ -21,6 +21,7 @@ struct FakePage final : ViewPage
     std::vector<std::string> log;
     std::vector<std::uint8_t> pixels;  // (BGRA)
     std::size_t width = 0, height = 0;
+    std::string linkName = "A link";
 
     void add(const std::string& line) { log.push_back(line); }
     void setFrame(float w, float h) override { add("frame " + std::to_string(int(w)) + "x" + std::to_string(int(h))); }
@@ -48,7 +49,7 @@ struct FakePage final : ViewPage
         page.name = "Remote page";
         AccessibilityNode link;
         link.role = AccessibilityNode::Role::Link;
-        link.name = "A link";
+        link.name = linkName;
         link.id = 7;
         link.w = link.h = 10;
         page.children.push_back(link);
@@ -130,6 +131,21 @@ int main()
             CHECK([children[0] accessibilityPerformPress]);
             CHECK(page.has("press 7"));
         }
+        // A new tree: the view keeps its items for 0.3 s; viewAccessibilityChanged drops them at once.
+        page.linkName = "Another link";
+        CHECK([[view.accessibilityChildren.firstObject accessibilityLabel] isEqualToString:@"A link"]);
+        viewAccessibilityChanged((__bridge void*)view);
+        CHECK([[view.accessibilityChildren.firstObject accessibilityLabel] isEqualToString:@"Another link"]);
+        // A subview (the notices of Motor over a page) comes after the items of the page.
+        NSButton* button = [NSButton buttonWithTitle:@"Reload" target:nil action:nil];
+        [view addSubview:button];
+        viewAccessibilityChanged((__bridge void*)view);
+        children = view.accessibilityChildren;
+        // (AppKit gives the cell of the button as its accessibility element.)
+        CHECK(children.count == 2 && [[children.lastObject accessibilityTitle] isEqualToString:@"Reload"]);
+        [button removeFromSuperview];
+        viewAccessibilityChanged((__bridge void*)view);
+        CHECK(view.accessibilityChildren.count == 1);
 
         // The picture: no frame yet, then the pixels of the page's frame.
         [view updateLayer];

@@ -742,8 +742,22 @@ KeyEventInfo keyInfo(NSEvent* event)
 - (NSAccessibilityRole)accessibilityRole { return NSAccessibilityGroupRole; }
 - (NSString*)accessibilityRoleDescription { return @"web page"; }
 
-/// The items of the page; made again when the last ones are older than 0.3 s (the page changes under them).
+/// The items of the page, then the subviews (a notice of the application over the page). The items are made again
+/// when the last ones are older than 0.3 s (the page changes under them), or after viewAccessibilityChanged.
 - (NSArray*)accessibilityChildren
+{
+    NSArray* subviews = [super accessibilityChildren];
+    NSArray* items = [self accessibilityItems];
+    return subviews.count ? [items arrayByAddingObjectsFromArray:subviews] : items;
+}
+
+- (void)accessibilityChanged
+{
+    _axChildren = nil;
+    NSAccessibilityPostNotification(self, NSAccessibilityLayoutChangedNotification);
+}
+
+- (NSArray*)accessibilityItems
 {
     const double now = CFAbsoluteTimeGetCurrent();
     if (_axChildren && now - _axTime < 0.3)
@@ -807,7 +821,7 @@ KeyEventInfo keyInfo(NSEvent* event)
 
 - (NSString*)accessibilityLabel
 {
-    [self accessibilityChildren];
+    [self accessibilityItems];
     return _axTitle;
 }
 
@@ -821,7 +835,7 @@ KeyEventInfo keyInfo(NSEvent* event)
 
 - (id)accessibilityFocusedUIElement
 {
-    for (WebKitAccessibilityItem* item in [self accessibilityChildren])
+    for (WebKitAccessibilityItem* item in [self accessibilityItems])
         if (item.hasFocus)
             return item;
     return self;
@@ -1034,6 +1048,8 @@ void releaseNativeView(void* view)
 }
 
 void viewNeedsDisplay(void* view) { [(__bridge WebKitView*)view setNeedsDisplay:YES]; }
+
+void viewAccessibilityChanged(void* view) { [(__bridge WebKitView*)view accessibilityChanged]; }
 
 void setViewCursor(void* view, CursorType cursor)
 {
