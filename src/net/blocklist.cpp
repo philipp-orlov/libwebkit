@@ -36,13 +36,14 @@ bool Blocklist::blocks(std::string_view host) const
 
 const Blocklist& Blocklist::trackers()
 {
-    static const Blocklist list([] {
+    // (Never destroyed: threads of the network can ask it while the program ends.)
+    static const Blocklist* const list = new Blocklist([] {
         std::string text;
         for (const char* const* piece = trackerHostsBegin(); piece != trackerHostsEnd(); ++piece)
             text += *piece;
         return text;
     }());
-    return list;
+    return *list;
 }
 
 }  // namespace webkit

@@ -4,6 +4,7 @@
 // The loader against a local server: redirects, cookies, content encoding; data: and file: URLs; text decoding.
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -462,5 +463,12 @@ int main()
     CHECK_EQ(clean("file:///tmp/x.html?gclid=1"), "file:///tmp/x.html?gclid=1");
     CHECK_EQ(decodeText("<meta charset=windows-1252>\x93q\x94", "", true), "<meta charset=windows-1252>\xE2\x80\x9Cq\xE2\x80\x9D");
     CHECK_EQ(decodeText(std::string_view("\xFF\xFEh\0i\0", 6), "", false), "hi");
+    // The list of trackers stays while the program ends: a thread of the network (as a worker of Motor's main process
+    // that serves a content process) can still ask it during exit().
+    std::thread([] {
+        for (;;)
+            (void)Blocklist::trackers().blocks("ads.doubleclick.net");
+    }).detach();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
     return check::finish("net");
 }

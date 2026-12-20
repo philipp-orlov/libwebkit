@@ -21,7 +21,7 @@ public:
     /// True when `host` or one of its parent domains is in the list.
     bool blocks(std::string_view host) const;
     std::size_t size() const { return hosts_.size(); }
-    /// The bundled list of trackers, made at the first use.
+    /// The bundled list of trackers, made at the first use; it stays until the process ends.
     static const Blocklist& trackers();
 
 private:
