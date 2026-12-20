@@ -115,6 +115,10 @@ enum class ContainerType : std::uint8_t { Normal, Size, InlineSize };
 enum class BackgroundRepeat : std::uint8_t { Repeat, RepeatX, RepeatY, NoRepeat };
 enum class BackgroundSizeKind : std::uint8_t { Lengths, Cover, Contain };
 enum class BackgroundClip : std::uint8_t { BorderBox, PaddingBox, ContentBox, Text };
+/// The box of a mask layer (mask-clip, mask-origin). NoClip: only for mask-clip.
+enum class MaskBox : std::uint8_t { BorderBox, PaddingBox, ContentBox, NoClip };
+/// How a mask layer goes onto the layers under it (mask-composite).
+enum class MaskComposite : std::uint8_t { Add, Subtract, Intersect, Exclude };
 enum TextDecorationLine : std::uint8_t
 {
     DecorationNone = 0,
@@ -258,9 +262,13 @@ struct MoreLayers
     Length x[kMax], y[kMax];
     BackgroundSizeKind sizeKind[kMax];
     Length sizeW[kMax], sizeH[kMax];
+    // Masks only.
+    std::uint8_t clips = 0, origins = 0, composites = 0;
+    MaskBox clip[kMax], origin[kMax];
+    MaskComposite composite[kMax];
 };
 
-/// mask-image with its size, position and repeat. Not inherited.
+/// mask-image with its size, position, repeat, boxes and composite. Not inherited.
 struct MaskStyle
 {
     const MoreLayers* more = nullptr;  ///< the layers after the first one
@@ -269,6 +277,8 @@ struct MaskStyle
     Length positionX = Length::pct(0), positionY = Length::pct(0);
     BackgroundSizeKind sizeKind = BackgroundSizeKind::Lengths;
     Length sizeW, sizeH;
+    MaskBox clip = MaskBox::BorderBox, origin = MaskBox::BorderBox;
+    MaskComposite composite = MaskComposite::Add;
 };
 
 /// The paint of SVG fill and stroke.

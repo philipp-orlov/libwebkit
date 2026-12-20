@@ -76,6 +76,8 @@ const std::unordered_map<std::string_view, PropertyId>& nameMap()
             {"-webkit-mask-repeat", PropertyId::MaskRepeat}, {"-webkit-mask-size", PropertyId::MaskSize},
             {"-webkit-mask-position", PropertyId::MaskPosition}, {"-webkit-mask-position-x", PropertyId::MaskPositionX},
             {"-webkit-mask-position-y", PropertyId::MaskPositionY}, {"-webkit-background-clip", PropertyId::BackgroundClip},
+            {"-webkit-mask-clip", PropertyId::MaskClip}, {"-webkit-mask-origin", PropertyId::MaskOrigin},
+            {"-webkit-mask-composite", PropertyId::MaskComposite},
             {"text-decoration-thickness", PropertyId::Unknown}, {"text-wrap", PropertyId::Unknown},
         };
         for (const auto& a : aliases)
@@ -327,15 +329,17 @@ bool font(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const
     return true;
 }
 
-/// The longhands of background, or of mask (which has no color).
+/// The longhands of background, or of mask (which has no color, and has the boxes and composite of each layer).
 struct LayerProperties
 {
     PropertyId color, image, repeat, positionX, positionY, size;
+    PropertyId clip = PropertyId::Unknown, origin = PropertyId::Unknown, composite = PropertyId::Unknown;
 };
 const LayerProperties kBackground{PropertyId::BackgroundColor, PropertyId::BackgroundImage, PropertyId::BackgroundRepeat,
                                   PropertyId::BackgroundPositionX, PropertyId::BackgroundPositionY, PropertyId::BackgroundSize};
-const LayerProperties kMask{PropertyId::Unknown, PropertyId::MaskImage, PropertyId::MaskRepeat, PropertyId::MaskPositionX,
-                            PropertyId::MaskPositionY, PropertyId::MaskSize};
+const LayerProperties kMask{PropertyId::Unknown,      PropertyId::MaskImage,  PropertyId::MaskRepeat,
+                            PropertyId::MaskPositionX, PropertyId::MaskPositionY, PropertyId::MaskSize,
+                            PropertyId::MaskClip,     PropertyId::MaskOrigin, PropertyId::MaskComposite};
 
 bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count, const Emit& emit,
                 const LayerProperties& props = kBackground)
@@ -343,7 +347,8 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
     const bool mask = props.color == PropertyId::Unknown;
     auto all = values(t, begin, count);
     if (isCssWideKeyword(t, all)) {
-        for (PropertyId p : {props.color, props.image, props.repeat, props.positionX, props.positionY, props.size})
+        for (PropertyId p : {props.color, props.image, props.repeat, props.positionX, props.positionY, props.size, props.clip,
+                             props.origin, props.composite})
             if (p != PropertyId::Unknown)
                 emit(p, all[0].first, 1);
         return true;
@@ -365,6 +370,9 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
         Range image{0, 0}, repeat{0, 0}, sizeRange{0, 0};
         std::vector<Range> position;
         bool hasImage = false, hasRepeat = false, hasSize = false;
+        // A mask: the boxes (the first is the origin, and the clip when there is no second one), no-clip, the composite.
+        std::vector<Range> boxes;
+        Range noClip{0, 0}, composite{0, 0};
     };
     std::vector<Found> found(layers.size());
     for (std::size_t li = 0; li < layers.size(); ++li) {
@@ -414,10 +422,15 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
                 }
             } else if (isKeyword(tok, {"left", "right", "top", "bottom", "center"}) || isLengthish(tok)) {
                 position.push_back(x);
+            } else if (mask && isKeyword(tok, {"border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box"})) {
+                found[li].boxes.push_back(x);
+            } else if (mask && isKeyword(tok, {"no-clip"})) {
+                found[li].noClip = x;
+            } else if (mask && isKeyword(tok, {"add", "subtract", "intersect", "exclude"})) {
+                found[li].composite = x;
             } else if (isKeyword(tok, {"fixed", "scroll", "local", "border-box", "padding-box", "content-box", "text"})) {
                 continue;
-            } else if (mask && isKeyword(tok, {"alpha", "luminance", "match-source", "add", "subtract", "intersect",
-                                               "exclude", "no-clip", "fill-box", "stroke-box", "view-box"})) {
+            } else if (mask && isKeyword(tok, {"alpha", "luminance", "match-source"})) {
                 continue;
             } else if (mask) {
                 return false;
@@ -489,6 +502,14 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
         positionOf(f.position, init, px, pxn, py, pyn);
         emit(props.positionX, px, pxn);
         emit(props.positionY, py, pyn);
+        if (mask) {
+            const Range origin = f.boxes.empty() ? Range{init, init + 1} : f.boxes[0];
+            const Range clip = f.noClip.second ? f.noClip : f.boxes.size() > 1 ? f.boxes[1] : origin;
+            const Range composite = f.composite.second ? f.composite : Range{init, init + 1};
+            emit(props.origin, origin.first, origin.second - origin.first);
+            emit(props.clip, clip.first, clip.second - clip.first);
+            emit(props.composite, composite.first, composite.second - composite.first);
+        }
         return true;
     }
     // Several layers: each longhand gets the list of its values, with the initial value where a layer gives none.
@@ -523,6 +544,13 @@ bool background(std::vector<Token>& t, std::uint32_t begin, std::uint32_t count,
         positionOf(f.position, origin, px, pxn, py, pyn);
         return Range{py, py + pyn};
     });
+    if (mask) {
+        const std::uint32_t borderBox = identToken(t, "border-box"), add = identToken(t, "add");
+        const auto originOf = [&](const Found& f) { return f.boxes.empty() ? Range{borderBox, borderBox + 1} : f.boxes[0]; };
+        list(props.origin, originOf);
+        list(props.clip, [&](const Found& f) { return f.noClip.second ? f.noClip : f.boxes.size() > 1 ? f.boxes[1] : originOf(f); });
+        list(props.composite, [&](const Found& f) { return f.composite.second ? f.composite : Range{add, add + 1}; });
+    }
     return true;
 }
 

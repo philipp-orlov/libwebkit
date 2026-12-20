@@ -78,6 +78,7 @@ namespace webkit::css {
     X(TextAnchor, "text-anchor", true) X(DominantBaseline, "dominant-baseline", true)                                \
     X(VectorEffect, "vector-effect", false)                                                                          \
     X(MaskPositionX, "mask-position-x", false) X(MaskPositionY, "mask-position-y", false) X(MaskSize, "mask-size", false) \
+    X(MaskClip, "mask-clip", false) X(MaskOrigin, "mask-origin", false) X(MaskComposite, "mask-composite", false)     \
     X(ContainerType, "container-type", false) X(ContainerName, "container-name", false)                           \
     X(AnimationName, "animation-name", false) X(AnimationFillMode, "animation-fill-mode", false)                     \
     X(AnimationIterationCount, "animation-iteration-count", false)                                                 \

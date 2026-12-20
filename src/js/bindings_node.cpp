@@ -1861,7 +1861,8 @@ void Bindings::Impl::installNodes()
             return Value::undefined();
         });
         method(p, "focus", [this, elementThis](CallInfo& c) {
-            host.focusElement(&elementThis(c));
+            const Value options = c.arg(0);
+            host.focusElement(&elementThis(c), options.isObject() && options.get("preventScroll").toBool());
             return Value::undefined();
         }, 0);
         // Constructed style sheets for the prelude: a new one, its text, and the sheets a document or shadow root adopts.

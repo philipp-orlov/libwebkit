@@ -314,7 +314,7 @@ void Page::setActive(Element* element, bool on)
         p->setState(StateActive, on);
 }
 
-void Page::setFocus(Element* element, bool fromUser)
+void Page::setFocus(Element* element, bool fromUser, bool preventScroll)
 {
     if (focused_.get() == element)
         return;
@@ -382,20 +382,20 @@ void Page::setFocus(Element* element, bool fromUser)
         bindings_->runMicrotasks();
         if (gen != generation_)
             return;
-        if (!fromUser)
+        if (!fromUser && !preventScroll)
             scrollIntoView(*element, true);
     }
     invalidate();
 }
 
-void Page::focusElement(Element* element)
+void Page::focusElement(Element* element, bool preventScroll)
 {
     if (element && !isFocusable(*element)) {
         updateLayout();
         if (!isFocusable(*element))
             return;
     }
-    setFocus(element, false);
+    setFocus(element, false, preventScroll);
 }
 
 void Page::caretTick()
@@ -415,6 +415,10 @@ void Page::caretTick()
 void Page::scrollIntoView(Element& element, bool ifNeeded)
 {
     updateLayout();
+    // (A scroll of the page does not move a fixed box or what is in it.)
+    for (Element* e = &element; e; e = e->parentElement())
+        if (e->box && e->box->style && e->box->style->position == Position::Fixed)
+            return;
     Rect r;
     if (!elementRect(element, r))
         return;

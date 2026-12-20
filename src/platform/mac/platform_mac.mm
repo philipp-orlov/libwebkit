@@ -1942,9 +1942,17 @@ static void drawItems(CGContextRef context, const DisplayList& list, const Displ
             const CGRect device = CGRectIntegral(CGRectApplyAffineTransform(CGContextGetClipBoundingBox(context), ctm));
             const std::size_t pw = std::size_t(std::max<CGFloat>(device.size.width, 0)), ph = std::size_t(std::max<CGFloat>(device.size.height, 0));
             CGImageRef made = nullptr;
+            // (Core Graphics puts a layer with a blend mode wrongly on an alpha-only picture: a mask with mask-composite
+            // draws in color, and its alpha is the mask.)
+            bool composited = false;
+            for (std::size_t k = at + 1; k < at + 1 + count; ++k)
+                composited = composited || (items[k].kind == DisplayItem::Kind::Opacity && items[k].composite != 0);
+            const bool color = it.inset && composited;
             if (pw > 0 && ph > 0 && pw * ph <= 64u * 1024 * 1024) {
-                CF<CGColorSpaceRef> gray(it.inset ? nullptr : CGColorSpaceCreateDeviceGray());
-                CF<CGContextRef> picture(CGBitmapContextCreate(nullptr, pw, ph, 8, 0, gray, it.inset ? kCGImageAlphaOnly : kCGImageAlphaNone));
+                CF<CGColorSpaceRef> space(color ? CGColorSpaceCreateDeviceRGB() : it.inset ? nullptr : CGColorSpaceCreateDeviceGray());
+                CF<CGContextRef> picture(CGBitmapContextCreate(nullptr, pw, ph, 8, 0, space,
+                                                               color ? kCGImageAlphaPremultipliedLast
+                                                               : it.inset ? kCGImageAlphaOnly : kCGImageAlphaNone));
                 if (picture) {
                     if (!it.inset) {
                         CGContextSetGrayFillColor(picture, 0, 1);
@@ -1953,7 +1961,20 @@ static void drawItems(CGContextRef context, const DisplayList& list, const Displ
                     CGContextTranslateCTM(picture, -device.origin.x, -device.origin.y);
                     CGContextConcatCTM(picture, ctm);
                     drawItems(picture, list, items, at + 1, at + 1 + count);
-                    made = CGBitmapContextCreateImage(picture);
+                    if (color) {
+                        CF<CGContextRef> alpha(CGBitmapContextCreate(nullptr, pw, ph, 8, 0, nullptr, kCGImageAlphaOnly));
+                        if (alpha) {
+                            const auto* from = static_cast<const std::uint8_t*>(CGBitmapContextGetData(picture));
+                            auto* to = static_cast<std::uint8_t*>(CGBitmapContextGetData(alpha));
+                            const std::size_t fromRow = CGBitmapContextGetBytesPerRow(picture), toRow = CGBitmapContextGetBytesPerRow(alpha);
+                            for (std::size_t y = 0; y < ph; ++y)
+                                for (std::size_t x = 0; x < pw; ++x)
+                                    to[y * toRow + x] = from[y * fromRow + x * 4 + 3];
+                            made = CGBitmapContextCreateImage(alpha);
+                        }
+                    } else {
+                        made = CGBitmapContextCreateImage(picture);
+                    }
                 }
             }
             CF<CGImageRef> image(made);
@@ -1984,16 +2005,21 @@ static void drawItems(CGContextRef context, const DisplayList& list, const Displ
             at = close;
             break;
         }
-        case DisplayItem::Kind::Opacity:
+        case DisplayItem::Kind::Opacity: {
             CGContextSaveGState(context);
             CGContextSetAlpha(context, std::clamp(it.alpha, 0.f, 1.f));
+            // (The blend mode puts the layer on what is under it at its end; in the layer, drawing is normal again.)
+            static const CGBlendMode composites[] = {kCGBlendModeNormal, kCGBlendModeSourceOut, kCGBlendModeSourceIn, kCGBlendModeXOR};
+            CGContextSetBlendMode(context, composites[std::min<int>(it.composite, 3)]);
             // (A layer without bounds is as large as the clip: the bounds of the content make it small and fast.)
             if (it.w > 0 && it.h > 0)
                 CGContextBeginTransparencyLayerWithRect(context, CGRectMake(it.x, it.y, it.w, it.h), nullptr);
             else
                 CGContextBeginTransparencyLayer(context, nullptr);
+            CGContextSetBlendMode(context, kCGBlendModeNormal);
             layers.push_back(true);
             break;
+        }
         case DisplayItem::Kind::Transform:
             CGContextSaveGState(context);
             layers.push_back(false);

@@ -116,7 +116,7 @@ public:
     float scrollY() override { return 0; }
     void scrollTo(float, float) override {}
     void elementScrolled(Element&) override {}
-    void focusElement(Element* e) override { focused = e; }
+    void focusElement(Element* e, bool) override { focused = e; }
     Element* focusedElement() override { return focused; }
     void scheduleAnimationFrame() override {}
     void navigate(const Url& url, bool) override { log.push_back("navigate " + url.href()); }

@@ -5,6 +5,7 @@
 // (grow and shrink with min and max), the cross sizes (stretch), and the alignment on both axes.
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "layout/layout.hpp"
@@ -172,8 +173,9 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             it.minMain = std::min(it.minMain, it.maxMain);
         } else if (!minSet && !row && minL.isAuto() && !cs.scrolls() && c->kind != BoxKind::Replaced) {
             // min-height: auto of an item in a column: the height of its content, but no more than its specified
-            // height or its max-height. (An item is shrunk only when the column has a height to fit.)
-            if (mainSize >= 0) {
+            // height or its max-height. (In a column with no height to fit, it changes only a base size that is not
+            // the content's, as of flex-basis: 0.)
+            if (mainSize >= 0 || measured < 0) {
                 it.minMain = measured >= 0 ? measured : contentMain();
                 if (!c->anonymous && cs.height.isSpecified() && !cs.height.hasPercent())
                     it.minMain = std::min(it.minMain, cs.height.resolve(0, 0) + styleExtras);
@@ -203,6 +205,25 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             lines.push_back(FlexLine{start, items.size()});
     }
 
+    // A column of auto height: its height is that of its content, clamped by its min-height and max-height (or the
+    // height that its parent's flexing gave it). The items flex in that height.
+    float flexMain = mainSize;
+    if (mainSize < 0 && !row && inner.forcedHeight >= 0) {
+        flexMain = inner.forcedHeight;
+    } else if (mainSize < 0 && !row) {
+        float content = 0;
+        for (const FlexLine& line : lines) {
+            float sum = line.end - line.begin > 1 ? mainGap * float(line.end - line.begin - 1) : 0;
+            for (std::size_t i = line.begin; i < line.end; ++i)
+                sum += items[i].outerHypothetical();
+            content = std::max(content, sum);
+        }
+        const float vx = verticalExtras(b);
+        const float clamped = std::max(0.f, clampHeight(b, content + vx, -1) - vx);
+        if (std::fabs(clamped - content) > 0.01f)
+            flexMain = clamped;
+    }
+
     // The flexible lengths of each line.
     float maxLineMain = 0;
     for (FlexLine& line : lines) {
@@ -214,8 +235,8 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             sumOuter += items[i].outerHypothetical();
         }
         const float gaps = n > 1 ? mainGap * float(n - 1) : 0;
-        if (mainSize >= 0) {
-            const float initialFree = mainSize - sumOuter - gaps;
+        if (flexMain >= 0) {
+            const float initialFree = flexMain - sumOuter - gaps;
             const bool grow = initialFree > 0;
             // Items that cannot flex freeze now.
             for (std::size_t i = line.begin; i < line.end; ++i) {
@@ -244,7 +265,7 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
                 }
                 if (!any)
                     break;
-                float free = mainSize - used;
+                float free = flexMain - used;
                 if (grow && sumFactor < 1)
                     free = std::min(free, initialFree * sumFactor);
                 float violation = 0;
@@ -280,7 +301,7 @@ void layoutFlex(LayoutContext& ctx, LayoutBox* b, const Space& inner, float& con
             lineMain += items[i].main + items[i].marginMainStart + items[i].marginMainEnd;
         maxLineMain = std::max(maxLineMain, lineMain);
     }
-    const float usedMain = mainSize >= 0 ? mainSize : maxLineMain;
+    const float usedMain = flexMain >= 0 ? flexMain : maxLineMain;
 
     // Cross sizes: lay out each item at its main size.
     for (FlexLine& line : lines) {

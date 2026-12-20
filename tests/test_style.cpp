@@ -170,14 +170,27 @@ int main()
     }
     {
         // mask-image, and the shorthands that stand for it; it is not inherited.
-        Page p("<div id=a><i id=b></i></div><p id=c></p><p id=d></p><p id=e></p>",
+        Page p("<div id=a><i id=b></i></div><p id=c></p><p id=d></p><p id=e></p><p id=f></p><p id=g></p><p id=h></p>",
                "#a { -webkit-mask-image: url(x.svg) } #c { mask: url(y.svg) no-repeat center / contain } "
-               "#d { mask-image: none } #e { -webkit-mask: linear-gradient(red, blue) }");
-        CHECK_EQ(p.value("#a", "mask-image"), "url()");
+               "#d { mask-image: none } #e { -webkit-mask: linear-gradient(red, blue); background-image: linear-gradient(red, blue) } "
+               "#f { -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor } "
+               "#g { mask: url(y.svg) padding-box border-box subtract } "
+               "#h { mask-image: url(x.svg), url(y.svg); mask-clip: no-clip; mask-composite: intersect, add }");
+        CHECK(p.value("#a", "mask-image").find("x.svg") != std::string::npos);
         CHECK_EQ(p.value("#b", "mask-image"), "none");
-        CHECK_EQ(p.value("#c", "mask-image"), "url()");
+        CHECK(p.value("#c", "mask-image").find("y.svg") != std::string::npos);
         CHECK_EQ(p.value("#d", "mask-image"), "none");
-        CHECK_EQ(p.value("#e", "mask-image"), "url()");
+        CHECK_EQ(p.value("#e", "mask-image"), p.value("#e", "background-image"));
+        // The box of each layer and how it goes onto the layers under it (-webkit-mask-composite: xor is exclude).
+        CHECK_EQ(p.value("#f", "mask-clip"), "content-box, border-box");
+        CHECK_EQ(p.value("#f", "mask-origin"), "content-box, border-box");
+        CHECK_EQ(p.value("#f", "mask-composite"), "exclude, exclude");
+        CHECK_EQ(p.value("#g", "mask-origin"), "padding-box");
+        CHECK_EQ(p.value("#g", "mask-clip"), "border-box");
+        CHECK_EQ(p.value("#g", "mask-composite"), "subtract");
+        CHECK_EQ(p.value("#h", "mask-clip"), "no-clip, no-clip");
+        CHECK_EQ(p.value("#h", "mask-composite"), "intersect, add");
+        CHECK_EQ(p.value("#b", "mask-composite"), "add");
     }
     {
         // Cell borders: only of a table whose border is not zero, and not of the tables in its cells.

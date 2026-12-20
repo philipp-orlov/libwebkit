@@ -478,6 +478,15 @@ void centerInAlignedParent(LayoutBox* b, float available)
     }
 }
 
+float aspectRatioHeight(const LayoutBox* b)
+{
+    // (A percent height that resolves makes a fixed height, which callers take first.)
+    if (b->anonymous || !b->style || !(b->style->aspectRatio > 0) || (b->style->height.isSpecified() && !b->style->height.hasPercent()))
+        return -1;
+    return b->style->boxSizing == BoxSizing::BorderBox ? b->w / b->style->aspectRatio
+                                                       : b->contentWidth() / b->style->aspectRatio + verticalExtras(b);
+}
+
 float specifiedHeight(const LayoutBox* b, float ch)
 {
     const Length& hl = b->style->height;
@@ -713,9 +722,16 @@ void layoutBox(LayoutContext& ctx, LayoutBox* b, const Space& space)
         computeWidth(ctx, b, space);
         float content = 0;
         const float fixedHeight = space.forcedHeight >= 0 ? space.forcedHeight : specifiedHeight(b, space.height);
+        // (A height from aspect-ratio is definite, also when a column of auto height forces it.)
+        const float ratioHeight = aspectRatioHeight(b);
+        const float fromRatio = fixedHeight < 0 ? ratioHeight : -1;
         Space inner;
         inner.width = b->contentWidth();
-        inner.height = fixedHeight >= 0 && !space.forcedHeightIndefinite ? std::max(0.f, fixedHeight - verticalExtras(b)) : -1;
+        inner.height = fixedHeight >= 0 && (!space.forcedHeightIndefinite || ratioHeight >= 0) ? std::max(0.f, fixedHeight - verticalExtras(b))
+                       : fromRatio >= 0                                                     ? std::max(0.f, fromRatio - verticalExtras(b))
+                                                                                            : -1;
+        if (inner.height < 0 && fixedHeight >= 0)
+            inner.forcedHeight = std::max(0.f, fixedHeight - verticalExtras(b));  // (the height to flex in, not definite)
         if (b->kind == BoxKind::Flex)
             layoutFlex(ctx, b, inner, content);
         else
@@ -723,6 +739,9 @@ void layoutBox(LayoutContext& ctx, LayoutBox* b, const Space& space)
         b->h = fixedHeight >= 0 ? fixedHeight : clampHeight(b, content + verticalExtras(b), space.height);
         if (fixedHeight >= 0)
             b->h = clampHeight(b, b->h, space.height);
+        if (fromRatio >= 0)  // (content that does not fit makes the box taller, unless it scrolls or clips)
+            b->h = clampHeight(b, b->style->overflowY == Overflow::Visible ? std::max(fromRatio, content + verticalExtras(b)) : fromRatio,
+                               space.height);
         break;
     }
     case BoxKind::Inline:

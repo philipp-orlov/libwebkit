@@ -345,6 +345,46 @@ int main()
         // A gradient mask that fades to nothing: about half of the background shows in its middle.
         CHECK(channel(180, 28, 2) == 255 && channel(180, 28, 0) > 100 && channel(180, 28, 0) < 160);
     }
+    // Mask layers on each other (mask-composite): a ring (exclude, and -webkit-mask-composite: xor), the part that two
+    // layers share (intersect), and the part of the top layer that the other one does not cover (subtract).
+    WebView maskView(cfg);
+    Done maskDone;
+    maskView.navigationDelegate = &maskDone;
+    maskView.setFrame(200, 100);
+    maskView.loadHTMLString("<style>body{margin:0} i{position:absolute;top:0;width:40px;height:20px;padding:5px;background:rgb(0,128,0)}"
+                            "#a{left:0;mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude}"
+                            "#b{left:60px;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor}"
+                            "#c,#d{top:40px;padding:0;width:50px;mask:linear-gradient(#000 0 0) no-repeat 0 0 / 30px 100%,"
+                            "linear-gradient(#000 0 0) no-repeat 20px 0 / 30px 100%}"
+                            "#c{left:0;mask-composite:intersect} #d{left:60px;mask-composite:subtract}"
+                            "#e{left:120px;border-radius:15px;mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);"
+                            "mask-composite:exclude}</style>"
+                            "<i id=a></i><i id=b></i><i id=c></i><i id=d></i><i id=e></i>",
+                            "about:blank");
+    runUntil(mac.runLoop(), [&] { return maskDone.finished; });
+    platform::Bitmap maskShot;
+    maskView.takeSnapshot(one, [&](const platform::Bitmap* bitmap, const Error*) {
+        if (bitmap)
+            maskShot = *bitmap;
+    });
+    CHECK(maskShot.width == 200 && maskShot.height == 100);
+    if (maskShot.width == 200 && maskShot.height == 100) {
+        CHECK_EQ(pixel(maskShot, 2, 15), "0,128,0");       // a: the ring in the padding
+        CHECK_EQ(pixel(maskShot, 25, 15), "255,255,255");  // and nothing in the content box
+        CHECK_EQ(pixel(maskShot, 62, 15), "0,128,0");      // b: the same with the -webkit- names
+        CHECK_EQ(pixel(maskShot, 85, 15), "255,255,255");
+        CHECK_EQ(pixel(maskShot, 10, 50), "255,255,255");  // c: only where both layers are (20 to 30 px)
+        CHECK_EQ(pixel(maskShot, 25, 50), "0,128,0");
+        CHECK_EQ(pixel(maskShot, 40, 50), "255,255,255");
+        CHECK_EQ(pixel(maskShot, 70, 50), "0,128,0");      // d: the top layer (0 to 30 px) without the other one
+        CHECK_EQ(pixel(maskShot, 85, 50), "255,255,255");
+        CHECK_EQ(pixel(maskShot, 100, 50), "255,255,255");
+        // e: a round ring: the corners of the boxes are round, the inner one with the radius less the padding.
+        CHECK_EQ(pixel(maskShot, 121, 15), "0,128,0");     // at the middle of the left side
+        CHECK_EQ(pixel(maskShot, 122, 2), "255,255,255");  // outside the round corner
+        CHECK_EQ(pixel(maskShot, 126, 6), "0,128,0");      // in the ring at the corner
+        CHECK_EQ(pixel(maskShot, 140, 15), "255,255,255"); // in the content box
+    }
     // SVG text (its anchor and baseline), a dashed stroke, and the shape at a point.
     WebView textView(cfg);
     Done textDone;

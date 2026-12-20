@@ -138,7 +138,7 @@ public:
     float scrollY() override { return pageScrollY; }
     void scrollTo(float x, float y) override;
     void elementScrolled(Element& element) override;
-    void focusElement(Element* element) override;
+    void focusElement(Element* element, bool preventScroll = false) override;
     void setPointerCapture(Element* element) override { capture_ = element; }
     Element* pointerCapture() override { return capture_.get(); }
     std::vector<std::string> fontFaceKeys() override
@@ -350,7 +350,7 @@ private:
     friend struct InputHandler;
     Element* elementAt(float x, float y, HitResult* hit = nullptr);
     void setHover(Element* element);
-    void setFocus(Element* element, bool fromUser);
+    void setFocus(Element* element, bool fromUser, bool preventScroll = false);
     bool dispatchMouse(Element* target, const char* type, float x, float y, int button, int buttons, int detail,
                        int modifiers, Element* related = nullptr, bool trusted = true);
     /// A click on `target`, and its activation unless a listener cancels it.
@@ -536,6 +536,14 @@ private:
     Damage damage_;
     bool frameScheduled_ = false;
     bool needsPaint_ = true;
+    /// Render-blocking: the stylesheets that started to load before the document first painted and still load. While
+    /// there are any (and for at most kRenderBlockMs after the commit), the document paints nothing, so that it does
+    /// not show without its style.
+    int blockingSheets_ = 0;
+    bool firstPainted_ = false;
+    double committedAt_ = 0;
+    static constexpr double kRenderBlockMs = 3000;
+    bool renderBlocked() const;
     bool laidOut_ = false;  ///< a layout ran since the observers last heard of one
     bool scrollEventPending_ = false;
     bool resizeEventPending_ = false;

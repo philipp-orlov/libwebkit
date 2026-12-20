@@ -98,7 +98,8 @@ public:
     virtual void scrollTo(float x, float y) = 0;
     /// An element scrolled (scrollTop changed): paint again.
     virtual void elementScrolled(Element& element) = 0;
-    virtual void focusElement(Element* element) = 0;  ///< null: blur
+    /// null: blur. `preventScroll`: the element does not scroll into view (focus({preventScroll: true})).
+    virtual void focusElement(Element* element, bool preventScroll = false) = 0;
     virtual Element* focusedElement() = 0;
     /// The element that gets the pointer and mouse events until the button is released (setPointerCapture); null
     /// releases it.

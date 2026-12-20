@@ -881,6 +881,49 @@ int main()
         CHECK_EQ(p.rect("#b"), "0,40 800x10");
     }
     {
+        // In a column flex box of auto height too: an item with flex-basis 0 is as high as its content, unless it
+        // scrolls (its automatic minimum is then 0).
+        Page p("<style>body{margin:0} .f{display:flex;flex-direction:column;gap:10px} .g{flex:1 1 0px} i{display:block;height:40px}"
+               "</style><div class=f id=f><div class=g id=a><i></i></div><div id=b><i></i></div></div>"
+               "<div class=f><div class=g id=c style='overflow:hidden'><i></i></div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 800x40");
+        CHECK_EQ(p.rect("#b"), "0,50 800x40");
+        CHECK_EQ(p.rect("#f"), "0,0 800x90");
+        CHECK_EQ(p.rect("#c"), "0,90 800x0");
+    }
+    {
+        // aspect-ratio gives a definite height: to percent heights in an item of a column flex box of auto height, and
+        // to a flex or grid container.
+        Page p("<style>body{margin:0}</style><div style='display:flex;flex-direction:column;width:400px'>"
+               "<div id=a style='aspect-ratio:2/1'><div id=b style='height:100%'></div></div></div>"
+               "<div id=c style='width:300px;aspect-ratio:3/1;display:flex'><div id=d style='height:50%;width:10px'></div></div>"
+               "<div id=e style='width:300px;aspect-ratio:3/1;display:grid'><div id=f></div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 400x200");
+        CHECK_EQ(p.rect("#b"), "0,0 400x200");
+        CHECK_EQ(p.rect("#c"), "0,200 300x100");
+        CHECK_EQ(p.rect("#d"), "0,200 10x50");
+        CHECK_EQ(p.rect("#e"), "0,300 300x100");
+        CHECK_EQ(p.rect("#f"), "0,300 300x100");
+    }
+    {
+        // A column flex box of auto height with a min-height: the items flex in the clamped height.
+        Page p("<style>body{margin:0}</style><div style='display:flex;flex-direction:column;min-height:500px'>"
+               "<div id=a style='height:50px'></div><div id=b style='flex:1'><div style='height:100px'></div></div></div>"
+               "<div style='display:flex;flex-direction:column;max-height:100px'><div id=c style='flex:1 1 300px'></div></div>"
+               "<div style='display:flex;flex-direction:column;min-height:200px;justify-content:center'><div id=d style='height:50px'></div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 800x50");
+        CHECK_EQ(p.rect("#b"), "0,50 800x450");
+        CHECK_EQ(p.rect("#c"), "0,500 800x100");
+        CHECK_EQ(p.rect("#d"), "0,675 800x50");
+    }
+    {
+        // A column flex item that is a column flex box: its items flex in the height that its own flexing gave it.
+        Page p("<style>body{margin:0}</style><div style='display:flex;flex-direction:column;min-height:500px'>"
+               "<div id=a style='flex:1;display:flex;flex-direction:column'><div id=b style='flex:1'></div><div style='height:20px'></div></div></div>");
+        CHECK_EQ(p.rect("#a"), "0,0 800x500");
+        CHECK_EQ(p.rect("#b"), "0,0 800x480");
+    }
+    {
         // The hit test follows the paint order: a flex item with a z-index is over a positioned box after it, and a
         // box with a z-index in a positioned box without one is over a later positioned box.
         Page p("<style>body{margin:0} #w{display:flex;position:fixed;left:0;top:0;width:100px;height:100px} #back{position:absolute;inset:0}"
@@ -1060,6 +1103,30 @@ int main()
                             "0,50 10x10|75,55 20x20|0,50 10x10|"  // b: the third layer has the size and place of the first
                             "50,120 10x10|0,100 10x10|");         // c: the two layers of the mask
         CHECK(inMask > 0);
+    }
+    {
+        // A mask layer in its own box (mask-origin, mask-clip), and on the layer under it with mask-composite: a ring.
+        Page p("<!doctype html><style>body{margin:0} div{width:100px;height:40px;padding:4px;background:#0a0;"
+               "mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude}</style><div></div>");
+        DisplayList list;
+        PaintOptions options;
+        options.viewportWidth = 200;
+        options.viewportHeight = 200;
+        paintDocument(p.result.root, platform::headlessPlatform(), options, list);
+        std::string order;
+        for (const DisplayItem& item : list.items) {
+            const auto box = [&] {
+                return formatNumber(item.x) + "," + formatNumber(item.y) + " " + formatNumber(item.w) + "x" + formatNumber(item.h);
+            };
+            order += item.kind == DisplayItem::Kind::Mask       ? "mask" + std::to_string(item.index) + " "
+                     : item.kind == DisplayItem::Kind::Opacity  ? "layer" + std::to_string(int(item.composite)) + " "
+                     : item.kind == DisplayItem::Kind::Clip     ? "clip " + box() + " "
+                     : item.kind == DisplayItem::Kind::Gradient ? "gradient " + box() + " "
+                     : item.kind == DisplayItem::Kind::Restore  ? "restore "
+                                                                : "";
+        }
+        // The bottom layer fills the border box; the top one, in the content box, takes away what it covers (xor: 3).
+        CHECK_EQ(order, "mask4 gradient 0,0 108x48 layer3 gradient 4,4 100x40 restore restore ");
     }
     {
         // A cell over two columns that needs more than they have: the columns grow in the proportions of their

@@ -163,6 +163,9 @@ struct DisplayItem
     float dx = 0, dy = 0, blur = 0, spread = 0;
     // Opacity and Transform.
     float alpha = 1;
+    /// Opacity: how the layer goes onto what is under it (mask-composite): 0 over it, 1 only where nothing is under it
+    /// (source-out), 2 only where something is under it (source-in), 3 where one of the two is but not both (xor).
+    std::uint8_t composite = 0;
     float m[6] = {1, 0, 0, 1, 0, 0};
 };
 

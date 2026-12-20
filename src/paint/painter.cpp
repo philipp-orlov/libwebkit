@@ -270,10 +270,8 @@ private:
             item.h = b->h;
             const std::size_t at = out_.items.size();
             out_.items.push_back(item);
-            // (All the layers: what one of them covers shows.)
             if (const MaskStyle* m = s.mask)
-                backgroundImages(Layer{m->image, m->repeat, m->positionX, m->positionY, m->sizeKind, m->sizeW, m->sizeH}, m->more, bx,
-                                 by, b->w, b->h, nullptr);
+                maskLayers(*m, b, bx, by);
             out_.items[at].index = std::uint32_t(out_.items.size() - at - 1);
             ++restores;
         }
@@ -828,26 +826,80 @@ private:
                      s.backgroundSizeKind, s.backgroundSizeW, s.backgroundSizeH};
     }
 
+    /// The entry of layer `i` in a list of `count` values after the first one: -1 for the first value (a layer past
+    /// the end of a list takes the value at the start again).
+    static int layerEntry(int i, std::uint8_t count) { return i % (count + 1) - 1; }
+
+    /// Layer `i` (0 is the first one) of a background or a mask.
+    static Layer layerAt(const Layer& first, const MoreLayers* more, int i)
+    {
+        if (i == 0)
+            return first;
+        const int repeat = layerEntry(i, more->repeats), px = layerEntry(i, more->xs), py = layerEntry(i, more->ys),
+                  size = layerEntry(i, more->sizes);
+        return Layer{more->image[i - 1],
+                     repeat < 0 ? first.repeat : more->repeat[repeat],
+                     px < 0 ? first.positionX : more->x[px],
+                     py < 0 ? first.positionY : more->y[py],
+                     size < 0 ? first.sizeKind : more->sizeKind[size],
+                     size < 0 ? first.sizeW : more->sizeW[size],
+                     size < 0 ? first.sizeH : more->sizeH[size]};
+    }
+
     /// The image layers of a background or a mask: the last one first, so that the first one is on top.
     void backgroundImages(const Layer& first, const MoreLayers* more, float x, float y, float w, float h, const float* r,
                           const float* border = nullptr)
     {
-        for (int i = more ? more->images : 0; i > 0; --i) {
-            // (A layer past the end of a list takes the value at the start again; entry -1 is the first layer.)
-            const auto at = [&](std::uint8_t count) { return i % (count + 1) - 1; };
-            const int repeat = at(more->repeats), px = at(more->xs), py = at(more->ys), size = at(more->sizes);
-            const Layer layer{more->image[i - 1],
-                              repeat < 0 ? first.repeat : more->repeat[repeat],
-                              px < 0 ? first.positionX : more->x[px],
-                              py < 0 ? first.positionY : more->y[py],
-                              size < 0 ? first.sizeKind : more->sizeKind[size],
-                              size < 0 ? first.sizeW : more->sizeW[size],
-                              size < 0 ? first.sizeH : more->sizeH[size]};
+        for (int i = more ? more->images : 0; i >= 0; --i) {
+            const Layer layer = layerAt(first, more, i);
             if (!layer.image.none())
                 backgroundImage(layer, x, y, w, h, r, border);
         }
-        if (!first.image.none())
-            backgroundImage(first, x, y, w, h, r, border);
+    }
+
+    /// The layers of the mask of the box `b` at x, y, the last one first: each in its painting area (mask-clip), placed
+    /// in its positioning area (mask-origin), and put on the layers under it as its mask-composite says (the last layer
+    /// has none under it). No-clip is the border box here.
+    void maskLayers(const MaskStyle& m, const LayoutBox* b, float x, float y)
+    {
+        const MoreLayers* more = m.more;
+        const Layer first{m.image, m.repeat, m.positionX, m.positionY, m.sizeKind, m.sizeW, m.sizeH};
+        const auto inset = [&](MaskBox box, float* out) {
+            for (int k = 0; k < 4; ++k)
+                out[k] = box == MaskBox::PaddingBox ? b->border[k] : box == MaskBox::ContentBox ? b->border[k] + b->padding[k] : 0;
+        };
+        float r[4];
+        radii(b, r);
+        const int last = more ? more->images : 0;
+        for (int i = last; i >= 0; --i) {
+            const Layer layer = layerAt(first, more, i);
+            if (layer.image.none())
+                continue;
+            const int clip = more ? layerEntry(i, more->clips) : -1, origin = more ? layerEntry(i, more->origins) : -1,
+                      composite = more ? layerEntry(i, more->composites) : -1;
+            float c[4], o[4];
+            inset(clip < 0 ? m.clip : more->clip[clip], c);
+            inset(origin < 0 ? m.origin : more->origin[origin], o);
+            // (backgroundImage takes the positioning area as insets of the painting area.)
+            const float between[4] = {o[0] - c[0], o[1] - c[1], o[2] - c[2], o[3] - c[3]};
+            // The painting area has the round corners of the border box, made smaller by the insets at each corner.
+            const float corner[4] = {std::max(0.f, r[0] - std::max(c[0], c[3])), std::max(0.f, r[1] - std::max(c[0], c[1])),
+                                     std::max(0.f, r[2] - std::max(c[2], c[1])), std::max(0.f, r[3] - std::max(c[2], c[3]))};
+            const MaskComposite how = i == last ? MaskComposite::Add : composite < 0 ? m.composite : more->composite[composite];
+            if (how != MaskComposite::Add) {
+                // A layer of its own, put on the layers under it as a whole (also where this layer has nothing).
+                DisplayItem item;
+                item.kind = DisplayItem::Kind::Opacity;
+                item.composite = std::uint8_t(how);
+                out_.items.push_back(item);
+            }
+            backgroundImage(layer, x + c[3], y + c[0], b->w - c[1] - c[3], b->h - c[0] - c[2], corner, between);
+            if (how != MaskComposite::Add) {
+                DisplayItem item;
+                item.kind = DisplayItem::Kind::Restore;
+                out_.items.push_back(item);
+            }
+        }
     }
 
     void backgroundImage(const Layer& s, float x, float y, float w, float h, const float* r, const float* border = nullptr)
@@ -2012,7 +2064,7 @@ std::uint64_t itemKey(const DisplayList& list, const DisplayItem& it, const floa
     if (it.kind == DisplayItem::Kind::Restore)
         return h;
     if (it.kind == DisplayItem::Kind::Opacity)
-        return mix(h, bits(it.alpha));  // (its rectangle is a hint from the cull pass)
+        return mix(h, bits(it.alpha) | std::uint64_t(it.composite) << 32);  // (its rectangle is a hint from the cull pass)
     h = mix(h, bits(m[0]) | bits(m[1]) << 32);
     h = mix(h, bits(m[2]) | bits(m[3]) << 32);
     if (it.kind == DisplayItem::Kind::Transform)

@@ -501,6 +501,15 @@ bool sizeValue(Ctx& c, const Token* t, std::size_t n, BackgroundSizeKind& kind, 
     return true;
 }
 
+/// The tokens without the white space at their start and end.
+void trimSpaces(const Token*& t, std::size_t& n)
+{
+    while (n > 0 && isWs(t[0]))
+        ++t, --n;
+    while (n > 0 && isWs(t[n - 1]))
+        --n;
+}
+
 /// The value of the first layer in the list of a background or mask property (the text before the first comma).
 Part firstLayer(const Token* t, std::size_t n)
 {
@@ -2135,6 +2144,47 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         return moreLayers(c, t, n, ownMask(c).more, vertical ? &MoreLayers::ys : &MoreLayers::xs,
                           [&](MoreLayers& m, int i, const Token* v, std::size_t vn) { return position(c, v, vn, (vertical ? m.y : m.x)[i], vertical); });
     }
+    case P::MaskClip:
+    case P::MaskOrigin: {
+        // (fill-box is the content box of an HTML element; stroke-box and view-box its border box. The -webkit- names
+        // have border, padding and content.)
+        const bool clip = id == P::MaskClip;
+        const auto box = [&](const Token* v, std::size_t vn, MaskBox& out) {
+            trimSpaces(v, vn);
+            static const MaskBox boxes[] = {MaskBox::BorderBox, MaskBox::PaddingBox, MaskBox::ContentBox, MaskBox::ContentBox,
+                                            MaskBox::BorderBox, MaskBox::BorderBox,  MaskBox::BorderBox,  MaskBox::PaddingBox,
+                                            MaskBox::ContentBox, MaskBox::NoClip};
+            const int k = keyword(v, vn, {"border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box", "border",
+                                          "padding", "content", "no-clip"});
+            if (k < 0 || (k == 9 && !clip))
+                return false;
+            out = boxes[k];
+            return true;
+        };
+        MaskBox first;
+        if (!box(t, firstLayer(t, n).n, first))
+            return false;
+        (clip ? ownMask(c).clip : ownMask(c).origin) = first;
+        return moreLayers(c, t, n, ownMask(c).more, clip ? &MoreLayers::clips : &MoreLayers::origins,
+                          [&](MoreLayers& m, int i, const Token* v, std::size_t vn) { return box(v, vn, (clip ? m.clip : m.origin)[i]); });
+    }
+    case P::MaskComposite: {
+        // (The -webkit- names: source-over, source-out, source-in, xor.)
+        const auto composite = [&](const Token* v, std::size_t vn, MaskComposite& out) {
+            trimSpaces(v, vn);
+            const int k = keyword(v, vn, {"add", "subtract", "intersect", "exclude", "source-over", "source-out", "source-in", "xor"});
+            if (k < 0)
+                return false;
+            out = MaskComposite(k % 4);
+            return true;
+        };
+        MaskComposite first;
+        if (!composite(t, firstLayer(t, n).n, first))
+            return false;
+        ownMask(c).composite = first;
+        return moreLayers(c, t, n, ownMask(c).more, &MoreLayers::composites,
+                          [&](MoreLayers& m, int i, const Token* v, std::size_t vn) { return composite(v, vn, m.composite[i]); });
+    }
     case P::BoxShadow:
         return shadow(c, t, n, s.boxShadow, true);
     case P::TextShadow:
@@ -2688,7 +2738,8 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     }
 }
 
-/// Copy the list of one property of the image layers after the first one (0: image, 1: repeat, 2: x, 3: y, 4: size).
+/// Copy the list of one property of the image layers after the first one (0: image, 1: repeat, 2: x, 3: y, 4: size,
+/// 5: clip, 6: origin, 7: composite).
 void copyLayerList(mem::Arena& arena, const MoreLayers*& to, const MoreLayers* from, int list)
 {
     static const MoreLayers none{};
@@ -2701,6 +2752,9 @@ void copyLayerList(mem::Arena& arena, const MoreLayers*& to, const MoreLayers* f
     case 1: m->repeats = f.repeats, std::copy(f.repeat, f.repeat + MoreLayers::kMax, m->repeat); break;
     case 2: m->xs = f.xs, std::copy(f.x, f.x + MoreLayers::kMax, m->x); break;
     case 3: m->ys = f.ys, std::copy(f.y, f.y + MoreLayers::kMax, m->y); break;
+    case 5: m->clips = f.clips, std::copy(f.clip, f.clip + MoreLayers::kMax, m->clip); break;
+    case 6: m->origins = f.origins, std::copy(f.origin, f.origin + MoreLayers::kMax, m->origin); break;
+    case 7: m->composites = f.composites, std::copy(f.composite, f.composite + MoreLayers::kMax, m->composite); break;
     default:
         m->sizes = f.sizes;
         std::copy(f.sizeKind, f.sizeKind + MoreLayers::kMax, m->sizeKind);
@@ -2715,7 +2769,8 @@ void copyLayerList(mem::Arena& arena, const MoreLayers*& to, const MoreLayers* f
 void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::Arena& arena)
 {
     using P = PropertyId;
-    if (id == P::MaskImage || id == P::MaskRepeat || id == P::MaskSize || id == P::MaskPositionX || id == P::MaskPositionY) {
+    if (id == P::MaskImage || id == P::MaskRepeat || id == P::MaskSize || id == P::MaskPositionX || id == P::MaskPositionY ||
+        id == P::MaskClip || id == P::MaskOrigin || id == P::MaskComposite) {
         // One field of the mask (a shorthand sets some of them to initial and others to values).
         static const MaskStyle none;
         const MaskStyle& from = s.mask ? *s.mask : none;
@@ -2725,10 +2780,14 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
         case P::MaskRepeat: m->repeat = from.repeat; break;
         case P::MaskSize: m->sizeKind = from.sizeKind, m->sizeW = from.sizeW, m->sizeH = from.sizeH; break;
         case P::MaskPositionX: m->positionX = from.positionX; break;
+        case P::MaskClip: m->clip = from.clip; break;
+        case P::MaskOrigin: m->origin = from.origin; break;
+        case P::MaskComposite: m->composite = from.composite; break;
         default: m->positionY = from.positionY; break;
         }
         copyLayerList(arena, m->more, from.more,
-                      id == P::MaskImage ? 0 : id == P::MaskRepeat ? 1 : id == P::MaskPositionX ? 2 : id == P::MaskPositionY ? 3 : 4);
+                      id == P::MaskImage ? 0 : id == P::MaskRepeat ? 1 : id == P::MaskPositionX ? 2 : id == P::MaskPositionY ? 3
+                      : id == P::MaskClip ? 5 : id == P::MaskOrigin ? 6 : id == P::MaskComposite ? 7 : 4);
         d.mask = m;
         return;
     }
@@ -5509,7 +5568,44 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
     }
     case P::PointerEvents: return s.pointerEventsNone ? "none" : "auto";
     case P::ScrollbarWidth: return s.scrollbarsNone ? "none" : "auto";
-    case P::MaskImage: return s.masked ? "url()" : "none";
+    case P::MaskImage: {
+        if (!s.masked || !s.mask)
+            return "none";
+        const auto text = [](const BackgroundImage& image) {
+            if (image.url)
+                return "url(\"" + std::string(image.url) + "\")";
+            return image.gradient ? gradientText(*image.gradient) : std::string("none");
+        };
+        std::string out = text(s.mask->image);
+        for (int i = 0; s.mask->more && i < s.mask->more->images; ++i)
+            out += ", " + text(s.mask->more->image[i]);
+        return out;
+    }
+    case P::MaskClip:
+    case P::MaskOrigin:
+    case P::MaskComposite: {
+        // A value for each image layer (a list that is shorter starts again).
+        static const MaskStyle none;
+        const MaskStyle& m = s.mask ? *s.mask : none;
+        static const char* boxes[] = {"border-box", "padding-box", "content-box", "no-clip"};
+        static const char* composites[] = {"add", "subtract", "intersect", "exclude"};
+        const int layers = 1 + (m.more ? m.more->images : 0);
+        std::string out;
+        for (int i = 0; i < layers; ++i) {
+            const std::uint8_t count = !m.more ? 0 : id == P::MaskClip ? m.more->clips : id == P::MaskOrigin ? m.more->origins
+                                                                                                             : m.more->composites;
+            const int at = i % (count + 1) - 1;  // (-1: the first layer's value)
+            if (i)
+                out += ", ";
+            if (id == P::MaskComposite)
+                out += composites[int(at < 0 ? m.composite : m.more->composite[at])];
+            else if (id == P::MaskClip)
+                out += boxes[int(at < 0 ? m.clip : m.more->clip[at])];
+            else
+                out += boxes[int(at < 0 ? m.origin : m.more->origin[at])];
+        }
+        return out;
+    }
     case P::Transform: return s.transform ? transformText(*s.transform, 0, 0) : "none";
     case P::Translate: {
         if (!s.translate)

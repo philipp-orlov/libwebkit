@@ -744,6 +744,13 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
     parsing_ = parserBlocked_ = finishedParsing_ = deferredDone_ = loadFired_ = false;
     deferredIndex_ = 0;
     loadsStarted_ = loadsDone_ = 0;
+    blockingSheets_ = 0;
+    firstPainted_ = false;
+    committedAt_ = monotonicMilliseconds();
+    platform_.runLoop().addTimer(kRenderBlockMs, [this, alive = alive_, gen = generation_] {
+        if (*alive && gen == generation_ && !firstPainted_)
+            invalidate();  // (the time for the stylesheets is over: the page paints)
+    });
     fontsRequested_.clear();
     fontsPending_ = 0;
     deferredWaiting_ = false;
@@ -1289,7 +1296,18 @@ void Page::loadStyleSheet(Element& link)
     rare.sheet = std::make_shared<css::StyleSheet>();  // (empty while it loads)
     rare.sheet->baseUrl = url;
     Ref<Element> keep(&link);
-    loadResource(url, [this, keep, url](ResourceResponse&& r) {
+    // A sheet for this screen that starts before the first paint blocks the paint until it loads (or fails).
+    bool blocks = !firstPainted_;
+    if (blocks && link.hasAttribute(names::media))
+        blocks = css::evaluate(css::parseMediaQueryList(link.attribute(names::media)), media_);
+    if (blocks)
+        ++blockingSheets_;
+    const auto unblock = [this, blocks, gen = generation_] {
+        if (blocks && gen == generation_ && blockingSheets_ > 0 && --blockingSheets_ == 0)
+            invalidate();
+    };
+    loadResource(url, [this, keep, url, unblock](ResourceResponse&& r) {
+        unblock();
         const ElementRare* now = keep->rareIfExists();
         if (!now || !now->sheet || now->sheet->baseUrl.href() != url.href())
             return;  // (the link changed meanwhile)
@@ -2948,12 +2966,24 @@ void Page::frame()
     }
 }
 
+bool Page::renderBlocked() const
+{
+    return !firstPainted_ && blockingSheets_ > 0 && monotonicMilliseconds() - committedAt_ < kRenderBlockMs;
+}
+
 const DisplayList& Page::paint()
 {
+    if (renderBlocked()) {
+        // (Nothing yet: the page without its style would show for a moment.)
+        displayList_.clear();
+        damage_ = Damage();
+        return displayList_;
+    }
     updateLayout();
     if (!needsPaint_)
         return displayList_;
     needsPaint_ = false;
+    firstPainted_ = true;
     if (bindings_)
         bindings_->updateCanvases();
     // The list of the paint before stays for the damage: the two lists change places.

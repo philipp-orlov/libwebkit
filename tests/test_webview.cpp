@@ -435,6 +435,18 @@ int main()
             r += std::string("\xC0\x0C\x00\x01\x00\x01\x00\x00\x00\x3C\x00\x04\x7F\x00\x00\x01", 16);
         c.text(r, "application/dns-message");
     });
+    server.onGet("/unstyled", [](http::HttpContext& c) {
+        c.text("<!doctype html><link rel=stylesheet href=/slow.css><link rel=stylesheet media=print href=/print.css><p>text</p>",
+               "text/html");
+    });
+    server.onGet("/slow.css", [](http::HttpContext& c) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        c.text("p{color:rgb(1,2,3)}", "text/css");
+    });
+    server.onGet("/print.css", [](http::HttpContext& c) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+        c.text("p{color:rgb(4,5,6)}", "text/css");
+    });
     std::thread serverThread([&] { server.run(); });
     for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1739,8 +1751,40 @@ int main()
         view.mouseDown(795, 500);
         view.mouseUp(795, 500);
         CHECK_EQ(eval(view, "scrollY"), std::string("0"));
+        // focus() scrolls the element into view; focus({preventScroll: true}) does not.
+        eval(view, "document.body.insertAdjacentHTML('beforeend', '<input id=far style=\"position:absolute;left:0;top:1500px\">'); 0");
+        CHECK_EQ(eval(view, "far.focus({preventScroll: true}); [document.activeElement.id, scrollY].join()"), std::string("\"far,0\""));
+        CHECK_EQ(eval(view, "far.blur(); far.focus(); scrollY > 0"), std::string("true"));
+        eval(view, "far.remove(); scrollTo(0, 0); 0");
+        // A fixed box: a scroll of the page does not move it, so its focus does not scroll the page.
+        eval(view, "document.body.insertAdjacentHTML('beforeend', '<div id=pinned tabindex=0 style=\"position:fixed;left:0;top:500px;"
+                   "width:50px;height:300px\"><input id=inner></div>'); 0");
+        CHECK_EQ(eval(view, "pinned.focus(); inner.focus(); [document.activeElement.id, scrollY].join()"), std::string("\"inner,0\""));
+        eval(view, "pinned.remove(); 0");
     }
 
+    {
+        // A stylesheet that loads before the first paint blocks the paint: the page never shows without its style. A
+        // sheet for print does not block it.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(400, 300);
+        bool unstyled = false, shown = false;
+        const auto start = std::chrono::steady_clock::now();
+        view.load(URLRequest(base + "/unstyled"));
+        runUntil([&] {
+            for (const DisplayItem& item : view.displayList().items)
+                if (item.kind == DisplayItem::Kind::Text)
+                    (item.color.r == 1 && item.color.g == 2 ? shown : unstyled) = true;
+            return shown;
+        }, 5000);
+        CHECK(shown && !unstyled);
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2500));
+    }
     {
         // loadResource: a load with the loader of the view, for the application. It sends no cookies; a failure is an
         // error; a data: URL needs no request.

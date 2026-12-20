@@ -86,15 +86,14 @@ void layoutBlock(LayoutContext& ctx, LayoutBox* b, const Space& space)
     float fixedHeight = space.forcedHeight >= 0 ? space.forcedHeight : specifiedHeight(b, space.height);
     if (fixedHeight < 0 && (b->control == Control::TextArea || (b->control == Control::Select && b->style->listRows)) && b->element)
         fixedHeight = textAreaHeight(ctx, b) + verticalExtras(b);  // (auto: its rows)
-    // An auto height and an aspect-ratio: the height from the width (of the box that box-sizing names).
-    float ratioHeight = -1;
-    if (fixedHeight < 0 && !b->anonymous && b->style->aspectRatio > 0)
-        ratioHeight = b->style->boxSizing == BoxSizing::BorderBox ? b->w / b->style->aspectRatio
-                                                                   : b->contentWidth() / b->style->aspectRatio + verticalExtras(b);
+    // An auto height and an aspect-ratio: the height from the width. (It is definite, also when a column of auto
+    // height forces it.)
+    const float anyRatioHeight = aspectRatioHeight(b);
+    const float ratioHeight = fixedHeight < 0 ? anyRatioHeight : -1;
 
     Space inner;
     inner.width = std::max(0.f, b->contentWidth());
-    inner.height = fixedHeight >= 0 && !space.forcedHeightIndefinite ? std::max(0.f, fixedHeight - verticalExtras(b))
+    inner.height = fixedHeight >= 0 && (!space.forcedHeightIndefinite || anyRatioHeight >= 0) ? std::max(0.f, fixedHeight - verticalExtras(b))
                    : ratioHeight >= 0                                ? std::max(0.f, ratioHeight - verticalExtras(b))
                                                                      : -1;
     if (inner.height < 0 && b->kind == BoxKind::TableCell && space.height >= 0)

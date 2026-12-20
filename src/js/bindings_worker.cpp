@@ -182,7 +182,7 @@ struct Bindings::Impl::Worker final : ScriptHost
     float scrollY() override { return 0; }
     void scrollTo(float, float) override {}
     void elementScrolled(Element&) override {}
-    void focusElement(Element*) override {}
+    void focusElement(Element*, bool) override {}
     Element* focusedElement() override { return nullptr; }
     void scheduleAnimationFrame() override {}
     void navigate(const Url&, bool) override {}
