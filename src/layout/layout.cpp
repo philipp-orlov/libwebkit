@@ -998,11 +998,12 @@ bool findBars(const LayoutContext& ctx, const LayoutBox* b, bool onlyAdd)
 
 }  // namespace
 
-LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform& platform, float width, float height, bool barsOnlyAdd)
+LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform& platform, float width, float height, bool barsOnlyAdd,
+                            int scrollbarsAlways)
 {
     LayoutResult result;
     LayoutContext ctx{arena, platform, doc, width, height};
-    ctx.systemBar = platform.scrollbarsAlwaysShow() ? kSystemScrollbar : 0;
+    ctx.systemBar = (scrollbarsAlways < 0 ? platform.scrollbarsAlwaysShow() : scrollbarsAlways != 0) ? kSystemScrollbar : 0;
     LayoutBox* root = buildBoxTree(ctx, doc);
     if (!root)
         return result;

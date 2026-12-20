@@ -1764,6 +1764,23 @@ int main()
     }
 
     {
+        // The scroll bar mode of the configuration: Always takes the room of a bar also where the system would not (a
+        // content process draws as the browser in another process).
+        for (const bool always : {false, true}) {
+            WebViewConfiguration cfg;
+            cfg.platform = &platform::headlessPlatform();
+            cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+            if (always)
+                cfg.scrollbarMode = WebViewConfiguration::ScrollbarMode::Always;
+            WebView view(cfg);
+            Delegate d;
+            view.navigationDelegate = &d;
+            view.setFrame(400, 300);
+            loadAndWait(view, d, [&] { view.loadHTMLString("<body style='margin:0'><div style='height:2000px'></div>", "about:blank"); });
+            CHECK_EQ(eval(view, "document.documentElement.clientWidth"), always ? "383" : "400");
+        }
+    }
+    {
         // A stylesheet that loads before the first paint blocks the paint: the page never shows without its style. A
         // sheet for print does not block it.
         WebViewConfiguration cfg;

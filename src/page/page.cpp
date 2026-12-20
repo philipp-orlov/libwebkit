@@ -2436,7 +2436,7 @@ LayoutBox* Page::updateLayout()
             usesContainerQueries_ = resolver_->usesContainerQueries();
             fullStyleBytes_ = styleArena_.usedBytes();
         }
-        layoutResult = layoutDocument(*doc_, layoutArena_, platform_, portWidth(), portHeight());
+        layoutResult = layoutDocument(*doc_, layoutArena_, platform_, portWidth(), portHeight(), false, scrollbarsAlways());
         ++layoutPasses;
         // The viewport or a box with overflow: auto got or lost a scroll bar that takes room: the boxes again (at most
         // three times; after the first, bars are only added, so that the passes end).
@@ -2448,7 +2448,7 @@ LayoutBox* Page::updateLayout()
             for (Node* n = doc_->firstChild(); n; n = n->traverseNextShadowIncluding())
                 if (Element* e = toElement(n))
                     e->box = nullptr;
-            layoutResult = layoutDocument(*doc_, layoutArena_, platform_, portWidth(), portHeight(), bars > 0);
+            layoutResult = layoutDocument(*doc_, layoutArena_, platform_, portWidth(), portHeight(), bars > 0, scrollbarsAlways());
             ++layoutPasses;
         }
         if (!usesContainerQueries_ || !measureContainers() || pass == 2)
@@ -2679,10 +2679,22 @@ const Element* Page::viewportBarOwner() const
     return nullptr;
 }
 
+bool Page::scrollbarsAlways() const
+{
+    switch (config_.scrollbarMode) {
+    case WebViewConfiguration::ScrollbarMode::Always:
+        return true;
+    case WebViewConfiguration::ScrollbarMode::WhenScrolling:
+        return false;
+    default:
+        return platform_.scrollbarsAlwaysShow();
+    }
+}
+
 bool Page::findViewportBars(bool onlyAdd)
 {
     const Element* owner = viewportBarOwner();
-    const float system = platform_.scrollbarsAlwaysShow() ? kSystemScrollbar : 0;
+    const float system = scrollbarsAlways() ? kSystemScrollbar : 0;
     const float width = owner ? owner->style->scrollbarWidth : system, height = owner ? owner->style->scrollbarHeight : system;
     // overflow: hidden on the root or the body takes the bar of its axis away; overflow: scroll on the root always
     // shows it.
@@ -2730,7 +2742,7 @@ void Page::showScrollbars(Element* owner)
 
 bool Page::pressThumb(float cx, float cy, Element* under)
 {
-    const bool always = platform_.scrollbarsAlwaysShow();
+    const bool always = scrollbarsAlways();
     // (A thumb is thin: a press near it counts.)
     auto on = [&](const Rect& r, float x, float y) { return r.w > 0 && x >= r.x - 4 && x < r.x + r.w + 4 && y >= r.y - 4 && y < r.y + r.h + 4; };
     auto take = [&](const ScrollThumbs& t, float x, float y, Element* owner) {
@@ -3023,7 +3035,7 @@ const DisplayList& Page::paint()
         return state;
     };
     options.transparentCanvas = parent_ != nullptr;
-    options.scrollbarsAlways = platform_.scrollbarsAlwaysShow();
+    options.scrollbarsAlways = scrollbarsAlways();
     options.scrollbarOwner = barOwner_.get();
     const ScrollThumbs thumbs = viewportThumbs();
     const Element* barOwner = viewportBarOwner();

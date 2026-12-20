@@ -40,9 +40,10 @@ void updateScrollExtents(LayoutResult& result, float width, float height);
 /// Moves the boxes with position: sticky to where the scroll offsets put them. Call after a layout and after a scroll.
 void placeSticky(LayoutBox* root, float scrollX, float scrollY, float viewportWidth, float viewportHeight);
 
-/// Lay out the document in a viewport of `width` x `height` CSS px.
+/// Lay out the document in a viewport of `width` x `height` CSS px. `scrollbarsAlways`: 1 or 0 for the scroll bar
+/// mode of the view, -1 for the platform's.
 LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform& platform, float width, float height,
-                            bool barsOnlyAdd = false);
+                            bool barsOnlyAdd = false, int scrollbarsAlways = -1);
 
 /// The font of a style (made once and kept in the style).
 platform::Font* fontFor(const ComputedStyle& style, platform::Platform& platform);

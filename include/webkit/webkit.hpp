@@ -501,6 +501,10 @@ struct WebViewConfiguration
     /// has (web fonts still load); canvas pixels that script reads have a pattern of each site; performance.now() and
     /// the time stamps of events have a precision of 1 ms. It can break some sites.
     bool strictFingerprintProtection = false;
+    /// The scroll bars: as the system shows them, always, or only while the page scrolls. (A content process of a
+    /// browser draws with the mode of the browser's process.)
+    enum class ScrollbarMode : std::uint8_t { System, Always, WhenScrolling };
+    ScrollbarMode scrollbarMode = ScrollbarMode::System;
     /// The list: one host for each line ('#' starts a comment). Empty: the bundled list (EasyPrivacy).
     std::string trackerHosts;
     /// The sites (registrable domains, "example.com") of the top pages that have no blocking. The views share the set:

@@ -590,6 +590,7 @@ private:
     float barWidth_ = 0, barHeight_ = 0;
     const Element* viewportBarOwner() const;  ///< the element whose ::-webkit-scrollbar styles the viewport's bars, or null
     bool findViewportBars(bool onlyAdd);      ///< after a layout; true: the room changed, lay out again
+    bool scrollbarsAlways() const;            ///< the scroll bar mode of the configuration, else of the platform
     std::uint64_t barTimer_ = 0;
     bool thumbPressed_ = false;  ///< a thumb of barOwner_ (or of the viewport) follows the pointer
     bool thumbVertical_ = false;
