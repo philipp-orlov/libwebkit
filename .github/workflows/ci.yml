@@ -45,11 +45,14 @@ jobs:
       - uses: actions/checkout@v4
         with: { submodules: recursive }
       - run: brew install ninja openssl@3 zstd brotli llvm
+      # (The sysroot: the SDK of Xcode, where find_package(ZLIB) finds zlib. With another SDK, the -isystem of zlib
+      # comes before the headers of libc++, and <cstddef> fails.)
       - name: Configure with the clang of Homebrew (the clang of Xcode has no libFuzzer)
         run: |
           llvm=$(brew --prefix llvm)
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DWEBKIT_BUILD_FUZZ=ON \
-                -DCMAKE_C_COMPILER=$llvm/bin/clang -DCMAKE_CXX_COMPILER=$llvm/bin/clang++
+                -DCMAKE_C_COMPILER=$llvm/bin/clang -DCMAKE_CXX_COMPILER=$llvm/bin/clang++ \
+                -DCMAKE_OSX_SYSROOT="$(xcrun --show-sdk-path)"
       - run: cmake --build build
       - uses: actions/cache@v4
         with:
