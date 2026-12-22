@@ -147,6 +147,54 @@ int main()
         if (bitmap && bitmap->width == 50)
             CHECK_EQ(pixel(*bitmap, 25, 25), "0,0,255");
     });
+    // Into memory of the caller (a content process draws into shared memory): premultiplied B, G, R, A, in rows with
+    // padding.
+    {
+        const int w = 400, h = 200;
+        const std::size_t stride = w * 4 + 64;
+        std::vector<std::uint8_t> memory(stride * h, 0x55);
+        const auto at = [&](int x, int y) {
+            const std::uint8_t* p = &memory[std::size_t(y) * stride + std::size_t(x) * 4];
+            return std::to_string(p[2]) + "," + std::to_string(p[1]) + "," + std::to_string(p[0]) + "," + std::to_string(p[3]);
+        };
+        CHECK(win.renderInto(view.displayList(), memory.data(), w, h, stride, 2, {}));
+        CHECK_EQ(at(50, 50), "255,0,0,255");
+        CHECK_EQ(at(250, 50), "0,0,255,255");
+        CHECK(memory[w * 4] == 0x55);  // (the padding)
+        // A part: the pixels outside it stay.
+        std::fill(memory.begin(), memory.end(), 0x55);
+        CHECK(win.renderInto(view.displayList(), memory.data(), w, h, stride, 2, {platform::PixelRect{0, 0, 100, 100}, platform::PixelRect{240, 40, 20, 20}}));
+        CHECK_EQ(at(50, 50), "255,0,0,255");
+        CHECK_EQ(at(150, 50), "85,85,85,85");
+        CHECK_EQ(at(250, 50), "0,0,255,255");
+        CHECK_EQ(at(239, 50), "85,85,85,85");
+        CHECK(!win.renderInto(view.displayList(), memory.data(), w, h, w * 4 - 4, 2, {}));
+        // A picture of more than one band is the same as the picture in parts.
+        const int bw = 2000, bh = 1000;
+        std::vector<std::uint8_t> all(std::size_t(bw) * bh * 4), parts(all.size());
+        CHECK(win.renderInto(view.displayList(), all.data(), bw, bh, bw * 4, 10, {}));
+        CHECK(win.renderInto(view.displayList(), parts.data(), bw, bh, bw * 4, 10, {platform::PixelRect{0, 0, bw, 300}, platform::PixelRect{0, 300, bw, 700}}));
+        std::size_t differ = 0;
+        for (std::size_t i = 0; i < all.size(); ++i)
+            differ += std::abs(all[i] - parts[i]) > 2;
+        CHECK_EQ(std::to_string(differ), "0");
+        CHECK(all[(std::size_t(bh / 4) * bw + 250) * 4 + 2] == 255);
+    }
+    // An empty field (its line is a zero-width space) does not stop the picture.
+    {
+        WebView page(cfg);
+        Done loaded;
+        page.navigationDelegate = &loaded;
+        page.setFrame(100, 100);
+        page.loadHTMLString("<body style='margin:0'><input style='width:50px'><p style='position:absolute;margin:0;left:0;top:60px;width:40px;height:40px;"
+                            "background:#f00'></p>",
+                            "about:blank");
+        runUntil(win.runLoop(), [&] { return loaded.finished; });
+        std::vector<std::uint8_t> memory(100 * 100 * 4);
+        CHECK(win.renderInto(page.displayList(), memory.data(), 100, 100, 400, 1, {}));
+        CHECK_EQ(std::to_string(memory[(80 * 100 + 20) * 4 + 2]), "255");
+        CHECK_EQ(std::to_string(memory[(80 * 100 + 20) * 4]), "0");
+    }
     // A bold that the family does not have is the regular glyph with more ink: the stem of an "l" is full, and wider.
     {
         auto stem = [&](const char* weight) {

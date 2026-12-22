@@ -211,6 +211,9 @@ public:
     HRESULT STDMETHODCALLTYPE DrawGlyphRun(void*, FLOAT x, FLOAT y, DWRITE_MEASURING_MODE mode, const DWRITE_GLYPH_RUN* run,
                                            const DWRITE_GLYPH_RUN_DESCRIPTION* description, IUnknown*) override
     {
+        // (A zero-width space has no glyph, and Direct2D refuses to draw a run without glyphs.)
+        if (run->glyphCount == 0)
+            return S_OK;
         GlyphRun out = copy(*run, x, y - baseline_);
         // Color fonts (emoji): the layers of each glyph, in their colors.
         ComPtr<IDWriteFontFace2> face2;
@@ -1139,6 +1142,36 @@ public:
         return false;
     }
 
+    bool renderInto(const DisplayList& list, std::uint8_t* pixels, int width, int height, std::size_t stride, float scale,
+                    const std::vector<PixelRect>& rects) override
+    {
+        if (!pixels || width <= 0 || height <= 0 || scale <= 0 || stride < std::size_t(width) * 4)
+            return false;
+        // The parts go through a bitmap of the device in bands: a bitmap of the whole picture, and its copy that the
+        // CPU can read, would hold twice the memory of the picture.
+        const int band = std::clamp(kBandPixels / width, 1, height);
+        const std::vector<PixelRect> whole{PixelRect{0, 0, width, height}};
+        std::vector<DisplayItem> items;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (!ensureBand(UINT32(width), UINT32(band)))
+                return false;
+            HRESULT hr = S_OK;
+            for (const PixelRect& r : rects.empty() ? whole : rects) {
+                const int left = std::max(0, r.x), top = std::max(0, r.y), right = std::min(width, r.x + r.w), bottom = std::min(height, r.y + r.h);
+                for (int y = top; y < bottom && left < right && SUCCEEDED(hr); y += band)
+                    hr = drawBand(list, items, D2D1::RectU(UINT32(left), UINT32(y), UINT32(right), UINT32(std::min(bottom, y + band))), scale,
+                                  pixels + std::size_t(y) * stride + std::size_t(left) * 4, stride);
+            }
+            if (SUCCEEDED(hr))
+                return true;
+            bandContext_.Reset();
+            if (hr != D2DERR_RECREATE_TARGET)
+                return false;
+            graphics().recover();
+        }
+        return false;
+    }
+
     std::string genericFamily(std::string_view generic) override
     {
         if (generic == "serif")
@@ -1169,6 +1202,67 @@ public:
     WinRunLoop& loop() { return loop_; }
 
 private:
+    static constexpr int kBandPixels = 1 << 20;  ///< the most pixels of a band of renderInto (4 MB, and 4 MB for its copy)
+
+    bool ensureBand(UINT32 width, UINT32 height)
+    {
+        Graphics& g = graphics();
+        if (bandContext_ && bandGeneration_ == g.generation && band_->GetPixelSize().width == width && band_->GetPixelSize().height == height)
+            return true;
+        bandContext_ = g.createContext();
+        band_.Reset();
+        bandCopy_.Reset();
+        bandGeneration_ = g.generation;
+        const D2D1_PIXEL_FORMAT format{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
+        const D2D1_BITMAP_PROPERTIES1 target{format, 96, 96, D2D1_BITMAP_OPTIONS_TARGET, nullptr};
+        const D2D1_BITMAP_PROPERTIES1 copy{format, 96, 96, D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, nullptr};
+        const D2D1_SIZE_U size = D2D1::SizeU(width, height);
+        if (bandContext_ && SUCCEEDED(bandContext_->CreateBitmap(size, nullptr, 0, target, band_.GetAddressOf())) &&
+            SUCCEEDED(bandContext_->CreateBitmap(size, nullptr, 0, copy, bandCopy_.GetAddressOf())))
+            return true;
+        bandContext_.Reset();
+        return false;
+    }
+
+    /// Draws the part `r` of the picture (at most a band) and copies it to `out`.
+    HRESULT drawBand(const DisplayList& list, std::vector<DisplayItem>& items, const D2D1_RECT_U& r, float scale, std::uint8_t* out, std::size_t stride)
+    {
+        const UINT32 w = r.right - r.left, h = r.bottom - r.top;
+        ID2D1DeviceContext* context = bandContext_.Get();
+        DrawOptions options;
+        // (A page paints all of its picture, so the text is on opaque pixels.)
+        options.clearType = true;
+        options.clip = D2D1::RectF(0, 0, float(w), float(h));
+        context->SetTarget(band_.Get());
+        context->BeginDraw();
+        context->SetTransform(D2D1::Matrix3x2F::Identity());
+        context->PushAxisAlignedClip(options.clip, D2D1_ANTIALIAS_MODE_ALIASED);
+        context->Clear(D2D1::ColorF(0, 0, 0, 0));
+        context->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * D2D1::Matrix3x2F::Translation(-float(r.left), -float(r.top)));
+        displayItemsIn(list, DamageRect{float(r.left) / scale, float(r.top) / scale, float(w) / scale, float(h) / scale}, items);
+        drawDisplayItems(context, list, items, options);
+        context->SetTransform(D2D1::Matrix3x2F::Identity());
+        context->PopAxisAlignedClip();
+        HRESULT hr = context->EndDraw();
+        context->SetTarget(nullptr);
+        const D2D1_POINT_2U at{0, 0};
+        const D2D1_RECT_U from{0, 0, w, h};
+        if (SUCCEEDED(hr))
+            hr = bandCopy_->CopyFromBitmap(&at, band_.Get(), &from);
+        D2D1_MAPPED_RECT mapped{};
+        if (SUCCEEDED(hr))
+            hr = bandCopy_->Map(D2D1_MAP_OPTIONS_READ, &mapped);
+        if (FAILED(hr))
+            return hr;
+        for (UINT32 row = 0; row < h; ++row)
+            std::memcpy(out + std::size_t(row) * stride, mapped.bits + std::size_t(row) * mapped.pitch, std::size_t(w) * 4);
+        bandCopy_->Unmap();
+        return S_OK;
+    }
+
+    ComPtr<ID2D1DeviceContext> bandContext_;
+    ComPtr<ID2D1Bitmap1> band_, bandCopy_;
+    std::uint64_t bandGeneration_ = 0;
     WinRunLoop loop_;
     WinFonts fonts_;
 };

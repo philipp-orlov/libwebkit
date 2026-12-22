@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 #include "webkit/webkit.hpp"
 
@@ -55,6 +56,34 @@ struct ViewHost final : WebViewHost
     }
     void writeClipboard(const std::string& text) override;
     std::string readClipboard() override;
+};
+
+/// The page of the view of a WebView: the WebView itself.
+struct WebViewPage final : ViewPage
+{
+    explicit WebViewPage(WebView& v) : view(v) {}
+    WebView& view;
+
+    void setFrame(float width, float height) override { view.setFrame(width, height); }
+    void setDeviceScale(float scale) override { view.setDeviceScale(scale); }
+    void setPrefersDarkColorScheme(bool dark) override { view.setPrefersDarkColorScheme(dark); }
+    void setFocused(bool focused) override { view.setFocused(focused); }
+    void mouseMove(float x, float y, int modifiers) override { view.mouseMove(x, y, modifiers); }
+    void mouseDown(float x, float y, MouseButton button, int clickCount, int modifiers) override { view.mouseDown(x, y, button, clickCount, modifiers); }
+    void mouseUp(float x, float y, MouseButton button, int clickCount, int modifiers) override { view.mouseUp(x, y, button, clickCount, modifiers); }
+    void mouseExit() override { view.mouseExit(); }
+    void scrollWheel(float x, float y, float deltaX, float deltaY, int modifiers) override { view.scrollWheel(x, y, deltaX, deltaY, modifiers); }
+    void keyDown(const KeyEventInfo& key) override { view.keyDown(key); }
+    void keyUp(const KeyEventInfo& key) override { view.keyUp(key); }
+    void copy() override { view.copy(); }
+    void cut() override { view.cut(); }
+    void paste() override { view.paste(); }
+    void selectAll() override { view.selectAll(); }
+    void insertText(const std::string& text) override { view.insertText(text); }
+    AccessibilityNode accessibilityTree() override { return view.accessibilityTree(); }
+    bool accessibilityPress(std::uint64_t id) override { return view.accessibilityPress(id); }
+    bool accessibilityFocus(std::uint64_t id) override { return view.accessibilityFocus(id); }
+    bool frame(const std::function<void(const std::uint8_t*, std::size_t, std::size_t, std::size_t)>&) override { return false; }
 };
 
 int modifiers()
@@ -159,11 +188,12 @@ KeyEventInfo keyInfo(WPARAM vk, LPARAM l, bool down, const std::wstring& typed)
 class ViewWindow
 {
 public:
-    static HWND create(WebView* view);
     static ViewWindow* of(HWND hwnd) { return reinterpret_cast<ViewWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)); }
 
     HWND hwnd = nullptr;
-    WebView* view = nullptr;
+    ViewPage* page = nullptr;  ///< where the input goes; null after detach
+    WebView* view = nullptr;   ///< null for the page of another process (and after detach)
+    std::unique_ptr<WebViewPage> own;  // (the page of a WebView)
     ViewHost host;
     HCURSOR cursor = LoadCursor(nullptr, IDC_ARROW);
     bool cursorHidden = false;
@@ -173,6 +203,7 @@ public:
         if (view && view->host == &host)
             view->host = host.next;
         view = nullptr;
+        page = nullptr;
     }
 
     /// Draws a frame soon (once for any number of calls before it).
@@ -213,9 +244,9 @@ private:
     {
         RECT r;
         GetClientRect(hwnd, &r);
-        if (view) {
-            view->setDeviceScale(scale());
-            view->setFrame(float(r.right - r.left) / scale(), float(r.bottom - r.top) / scale());
+        if (page) {
+            page->setDeviceScale(scale());
+            page->setFrame(float(r.right - r.left) / scale(), float(r.bottom - r.top) / scale());
         }
         if (tooltip_) {
             TOOLINFOW info{};
@@ -232,8 +263,8 @@ private:
         DWORD light = 1, size = sizeof light;
         RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
                      RRF_RT_REG_DWORD, nullptr, &light, &size);
-        if (view)
-            view->setPrefersDarkColorScheme(light == 0);
+        if (page)
+            page->setPrefersDarkColorScheme(light == 0);
     }
 
     void dropSurfaces()
@@ -315,8 +346,9 @@ private:
     bool ensureSurfaces()
     {
         const D2D1_BITMAP_PROPERTIES1 picture{{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE}, 96, 96, D2D1_BITMAP_OPTIONS_TARGET, nullptr};
-        for (auto& p : pictures_)
-            if (!p && FAILED(context_->CreateBitmap(D2D1::SizeU(width_, height_), nullptr, 0, picture, p.GetAddressOf())))
+        // (The page of another process has one: a new frame goes into it.)
+        for (int i = 0; i < (view ? 2 : 1); ++i)
+            if (!pictures_[i] && FAILED(context_->CreateBitmap(D2D1::SizeU(width_, height_), nullptr, 0, picture, pictures_[i].GetAddressOf())))
                 return false;
         if (!backBuffer_) {
             ComPtr<IDXGISurface> surface;
@@ -374,7 +406,7 @@ public:
     /// Draws the display list into the swap chain. `now`: in WM_PAINT (the system shows the window now).
     void frame(bool now)
     {
-        if (!view || !hwnd)
+        if (!page || !hwnd)
             return;
         // A view that does not show (a tab behind another one, a minimized window) keeps no pictures. The system paints
         // it when it shows again; the damage until then stays with the view.
@@ -400,6 +432,10 @@ public:
         }
         if (!ensureSurfaces()) {
             dropSwapChain();
+            return;
+        }
+        if (!view) {
+            frameOfPage(now);
             return;
         }
         const double start = milliseconds();
@@ -476,17 +512,8 @@ public:
         }
         // The swap chain shows the picture; the rectangles that changed tell the compositor what to look at.
         backBuffer_->CopyFromBitmap(nullptr, pictures_[front_].Get(), nullptr);
-        DXGI_PRESENT_PARAMETERS parameters{};
-        if (!all && !moved && !rects.empty()) {
-            parameters.DirtyRectsCount = UINT(rects.size());
-            parameters.pDirtyRects = rects.data();
-        }
-        const HRESULT presented = swapChain_->Present1(1, 0, &parameters);
-        signaled_ = false;
-        if (presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET) {
-            lost();
+        if (!present(all || moved ? std::vector<RECT>() : rects))
             return;
-        }
         drawMs_ += milliseconds() - start;
         if (logDamage_ && (all || moved || !rects.empty()) && (fullFrames_ + partFrames_) % 100 == 0) {
             std::fprintf(stderr, "webkit view: %llu frames drawn in full, %llu in part, %llu wrong; %.2f ms a frame (full drawing %.2f ms)\n",
@@ -496,6 +523,65 @@ public:
     }
 
 private:
+    /// The frame of a page that another process draws: the parts of its picture that changed go to the GPU.
+    void frameOfPage(bool now)
+    {
+        std::vector<platform::PixelRect> changed;
+        const bool all = !page->frameDamage(changed) || front_ < 0;
+        if (!all && changed.empty() && !now)
+            return;
+        ID2D1Bitmap1* picture = pictures_[0].Get();
+        std::vector<RECT> rects;
+        page->frame([&](const std::uint8_t* pixels, std::size_t stride, std::size_t width, std::size_t height) {
+            const int w = int(std::min<std::size_t>(width, width_)), h = int(std::min<std::size_t>(height, height_));
+            if (all) {
+                if (front_ < 0 && (UINT(w) < width_ || UINT(h) < height_))
+                    clearPicture();
+                changed.assign(1, platform::PixelRect{0, 0, w, h});
+            }
+            for (const platform::PixelRect& r : changed) {
+                const int left = std::max(0, r.x), top = std::max(0, r.y), right = std::min(w, r.x + r.w), bottom = std::min(h, r.y + r.h);
+                if (left >= right || top >= bottom)
+                    continue;
+                const D2D1_RECT_U to = D2D1::RectU(UINT32(left), UINT32(top), UINT32(right), UINT32(bottom));
+                picture->CopyFromMemory(&to, pixels + std::size_t(top) * stride + std::size_t(left) * 4, UINT32(stride));
+                rects.push_back(RECT{left, top, right, bottom});
+            }
+            front_ = 0;
+        });
+        if (front_ < 0) {
+            clearPicture();  // (no frame yet)
+            front_ = 0;
+        }
+        backBuffer_->CopyFromBitmap(nullptr, picture, nullptr);
+        present(all ? std::vector<RECT>() : rects);
+    }
+
+    void clearPicture()
+    {
+        context_->SetTarget(pictures_[0].Get());
+        context_->BeginDraw();
+        context_->Clear(D2D1::ColorF(1, 1, 1));
+        context_->EndDraw();
+        context_->SetTarget(nullptr);
+    }
+
+    /// Shows the back buffer; `rects`: what changed (none: all of it). False when the GPU was lost.
+    bool present(std::vector<RECT> rects)
+    {
+        DXGI_PRESENT_PARAMETERS parameters{};
+        if (!rects.empty()) {
+            parameters.DirtyRectsCount = UINT(rects.size());
+            parameters.pDirtyRects = rects.data();
+        }
+        const HRESULT presented = swapChain_->Present1(1, 0, &parameters);
+        signaled_ = false;
+        if (presented != DXGI_ERROR_DEVICE_REMOVED && presented != DXGI_ERROR_DEVICE_RESET)
+            return true;
+        lost();
+        return false;
+    }
+
     void lost()
     {
         graphics().recover();
@@ -544,7 +630,7 @@ private:
 
     void mouse(UINT message, WPARAM w, LPARAM l)
     {
-        if (!view || platform::win::runLoopBusy())
+        if (!page || platform::win::runLoopBusy())
             return;
         const float s = scale();
         const float x = float(GET_X_LPARAM(l)) / s, y = float(GET_Y_LPARAM(l)) / s;
@@ -555,7 +641,7 @@ private:
                 TrackMouseEvent(&track);
                 tracking_ = true;
             }
-            view->mouseMove(x, y, modifiers());
+            page->mouseMove(x, y, modifiers());
             return;
         case WM_LBUTTONDOWN:
         case WM_RBUTTONDOWN:
@@ -575,7 +661,7 @@ private:
             if (GetFocus() != hwnd)
                 SetFocus(hwnd);
             SetCapture(hwnd);
-            view->mouseDown(x, y, button, clicks_, modifiers());
+            page->mouseDown(x, y, button, clicks_, modifiers());
             return;
         }
         case WM_LBUTTONUP:
@@ -584,7 +670,7 @@ private:
             const MouseButton button = message == WM_LBUTTONUP ? MouseButton::Left : message == WM_RBUTTONUP ? MouseButton::Right : MouseButton::Middle;
             if (!(w & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)))
                 ReleaseCapture();
-            view->mouseUp(x, y, button, button == lastButton_ ? clicks_ : 1, modifiers());
+            page->mouseUp(x, y, button, button == lastButton_ ? clicks_ : 1, modifiers());
             return;
         }
         }
@@ -592,7 +678,7 @@ private:
 
     void wheel(UINT message, WPARAM w, LPARAM l)
     {
-        if (!view || platform::win::runLoopBusy())
+        if (!page || platform::win::runLoopBusy())
             return;
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         ScreenToClient(hwnd, &p);
@@ -601,7 +687,9 @@ private:
         UINT lines = 3;
         SystemParametersInfoW(message == WM_MOUSEWHEEL ? SPI_GETWHEELSCROLLLINES : SPI_GETWHEELSCROLLCHARS, 0, &lines, 0);
         // As Chrome: 100 px for each notch at 3 lines; a page for each notch when the system says so.
-        float px = lines == WHEEL_PAGESCROLL ? view->height() * 0.875f : float(lines) * 100.f / 3.f;
+        RECT client;
+        GetClientRect(hwnd, &client);
+        float px = lines == WHEEL_PAGESCROLL ? float(client.bottom) / s * 0.875f : float(lines) * 100.f / 3.f;
         float dx = 0, dy = 0;
         if (message == WM_MOUSEWHEEL)
             dy = -notches * px;
@@ -620,13 +708,13 @@ private:
         };
         dx = whole(dx, restX_);
         dy = whole(dy, restY_);
-        view->scrollWheel(float(p.x) / s, float(p.y) / s, dx, dy, mods);
+        page->scrollWheel(float(p.x) / s, float(p.y) / s, dx, dy, mods);
     }
 
     /// WM_KEYDOWN and WM_SYSKEYDOWN: true when the view took the key.
     bool keyDown(UINT message, WPARAM w, LPARAM l)
     {
-        if (!view || platform::win::runLoopBusy() || w == VK_PROCESSKEY)
+        if (!page || platform::win::runLoopBusy() || w == VK_PROCESSKEY)
             return false;
         if (w == VK_SHIFT || w == VK_CONTROL || w == VK_MENU || w == VK_LWIN || w == VK_RWIN || w == VK_CAPITAL)
             return false;
@@ -639,18 +727,22 @@ private:
             typed.push_back(wchar_t(next.wParam));
         }
         KeyEventInfo info = keyInfo(w, l, true, typed);
-        if (view->keyDown(info))
-            return true;
-        // What the page did not take: the commands of the keys.
+        if (view) {
+            if (view->keyDown(info))
+                return true;
+        } else {
+            page->keyDown(info);
+        }
+        // What the page did not take: the commands of the keys. (The page of another process does not say: it gets both.)
         const bool control = (info.modifiers & ModifierControl) && !(info.modifiers & (ModifierAlt | ModifierMeta));
         if (control && (info.key == "c" || info.key == "C"))
-            view->copy();
+            page->copy();
         else if (control && (info.key == "x" || info.key == "X"))
-            view->cut();
+            page->cut();
         else if (control && (info.key == "v" || info.key == "V"))
-            view->paste();
+            page->paste();
         else if (control && (info.key == "a" || info.key == "A"))
-            view->selectAll();
+            page->selectAll();
         else
             return message == WM_KEYDOWN;
         return true;
@@ -740,12 +832,12 @@ LRESULT ViewWindow::handle(UINT message, WPARAM w, LPARAM l)
             themeChanged();
         break;
     case WM_SETFOCUS:
-        if (view)
-            view->setFocused(true);
+        if (page)
+            page->setFocused(true);
         return 0;
     case WM_KILLFOCUS:
-        if (view)
-            view->setFocused(false);
+        if (page)
+            page->setFocused(false);
         return 0;
     case WM_GETDLGCODE:
         return DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_WANTARROWS | DLGC_WANTTAB;
@@ -774,8 +866,8 @@ LRESULT ViewWindow::handle(UINT message, WPARAM w, LPARAM l)
         break;  // (DefWindowProc sends WM_CONTEXTMENU, which goes to the parent: the application's menu)
     case WM_MOUSELEAVE:
         tracking_ = false;
-        if (view && !platform::win::runLoopBusy())
-            view->mouseExit();
+        if (page && !platform::win::runLoopBusy())
+            page->mouseExit();
         return 0;
     case WM_MOUSEWHEEL:
     case WM_MOUSEHWHEEL:
@@ -788,14 +880,14 @@ LRESULT ViewWindow::handle(UINT message, WPARAM w, LPARAM l)
         break;
     case WM_KEYUP:
     case WM_SYSKEYUP:
-        if (view && !platform::win::runLoopBusy() && w != VK_PROCESSKEY)
-            view->keyUp(keyInfo(w, l, false, std::wstring()));
+        if (page && !platform::win::runLoopBusy() && w != VK_PROCESSKEY)
+            page->keyUp(keyInfo(w, l, false, std::wstring()));
         break;
     case WM_CHAR:
     case WM_SYSCHAR:
         // (The characters of a key go with its WM_KEYDOWN; these are from elsewhere: a paste of the system, an input
         // method without a composition.)
-        if (message == WM_CHAR && view && !platform::win::runLoopBusy() && w >= 0x20 && w != 0x7F) {
+        if (message == WM_CHAR && page && !platform::win::runLoopBusy() && w >= 0x20 && w != 0x7F) {
             if (IS_HIGH_SURROGATE(wchar_t(w))) {
                 highSurrogate_ = wchar_t(w);
                 return 0;
@@ -805,14 +897,14 @@ LRESULT ViewWindow::handle(UINT message, WPARAM w, LPARAM l)
                 text.push_back(highSurrogate_);
             highSurrogate_ = 0;
             text.push_back(wchar_t(w));
-            view->insertText(narrow(text));
+            page->insertText(narrow(text));
             return 0;
         }
         if (message == WM_CHAR)
             return 0;
         break;
     case WM_IME_COMPOSITION:
-        if ((l & GCS_RESULTSTR) && view) {
+        if ((l & GCS_RESULTSTR) && page) {
             if (HIMC imc = ImmGetContext(hwnd)) {
                 const LONG bytes = ImmGetCompositionStringW(imc, GCS_RESULTSTR, nullptr, 0);
                 std::wstring text(std::size_t(std::max(0L, bytes)) / sizeof(wchar_t), L'\0');
@@ -820,7 +912,7 @@ LRESULT ViewWindow::handle(UINT message, WPARAM w, LPARAM l)
                     ImmGetCompositionStringW(imc, GCS_RESULTSTR, text.data(), DWORD(bytes));
                 ImmReleaseContext(hwnd, imc);
                 if (!text.empty())
-                    view->insertText(narrow(text));
+                    page->insertText(narrow(text));
             }
             if (!(l & (GCS_COMPSTR | GCS_CURSORPOS)))
                 return 0;
@@ -864,7 +956,8 @@ HWND parkingWindow()
     return parking;
 }
 
-HWND createView(WebView* view)
+/// The window of `view`, or (null) of a page that another process draws.
+HWND createView(WebView* view, ViewPage* page, float width, float height)
 {
     static const bool registered = [] {
         INITCOMMONCONTROLSEX controls{sizeof controls, ICC_WIN95_CLASSES};
@@ -880,11 +973,16 @@ HWND createView(WebView* view)
     }();
     (void)registered;
     auto* self = new ViewWindow();
-    self->view = view;
+    self->page = page;
     self->host.window = self;
-    self->host.next = view->host;
-    view->host = &self->host;
-    const int w = std::max(1, int(std::lround(view->width()))), h = std::max(1, int(std::lround(view->height())));
+    if (view) {
+        self->view = view;
+        self->own = std::make_unique<WebViewPage>(*view);
+        self->page = self->own.get();
+        self->host.next = view->host;
+        view->host = &self->host;
+    }
+    const int w = std::max(1, int(std::lround(width))), h = std::max(1, int(std::lround(height)));
     HWND hwnd = CreateWindowExW(0, L"WebKitView", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, w, h, parkingWindow(), nullptr,
                                 GetModuleHandleW(nullptr), self);
     if (!hwnd) {
@@ -904,7 +1002,7 @@ void ViewHost::setNeedsDisplay(WebView& v)
         next->setNeedsDisplay(v);
 }
 
-void ViewHost::setCursor(WebView& v, CursorType type)
+void showCursor(ViewWindow* window, CursorType type)
 {
     LPCTSTR id = IDC_ARROW;
     switch (type) {
@@ -921,15 +1019,19 @@ void ViewHost::setCursor(WebView& v, CursorType type)
     case CursorType::ResizeNS: id = IDC_SIZENS; break;
     default: break;
     }
-    if (window) {
-        window->cursor = LoadCursor(nullptr, id);
-        window->cursorHidden = type == CursorType::None;
-        // (The pointer is over the view: it changes now.)
-        POINT p;
-        RECT r;
-        if (GetCursorPos(&p) && WindowFromPoint(p) == window->hwnd && GetClientRect(window->hwnd, &r))
-            SetCursor(window->cursorHidden ? nullptr : window->cursor);
-    }
+    window->cursor = LoadCursor(nullptr, id);
+    window->cursorHidden = type == CursorType::None;
+    // (The pointer is over the view: it changes now.)
+    POINT p;
+    RECT r;
+    if (GetCursorPos(&p) && WindowFromPoint(p) == window->hwnd && GetClientRect(window->hwnd, &r))
+        SetCursor(window->cursorHidden ? nullptr : window->cursor);
+}
+
+void ViewHost::setCursor(WebView& v, CursorType type)
+{
+    if (window)
+        showCursor(window, type);
     if (next)
         next->setCursor(v, type);
 }
@@ -992,19 +1094,45 @@ namespace webkit {
 void* WebView::nativeView()
 {
     if (!nativeView_)
-        nativeView_ = createView(this);
+        nativeView_ = createView(this, nullptr, width(), height());
     return nativeView_;
+}
+
+void* makeNativeView(ViewPage& page, float width, float height) { return createView(nullptr, &page, width, height); }
+
+void releaseNativeView(void* view)
+{
+    if (!view)
+        return;
+    HWND hwnd = static_cast<HWND>(view);
+    if (ViewWindow* self = ViewWindow::of(hwnd))
+        self->detach();
+    DestroyWindow(hwnd);
+}
+
+void viewNeedsDisplay(void* view)
+{
+    if (ViewWindow* self = ViewWindow::of(static_cast<HWND>(view)))
+        self->scheduleFrame();
+}
+
+void viewAccessibilityChanged(void* view) { (void)view; }
+
+void setViewCursor(void* view, CursorType cursor)
+{
+    if (ViewWindow* self = ViewWindow::of(static_cast<HWND>(view)))
+        showCursor(self, cursor);
+}
+
+void setViewToolTip(void* view, const std::string& text)
+{
+    if (ViewWindow* self = ViewWindow::of(static_cast<HWND>(view)))
+        self->setToolTip(text);
 }
 
 void WebView::releaseNativeView()
 {
-    if (!nativeView_)
-        return;
-    HWND hwnd = static_cast<HWND>(nativeView_);
-    nativeView_ = nullptr;
-    if (ViewWindow* self = ViewWindow::of(hwnd))
-        self->detach();
-    DestroyWindow(hwnd);
+    webkit::releaseNativeView(std::exchange(nativeView_, nullptr));
 }
 
 }  // namespace webkit

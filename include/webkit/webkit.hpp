@@ -683,16 +683,24 @@ public:
     virtual void cut() = 0;
     virtual void paste() = 0;
     virtual void selectAll() = 0;
+    /// Text of an input method. (Windows; the view of macOS sends it as keys.)
+    virtual void insertText(const std::string& text) { (void)text; }
     virtual AccessibilityNode accessibilityTree() = 0;
     virtual bool accessibilityPress(std::uint64_t id) = 0;
     virtual bool accessibilityFocus(std::uint64_t id) = 0;
     /// The picture of a page that another process draws: the pixels of the last frame go to `copy` (B, G, R, A
     /// premultiplied; rows from the top, of `stride` bytes; `width` x `height` device pixels). False: no frame yet.
     virtual bool frame(const std::function<void(const std::uint8_t* pixels, std::size_t stride, std::size_t width, std::size_t height)>& copy) = 0;
+    /// The parts of the picture (device pixels) that changed since the last frame(). False: all of it. (Windows.)
+    virtual bool frameDamage(std::vector<platform::PixelRect>& rects)
+    {
+        (void)rects;
+        return false;
+    }
 };
 
-#if defined(__APPLE__)
-/// A native view (an NSView of the class WebKitView) for a page that is not a WebView of this process, `width` x
+#if defined(__APPLE__) || defined(_WIN32)
+/// A native view (an NSView of the class WebKitView, or a child window of that class) for a page that is not a WebView of this process, `width` x
 /// `height` points. After releaseNativeView the view calls the page no more.
 void* makeNativeView(ViewPage& page, float width, float height);
 void releaseNativeView(void* view);
