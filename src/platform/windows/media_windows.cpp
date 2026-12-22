@@ -574,6 +574,9 @@ std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url, MediaFetc
 
 std::string canPlayMedia(std::string_view type)
 {
+    // (HLS: the system loads the parts of a playlist itself, past the loader of the engine.)
+    if (type.find("mpegurl") != std::string_view::npos || type.find("mpegURL") != std::string_view::npos)
+        return {};
     MediaFoundation* mf = mediaFoundation();
     // (An engine without a source answers the questions; it stays for the next ones.)
     static IMFMediaEngine* probe = mf ? createEngine(*mf, nullptr).Detach() : nullptr;

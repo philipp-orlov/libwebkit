@@ -651,7 +651,7 @@ int main()
         };
         runUntil(win.runLoop(), [&] { return eval("v.readyState") == "4"; });
         CHECK_EQ(eval("[v.readyState, v.duration, v.videoWidth, v.videoHeight, v.offsetWidth, v.offsetHeight, v.paused, v.canPlayType('video/mp4'),"
-                      " v.canPlayType('video/x-none'), v.seekable.length].join()"),
+                      " v.canPlayType('video/x-none') + v.canPlayType('application/vnd.apple.mpegurl'), v.seekable.length].join()"),
                  "\"4,2,160,120,160,120,true,maybe,,1\"");
         runUntil(win.runLoop(), [&] { return shot(100, 100) == "red"; });
         CHECK_EQ(shot(100, 100), "red");    // the first frame
