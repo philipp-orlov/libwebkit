@@ -8,6 +8,14 @@
 #include <fstream>
 #include <iterator>
 
+#include <atomic>
+#include <thread>
+
+#define NOMINMAX
+#include <windows.h>
+#include <uiautomation.h>
+#include <wrl/client.h>
+
 #include "webkit/webkit.hpp"
 
 #include "check.hpp"
@@ -29,6 +37,51 @@ void runUntil(platform::RunLoop& loop, const std::function<bool()>& done)
         loop.addTimer(5, [&] { loop.stop(); });
         loop.run();
     }
+}
+
+/// The items of a window as a screen reader gets them: "<control type> <name> [<value>]" for each. It presses the link.
+std::string readScreen(HWND window)
+{
+    using Microsoft::WRL::ComPtr;
+    std::string out;
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    {
+        ComPtr<IUIAutomation> automation;
+        ComPtr<IUIAutomationElement> page;
+        ComPtr<IUIAutomationCondition> all;
+        ComPtr<IUIAutomationElementArray> items;
+        int count = 0;
+        if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(automation.GetAddressOf()))) &&
+            SUCCEEDED(automation->ElementFromHandle(window, page.GetAddressOf())) && SUCCEEDED(automation->CreateTrueCondition(all.GetAddressOf())) &&
+            SUCCEEDED(page->FindAll(TreeScope_Subtree, all.Get(), items.GetAddressOf())) && items)
+            items->get_Length(&count);
+        for (int i = 0; i < count; ++i) {
+            ComPtr<IUIAutomationElement> item;
+            items->GetElement(i, item.GetAddressOf());
+            CONTROLTYPEID type = 0;
+            BSTR name = nullptr;
+            VARIANT level{}, value{};
+            item->get_CurrentControlType(&type);
+            item->get_CurrentName(&name);
+            item->GetCurrentPropertyValue(UIA_HeadingLevelPropertyId, &level);
+            item->GetCurrentPropertyValue(UIA_ValueValuePropertyId, &value);
+            const std::wstring text(name ? name : L""), valueText(value.vt == VT_BSTR && value.bstrVal ? value.bstrVal : L"");
+            SysFreeString(name);
+            VariantClear(&value);
+            out += std::to_string(type - UIA_ButtonControlTypeId) + " " + std::string(text.begin(), text.end());
+            if (!valueText.empty())
+                out += " [" + std::string(valueText.begin(), valueText.end()) + "]";
+            if (level.vt == VT_I4 && level.lVal > HeadingLevel_None)
+                out += " h" + std::to_string(level.lVal - HeadingLevel_None);
+            out += "\n";
+            ComPtr<IUIAutomationInvokePattern> invoke;
+            if (type == UIA_HyperlinkControlTypeId &&
+                SUCCEEDED(item->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(invoke.GetAddressOf()))) && invoke)
+                invoke->Invoke();
+        }
+    }
+    CoUninitialize();
+    return out;
 }
 
 /// The pixel at x, y (in pixels) as "r,g,b".
@@ -194,6 +247,57 @@ int main()
         CHECK(win.renderInto(page.displayList(), memory.data(), 100, 100, 400, 1, {}));
         CHECK_EQ(std::to_string(memory[(80 * 100 + 20) * 4 + 2]), "255");
         CHECK_EQ(std::to_string(memory[(80 * 100 + 20) * 4]), "0");
+    }
+    // The page for a screen reader: the items with their roles, and a press of a link.
+    {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        WebView v(cfg);
+        Done loaded;
+        v.navigationDelegate = &loaded;
+        HWND window = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 400, 300, nullptr, nullptr, nullptr, nullptr);
+        HWND view = static_cast<HWND>(v.nativeView());
+        SetParent(view, window);
+        SetWindowPos(view, nullptr, 0, 0, 400, 300, SWP_NOZORDER);
+        v.loadHTMLString("<title>Reader</title><h2>Head</h2><a href='#' onclick='document.title=\"pressed\"'>Link</a> <button>Push</button>"
+                         "<input aria-label='Field' value='text'><input type=checkbox aria-label='Check' checked>",
+                         "about:blank");
+        runUntil(win.runLoop(), [&] { return loaded.finished; });
+        std::string read;
+        std::atomic<bool> done{false};
+        std::thread reader([&] {
+            read = readScreen(view);
+            done = true;
+        });
+        runUntil(win.runLoop(), [&] { return done.load() && v.title() == "pressed"; });
+        CHECK(done);
+        if (!done) {
+            std::fprintf(stderr, "the reader does not end\n");
+            std::_Exit(1);
+        }
+        reader.join();
+        CHECK_EQ(read, "30 Reader\n20 Head h2\n5 Link\n0 Push\n4 Field [text]\n2 Check\n");
+        CHECK_EQ(v.title(), "pressed");
+    }
+    // Export as PDF: as many pages as the content needs, and the view stays as it was.
+    {
+        WebView v(cfg);
+        Done loaded;
+        v.navigationDelegate = &loaded;
+        v.setFrame(1080, 600);
+        v.loadHTMLString("<body style='margin:0'><div style='height:3000px;background:linear-gradient(#fff,#00f)'>Top</div>"
+                         "<p style='position:fixed;top:0;opacity:0.5'>Fixed</p>",
+                         "about:blank");
+        runUntil(win.runLoop(), [&] { return loaded.finished; });
+        v.scrollTo(0, 500);
+        // A US Letter page with a margin of 36 pt: 540 pt for 1080 px (scale 0.5), so 720 pt of page take 1440 px.
+        const std::string data = v.exportPDFData(612, 792, 36);
+        CHECK(data.rfind("%PDF", 0) == 0);
+        CHECK(data.find("/Count 3>>") != std::string::npos);
+        CHECK(data.find("/MediaBox[0 0 612 792]") != std::string::npos);
+        CHECK(data.find("/ToUnicode") != std::string::npos);
+        CHECK(v.width() == 1080 && v.height() == 600 && v.scrollY() == 500);
+        CHECK(!v.exportPDF("Z:/nonexistent-folder/x.pdf", 612, 792, 36));
+        CHECK(v.exportPDFData(612, 792, 400).empty());  // (no room between the margins)
     }
     // A bold that the family does not have is the regular glyph with more ink: the stem of an "l" is full, and wider.
     {

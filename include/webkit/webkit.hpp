@@ -661,6 +661,34 @@ struct AccessibilityNode
 /// "page", "heading", "link", "button", "textfield", "checkbox", "radio", "popup", "image", "text".
 const char* accessibilityRoleName(AccessibilityNode::Role role);
 
+#if defined(_WIN32)
+/// The content of a window for screen readers (UI Automation): for the view of the engine, and for a window of an
+/// application that draws its buttons itself. The tree has one level: the children of its root. The coordinates are in
+/// the client area, in 1/96 inch. Each item that is no text has an id.
+class WindowAccessibility
+{
+public:
+    struct Source
+    {
+        std::function<AccessibilityNode()> tree;
+        std::function<bool(std::uint64_t id)> press, focus;
+    };
+    /// `hwnd`: the HWND. `page`: the window is a document, with the name of the root.
+    WindowAccessibility(void* hwnd, bool page, Source source);
+    ~WindowAccessibility();  ///< (before the window is destroyed)
+    WindowAccessibility(const WindowAccessibility&) = delete;
+    WindowAccessibility& operator=(const WindowAccessibility&) = delete;
+    /// WM_GETOBJECT: true when `result` is the result of the message.
+    bool answer(std::uintptr_t wParam, std::intptr_t lParam, std::intptr_t& result);
+    /// The content can be new. (No work until a screen reader asked for it.)
+    void changed();
+
+private:
+    struct State;
+    std::shared_ptr<State> state_;
+};
+#endif
+
 /// The page of a native view of the engine: where the view sends its size and its input, and where its picture comes
 /// from. The view of a WebView (nativeView()) has the WebView as its page; a page that another process draws (the
 /// content processes of Motor) gets a view from makeNativeView(). The calls come on the main thread.
@@ -834,14 +862,12 @@ public:
     /// The focus to an item of the last tree (a form field). False when the item is gone or cannot have the focus.
     bool accessibilityFocus(std::uint64_t id);
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
     /// The whole page as a PDF file: pages of pageWidth x pageHeight points, with a margin, and the page scaled to the
     /// width between the margins (never up). False when the file cannot be written.
     bool exportPDF(const std::string& path, float pageWidth = 612, float pageHeight = 792, float margin = 36);
     /// The same PDF as bytes (for a process that cannot write files). Empty when there is no room between the margins.
     std::string exportPDFData(float pageWidth = 612, float pageHeight = 792, float margin = 36);
-#endif
-#if defined(__APPLE__) || defined(_WIN32)
     /// The NSView (an object of the class WebKitView) that shows this view, made at the first call. On Windows: the
     /// HWND of a child window (class "WebKitView"); put it in a window with SetParent, and give it the size of its place.
     void* nativeView();

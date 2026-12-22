@@ -195,6 +195,7 @@ public:
     WebView* view = nullptr;   ///< null for the page of another process (and after detach)
     std::unique_ptr<WebViewPage> own;  // (the page of a WebView)
     ViewHost host;
+    std::unique_ptr<WindowAccessibility> accessibility;
     HCURSOR cursor = LoadCursor(nullptr, IDC_ARROW);
     bool cursorHidden = false;
 
@@ -576,6 +577,7 @@ private:
         }
         const HRESULT presented = swapChain_->Present1(1, 0, &parameters);
         signaled_ = false;
+        accessibility->changed();
         if (presented != DXGI_ERROR_DEVICE_REMOVED && presented != DXGI_ERROR_DEVICE_RESET)
             return true;
         lost();
@@ -789,12 +791,18 @@ public:
             SendMessageW(tooltip_, TTM_SETMAXTIPWIDTH, 0, 600);
             SendMessageW(tooltip_, TTM_ACTIVATE, FALSE, 0);
         }
+        accessibility = std::make_unique<WindowAccessibility>(
+            hwnd, true,
+            WindowAccessibility::Source{[this] { return page ? page->accessibilityTree() : AccessibilityNode{}; },
+                                        [this](std::uint64_t id) { return page && page->accessibilityPress(id); },
+                                        [this](std::uint64_t id) { return page && page->accessibilityFocus(id); }});
         themeChanged();
         sizeChanged();
     }
 
     void destroyed()
     {
+        accessibility.reset();
         *alive_ = false;
         dropSwapChain();
         detach();
@@ -814,6 +822,10 @@ LRESULT ViewWindow::handle(UINT message, WPARAM w, LPARAM l)
         sizeChanged();
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_GETOBJECT:
+        if (std::intptr_t result = 0; accessibility && accessibility->answer(w, l, result))
+            return result;
+        break;
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -1116,7 +1128,11 @@ void viewNeedsDisplay(void* view)
         self->scheduleFrame();
 }
 
-void viewAccessibilityChanged(void* view) { (void)view; }
+void viewAccessibilityChanged(void* view)
+{
+    if (ViewWindow* self = ViewWindow::of(static_cast<HWND>(view)); self && self->accessibility)
+        self->accessibility->changed();
+}
 
 void setViewCursor(void* view, CursorType cursor)
 {
