@@ -12,7 +12,9 @@
 #include <thread>
 
 #define NOMINMAX
+#include <http/server.hpp>  // (before windows.h, which has the old sockets)
 #include <windows.h>
+#include <ole2.h>
 #include <uiautomation.h>
 #include <wrl/client.h>
 
@@ -674,6 +676,92 @@ int main()
                  "0");
         runUntil(win.runLoop(), [&] { return eval("bad").find("Error") != std::string::npos; });
         CHECK_EQ(eval("bad"), "\"error4 NotSupportedError\"");
+    }
+
+    // The files of a server come through the loader of the engine (Sec-GPC), in parts, also from a server without byte
+    // ranges: the media engine makes no request of its own.
+    {
+        std::ifstream in(WEBKIT_TEST_DATA "/red-blue.mp4", std::ios::binary);
+        const std::string video((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        // (5 MB of silence: 60 s of 44100 samples in 16 bits)
+        std::string sound = "RIFF----WAVEfmt ";
+        auto number = [&](std::uint32_t v, int bytes) {
+            for (int i = 0; i < bytes; ++i)
+                sound += char(v >> (8 * i) & 255);
+        };
+        const std::uint32_t samples = 60 * 44100 * 2;
+        number(16, 4), number(1, 2), number(1, 2), number(44100, 4), number(88200, 4), number(2, 2), number(16, 2);
+        sound += "data";
+        number(samples, 4);
+        sound.resize(sound.size() + samples);
+        std::atomic<int> requests{0}, others{0};
+        http::ServerConfig sc;
+        sc.host = "127.0.0.1";
+        sc.port = 0;
+        sc.ioThreads = 1;
+        http::Server server(sc);
+        auto serve = [&](const std::string& body, const char* type, bool ranges) {
+            return [&, type, ranges](http::HttpContext& c) {
+                ++requests;
+                if (c.request().headers.get("Sec-GPC") != "1")
+                    ++others;
+                const std::string range(c.request().headers.get("Range"));
+                std::size_t from = 0, to = body.size() - 1;
+                if (ranges && range.rfind("bytes=", 0) == 0) {
+                    from = std::stoul(range.substr(6));
+                    to = std::min<std::size_t>(std::stoul(range.substr(range.find('-') + 1)), body.size() - 1);
+                    c.status(206).header("Content-Range", "bytes " + std::to_string(from) + "-" + std::to_string(to) + "/" + std::to_string(body.size()));
+                }
+                c.bytes(body.data() + from, to - from + 1, type);
+            };
+        };
+        server.onGet("/clip", serve(video, "video/mp4", true));
+        server.onGet("/whole", serve(video, "video/mp4", false));
+        server.onGet("/sound", serve(sound, "audio/wav", true));
+        server.onGet("/sound-whole", serve(sound, "audio/wav", false));
+        std::thread serverThread([&] { server.run(); });
+        for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const std::string base = "http://127.0.0.1:" + std::to_string(server.boundPort());
+        for (const std::string path : {"/clip", "/whole", "/sound", "/sound-whole", "/none"}) {
+            WebView view(cfg);
+            Done loaded;
+            view.navigationDelegate = &loaded;
+            view.loadHTMLString("<video id=v muted src='" + base + path + "'></video>", "about:blank");
+            runUntil(win.runLoop(), [&] { return loaded.finished; });
+            auto eval = [&](const std::string& js) {
+                std::string out;
+                view.evaluateJavaScript("const v = document.getElementById('v'); " + js, [&](const std::string& result, const Error* error) {
+                    out = error ? "error: " + error->description : result;
+                });
+                runUntil(win.runLoop(), [&] { return !out.empty(); });
+                return out;
+            };
+            if (path == "/none") {  // (404)
+                runUntil(win.runLoop(), [&] { return eval("v.error ? v.error.code : 0") != "0"; });
+                CHECK_EQ(eval("v.error ? v.error.code : 0"), "4");
+                continue;
+            }
+            eval("v.play(); 0");  // (before the first bytes)
+            runUntil(win.runLoop(), [&] { return eval("v.readyState") == "4"; });
+            const bool sounds = path.rfind("/sound", 0) == 0;
+            CHECK_EQ(eval("[v.readyState, Math.round(v.duration), v.videoWidth].join()"), sounds ? "\"4,60,0\"" : "\"4,2,160\"");
+            if (sounds)
+                eval("v.currentTime = 59; 0");  // (far from the parts that are there)
+            runUntil(win.runLoop(), [&] { return eval("v.ended") == "true"; });
+            CHECK_EQ(eval("[v.ended, v.error === null].join()"), "\"true,true\"");
+        }
+        CHECK(others.load() == 0);
+        CHECK(requests.load() >= 5 && requests.load() < 20);
+        {
+            // A page that goes away while its file loads.
+            WebView view(cfg);
+            view.loadHTMLString("<audio autoplay muted src='" + base + "/sound'></audio>", "about:blank");
+            const int before = requests.load();
+            runUntil(win.runLoop(), [&] { return requests.load() > before; });
+        }
+        server.stop();
+        serverThread.join();
     }
 
     // The keys of a text field as on Windows: Control moves and deletes by words, Control+Home goes to the start.

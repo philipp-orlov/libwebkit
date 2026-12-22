@@ -16,7 +16,7 @@
 #include <d2d1_3.h>
 #include <d3d11.h>
 #include <dwrite_3.h>
-#include <dxgi1_2.h>
+#include <dxgi1_3.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 
@@ -187,7 +187,7 @@ bool readPixels(ID2D1DeviceContext* context, ID2D1Bitmap1* bitmap, UINT32 x, UIN
 std::unique_ptr<Canvas> createCanvas(int width, int height);
 
 /// Video and audio (media_windows.cpp): Platform::createMediaPlayer and Platform::canPlayMedia.
-std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url);
+std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url, MediaFetch fetch, RunLoop& loop);
 std::string canPlayMedia(std::string_view type);
 
 /// The main thread runs a task or a timer of the run loop now.

@@ -1162,8 +1162,12 @@ public:
                     hr = drawBand(list, items, D2D1::RectU(UINT32(left), UINT32(y), UINT32(right), UINT32(std::min(bottom, y + band))), scale,
                                   pixels + std::size_t(y) * stride + std::size_t(left) * 4, stride);
             }
-            if (SUCCEEDED(hr))
+            if (SUCCEEDED(hr)) {
+                lastRender_ = std::chrono::steady_clock::now();
+                if (!bandTimer_)
+                    bandTimer_ = loop_.addTimer(kBandIdle, [this] { releaseBand(); });
                 return true;
+            }
             bandContext_.Reset();
             if (hr != D2DERR_RECREATE_TARGET)
                 return false;
@@ -1194,8 +1198,7 @@ public:
 
     std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url, MediaFetch fetch) override
     {
-        (void)fetch;  // (the media engine makes its own requests)
-        return win::createMediaPlayer(url);
+        return win::createMediaPlayer(url, std::move(fetch), loop_);
     }
     std::string canPlayMedia(std::string_view type) override { return win::canPlayMedia(type); }
 
@@ -1203,6 +1206,25 @@ public:
 
 private:
     static constexpr int kBandPixels = 1 << 20;  ///< the most pixels of a band of renderInto (4 MB, and 4 MB for its copy)
+
+    static constexpr double kBandIdle = 2000;  ///< in ms
+
+    /// A page that draws nothing for a time gives the bands back, and what the device keeps for the next bitmaps.
+    void releaseBand()
+    {
+        bandTimer_ = 0;
+        const double idle = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lastRender_).count();
+        if (idle < kBandIdle) {
+            bandTimer_ = loop_.addTimer(kBandIdle - idle, [this] { releaseBand(); });
+            return;
+        }
+        bandContext_.Reset();
+        band_.Reset();
+        bandCopy_.Reset();
+        ComPtr<IDXGIDevice3> device;
+        if (Graphics& g = graphics(); g.d3d && SUCCEEDED(g.d3d.As(&device)))
+            device->Trim();
+    }
 
     bool ensureBand(UINT32 width, UINT32 height)
     {
@@ -1260,6 +1282,8 @@ private:
         return S_OK;
     }
 
+    std::chrono::steady_clock::time_point lastRender_;
+    std::uint64_t bandTimer_ = 0;
     ComPtr<ID2D1DeviceContext> bandContext_;
     ComPtr<ID2D1Bitmap1> band_, bandCopy_;
     std::uint64_t bandGeneration_ = 0;
