@@ -42,7 +42,8 @@ void Graphics::createDevices()
     static const D3D_FEATURE_LEVEL kLevels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
                                                 D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_9_3,  D3D_FEATURE_LEVEL_9_2,
                                                 D3D_FEATURE_LEVEL_9_1};
-    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    // (No worker threads of the driver: they hold about 20 MB, and pages give them too little work to win time.)
+    const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
     const UINT count = UINT(std::size(kLevels));
     // (Video support: Media Foundation decodes video on the device. A device without it still draws.)
     const auto create = [&](D3D_DRIVER_TYPE type) {

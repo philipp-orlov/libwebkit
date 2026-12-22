@@ -376,6 +376,12 @@ public:
     {
         if (!view || !hwnd)
             return;
+        // A view that does not show (a tab behind another one, a minimized window) keeps no pictures. The system paints
+        // it when it shows again; the damage until then stays with the view.
+        if (!IsWindowVisible(hwnd) || IsIconic(GetAncestor(hwnd, GA_ROOT))) {
+            dropSwapChain();
+            return;
+        }
         RECT client;
         GetClientRect(hwnd, &client);
         const UINT w = UINT(std::max<LONG>(1, client.right - client.left)), h = UINT(std::max<LONG>(1, client.bottom - client.top));
@@ -709,6 +715,9 @@ LRESULT ViewWindow::handle(UINT message, WPARAM w, LPARAM l)
     case WM_SIZE:
         sizeChanged();
         return 0;
+    case WM_SHOWWINDOW:
+        scheduleFrame();  // (hidden: the frame drops the pictures)
+        break;
     case WM_DPICHANGED_AFTERPARENT:
         sizeChanged();
         InvalidateRect(hwnd, nullptr, FALSE);

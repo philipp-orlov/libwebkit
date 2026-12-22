@@ -2360,10 +2360,15 @@ int main()
             return eval(view, "window.got");
         };
         CHECK_EQ(visit("http://127.0.0.1:" + port), std::string("\"null null\""));
+#if !defined(_WIN32)  // (Windows does not connect to 0.0.0.0, and this computer has no third name there)
         CHECK_EQ(visit("http://0.0.0.0:" + port), std::string("\"null null\""));
+#endif
         CHECK_EQ(visit("http://127.0.0.1:" + port), "\"http://127.0.0.1:" + port + "/ null\"");
         // The key of the data store: the site of the top page, "^", the origin.
+        CHECK(!cfg.websiteDataStore->localStorage("127.0.0.1^http://localhost:" + port).empty());
+#if !defined(_WIN32)
         CHECK(!cfg.websiteDataStore->localStorage("0.0.0.0^http://localhost:" + port).empty());
+#endif
         CHECK(cfg.websiteDataStore->localStorage("http://localhost:" + port).empty());
     }
     {
@@ -3155,13 +3160,18 @@ int main()
             view.mouseDown(6, 2 + row * rowIndex + row / 2, MouseButton::Left, 1, modifiers);
             view.mouseUp(6, 2 + row * rowIndex + row / 2, MouseButton::Left, 1, modifiers);
         };
+#if defined(_WIN32)
+        const int kCommand = ModifierControl;
+#else
+        const int kCommand = ModifierMeta;
+#endif
         const char* state = "[...s.selectedOptions].map(o => o.value).join('') + ' ' + s.selectedIndex + ' ' + s.value + ' ' + log.length";
         CHECK_EQ(eval(view, state), std::string("\"b 1 b 0\""));
         click(0, 0);
         CHECK_EQ(eval(view, state), std::string("\"a 0 a 1\""));
-        click(2, ModifierMeta);
+        click(2, kCommand);
         CHECK_EQ(eval(view, state), std::string("\"ac 0 a 2\""));
-        click(0, ModifierMeta);
+        click(0, kCommand);
         CHECK_EQ(eval(view, state), std::string("\"c 2 c 3\""));
         click(1, 0);
         click(3, ModifierShift);

@@ -16,6 +16,13 @@ namespace {
 
 constexpr float kLineScroll = 40;
 
+/// The key that makes a click open a new tab, or add to a selection.
+#ifdef _WIN32
+constexpr int kModifierCommand = ModifierControl;
+#else
+constexpr int kModifierCommand = ModifierMeta;
+#endif
+
 }  // namespace
 
 bool isTextField(const Element& e)
@@ -769,7 +776,7 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
                     continue;
                 if (at++ == row && option && !o->hasAttribute(names::disabled)) {
                     // (With the command key: this option more or less. With the shift key: all from the last one to it.)
-                    selectInList(*focusTarget, index, modifiers & ModifierMeta, modifiers & ModifierShift);
+                    selectInList(*focusTarget, index, modifiers & kModifierCommand, modifiers & ModifierShift);
                     break;
                 }
                 index += option;
@@ -958,7 +965,7 @@ void Page::activate(Element& element, int modifiers)
                 return;
             }
             const std::string target(e->attribute(names::target));
-            if ((modifiers & ModifierMeta) || equalsIgnoringCase(target, "_blank")) {
+            if ((modifiers & kModifierCommand) || equalsIgnoringCase(target, "_blank")) {
                 openWindow(url, "_blank");
                 return;
             }
