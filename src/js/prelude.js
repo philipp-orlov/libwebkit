@@ -3322,7 +3322,6 @@ define('EventSource', class EventSource extends EventTarget {
     close() {}
 });
 define('TouchEvent', class TouchEvent extends UIEvent {});
-define('ClipboardEvent', class ClipboardEvent extends Event {});
 define('BeforeUnloadEvent', class BeforeUnloadEvent extends Event {});
 define('SecurityPolicyViolationEvent', class SecurityPolicyViolationEvent extends Event {});
 define('trustedTypes', undefined);

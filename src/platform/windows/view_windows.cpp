@@ -58,6 +58,7 @@ struct ViewHost final : WebViewHost
     }
     void writeClipboard(const std::string& text) override;
     std::string readClipboard() override;
+    std::vector<WebFile> readClipboardFiles() override;
 };
 
 /// The page of the view of a WebView: the WebView itself.
@@ -1220,6 +1221,63 @@ std::string ViewHost::readClipboard()
         }
     CloseClipboard();
     return out;
+}
+
+/// `bitmap` as a PNG file; empty when it cannot be made.
+std::string pngOf(HBITMAP bitmap)
+{
+    IWICImagingFactory* wic = graphics().wic.Get();
+    ComPtr<IWICBitmap> source;
+    ComPtr<IStream> stream;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    if (FAILED(wic->CreateBitmapFromHBITMAP(bitmap, nullptr, WICBitmapIgnoreAlpha, &source)) ||
+        FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) ||
+        FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) ||
+        FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) || FAILED(encoder->CreateNewFrame(&frame, nullptr)) ||
+        FAILED(frame->Initialize(nullptr)) || FAILED(frame->WriteSource(source.Get(), nullptr)) || FAILED(frame->Commit()) ||
+        FAILED(encoder->Commit()))
+        return {};
+    HGLOBAL memory = nullptr;
+    STATSTG stat{};
+    if (FAILED(GetHGlobalFromStream(stream.Get(), &memory)) || FAILED(stream->Stat(&stat, STATFLAG_NONAME)))
+        return {};
+    std::string out;
+    if (const auto* p = static_cast<const char*>(GlobalLock(memory))) {
+        out.assign(p, std::size_t(stat.cbSize.QuadPart));
+        GlobalUnlock(memory);
+    }
+    return out;
+}
+
+std::vector<WebFile> ViewHost::readClipboardFiles()
+{
+    std::vector<WebFile> files;
+    if (!OpenClipboard(window ? window->hwnd : nullptr))
+        return files;
+    if (const HANDLE data = GetClipboardData(CF_HDROP)) {
+        const HDROP drop = HDROP(data);
+        const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+        for (UINT i = 0; i < count; ++i) {
+            std::wstring path(DragQueryFileW(drop, i, nullptr, 0) + 1, L'\0');
+            path.resize(DragQueryFileW(drop, i, path.data(), UINT(path.size())));
+            if (WebFile file; readFile(narrow(path), file))
+                files.push_back(std::move(file));
+        }
+    } else if (const auto bitmap = HBITMAP(GetClipboardData(CF_BITMAP))) {
+        // (a screenshot, or an image that a program copied)
+        if (std::string png = pngOf(bitmap); !png.empty()) {
+            WebFile file;
+            file.name = "image.png";
+            file.type = "image/png";
+            file.lastModified =
+                double(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+            file.data = std::make_shared<const std::string>(std::move(png));
+            files.push_back(std::move(file));
+        }
+    }
+    CloseClipboard();
+    return files;
 }
 
 }  // namespace

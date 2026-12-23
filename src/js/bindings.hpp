@@ -254,6 +254,8 @@ public:
     /// Dispatch a DragEvent with its DataTransfer: `files` for a drop; before it (null) the page gets only the MIME types.
     /// True: a listener took it (preventDefault, and a dropEffect that is not "none").
     bool dispatchDrag(EventTarget& target, Event& event, const std::vector<std::string>& types, const std::vector<WebFile>* files);
+    /// Dispatch a ClipboardEvent "paste" with the text and the files of the clipboard. False: a listener canceled it.
+    bool dispatchPaste(EventTarget& target, Event& event, const std::string& text, const std::vector<WebFile>& files);
     /// The files of a file field changed: the next `input.files` is a new list.
     void filesChanged(Element& input);
     /// Keeps the wrapper of `element` (its listeners) while the panel of a file field is open: a script can click a field

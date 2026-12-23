@@ -644,6 +644,8 @@ public:
     virtual void consoleMessage(WebView&, int level, const std::string& text) {}
     virtual void writeClipboard(const std::string& text) { clipboard_ = text; }
     virtual std::string readClipboard() { return clipboard_; }
+    /// The files of the clipboard, for a paste: copied files, or a copied image as "image.png". (Windows.)
+    virtual std::vector<WebFile> readClipboardFiles() { return {}; }
 
 private:
     std::string clipboard_;

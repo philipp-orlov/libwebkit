@@ -3057,6 +3057,39 @@ int main()
                             " /Content-Type: text.plain\\s+hello\\s+--/.test(s), /name=\"q\"\\s+1\\s/.test(s)].join()"),
                  std::string("\"true,true,true\""));
     }
+    {
+        // A paste: the page gets the text and the files of the clipboard, and can cancel the insert.
+        struct Clipboard final : WebViewHost
+        {
+            std::vector<WebFile> files;
+            std::string readClipboard() override { return "text"; }
+            std::vector<WebFile> readClipboardFiles() override { return files; }
+        } clipboard;
+        clipboard.files.push_back(WebFile{"image.png", "image/png", 1000, std::make_shared<const std::string>("png")});
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.host = &clipboard;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<body style='margin:0'><input id=i style='width:100px;height:20px'><script>var log = [], take = false;"
+                                "onpaste = (e) => { const c = e.clipboardData; log.push(e.constructor.name, e.isTrusted, c.types, "
+                                "c.getData('text'), c.files.length, c.files[0].name, c.files[0].size); if (take) e.preventDefault(); };</script>",
+                                base + "/paste");
+        });
+        view.paste();
+        CHECK_EQ(eval(view, "log.splice(0).join(' ')"), std::string("\"ClipboardEvent true text/plain,Files text 1 image.png 3\""));
+        view.mouseDown(10, 10);
+        view.mouseUp(10, 10);
+        view.paste();
+        CHECK_EQ(eval(view, "i.value"), std::string("\"text\""));
+        eval(view, "take = true; i.value = ''; 0");
+        view.paste();
+        CHECK_EQ(eval(view, "i.value"), std::string("\"\""));
+    }
     server.stop();
     serverThread.join();
     {
