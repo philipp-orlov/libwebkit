@@ -104,6 +104,9 @@ public:
     bool keyDown(const KeyEventInfo& key);
     void keyUp(const KeyEventInfo& key);
     void insertText(const std::string& text);
+    bool dragMove(float x, float y, int modifiers, const std::vector<std::string>& types);
+    void dragExit();
+    void dropFiles(float x, float y, int modifiers, std::vector<WebFile> files);
     void setViewFocused(bool focused);
     bool editableFocus() const;
     void copy();
@@ -345,6 +348,7 @@ private:
     Page* focusedFrame() const { return focused_ ? frameOf(*focused_) : nullptr; }
     Page* mouseFrame_ = nullptr;  ///< the frame that has the pressed mouse button
     Page* hoverFrame_ = nullptr;  ///< the frame under the mouse
+    Page* dragFrame_ = nullptr;   ///< the frame under dragged files
 
     // Input helpers (input.cpp).
     friend struct InputHandler;
@@ -353,6 +357,11 @@ private:
     void setFocus(Element* element, bool fromUser, bool preventScroll = false);
     bool dispatchMouse(Element* target, const char* type, float x, float y, int button, int buttons, int detail,
                        int modifiers, Element* related = nullptr, bool trusted = true);
+    Ref<Event> mouseEvent(Element& target, const char* type, float x, float y, int button, int buttons, int detail, int modifiers,
+                          Element* related, bool trusted);
+    /// An event of a drag from outside the page (Bindings::dispatchDrag).
+    bool dispatchDrag(Element& target, const char* type, float x, float y, int modifiers, const std::vector<std::string>& types,
+                      const std::vector<WebFile>* files, Element* related);
     /// A click on `target`, and its activation unless a listener cancels it.
     void click(Element& target, float x, float y, int detail, int modifiers, bool trusted = true);
     void activate(Element& element, int modifiers);
@@ -374,6 +383,9 @@ private:
     /// A list box: the option `index` becomes the selected one. In a list for many options: with `toggle` only its
     /// own state changes, with `extend` all from the option chosen last to it are selected. Sends input and change.
     void selectInList(Element& select, int index, bool toggle, bool extend);
+    /// A file field: the panel of the application, then the files with input and change.
+    void chooseFiles(Element& input) override;
+    void setFiles(Element& input, std::vector<WebFile> files);
     void resetForm(Element& form);
     void setActive(Element* element, bool on);
     Element* editableField() const;
@@ -561,10 +573,12 @@ private:
     Ref<Element> hover_;
     Ref<Element> pressed_;
     Ref<Element> capture_;  ///< the element with the pointer capture
+    Ref<Element> dragOver_;  ///< the element under dragged files
     bool viewFocused_ = true;
     bool caretOn_ = true;
     std::uint64_t caretTimer_ = 0;
     bool userGesture_ = false;
+    double gestureTime_ = -1e9;  ///< the last click or key (monotonicMilliseconds); long ago: used
     float lastX_ = -1, lastY_ = -1;
     std::string hoverLink_;
     std::string toolTip_;

@@ -13,6 +13,8 @@
 #include <commctrl.h>
 #include <dxgi1_3.h>
 #include <imm.h>
+#include <ole2.h>
+#include <shellapi.h>
 #include <windowsx.h>
 
 #include <chrono>
@@ -80,6 +82,16 @@ struct WebViewPage final : ViewPage
     void paste() override { view.paste(); }
     void selectAll() override { view.selectAll(); }
     void insertText(const std::string& text) override { view.insertText(text); }
+    bool dragMove(float x, float y, int modifiers, const std::vector<std::string>& types) override { return view.dragMove(x, y, modifiers, types); }
+    void dragExit() override { view.dragExit(); }
+    void dropFiles(float x, float y, int modifiers, const std::vector<std::string>& paths) override
+    {
+        std::vector<WebFile> files;
+        for (const std::string& path : paths)
+            if (WebFile file; readFile(path, file))
+                files.push_back(std::move(file));
+        view.dropFiles(x, y, modifiers, std::move(files));
+    }
     AccessibilityNode accessibilityTree() override { return view.accessibilityTree(); }
     bool accessibilityPress(std::uint64_t id) override { return view.accessibilityPress(id); }
     bool accessibilityFocus(std::uint64_t id) override { return view.accessibilityFocus(id); }
@@ -185,6 +197,39 @@ KeyEventInfo keyInfo(WPARAM vk, LPARAM l, bool down, const std::wstring& typed)
     return info;
 }
 
+/// The files that the user drags over a view. OLE can hold it longer than the window lives: window is null then.
+class DropTarget final : public IDropTarget
+{
+public:
+    explicit DropTarget(ViewWindow* w) : window(w) {}
+    ViewWindow* window;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override
+    {
+        *out = id == IID_IUnknown || id == IID_IDropTarget ? this : nullptr;
+        if (!*out)
+            return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ULONG(++count_); }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const long left = --count_;
+        if (left == 0)
+            delete this;
+        return ULONG(left);
+    }
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data, DWORD keys, POINTL at, DWORD* effect) override;
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD keys, POINTL at, DWORD* effect) override;
+    HRESULT STDMETHODCALLTYPE DragLeave() override;
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD keys, POINTL at, DWORD* effect) override;
+
+private:
+    long count_ = 1;
+    std::vector<std::string> types_;  ///< of the files of the drag
+};
+
 class ViewWindow
 {
 public:
@@ -237,9 +282,9 @@ public:
     }
 
     LRESULT handle(UINT message, WPARAM w, LPARAM l);
+    float scale() const { return float(GetDpiForWindow(hwnd)) / 96.f; }
 
 private:
-    float scale() const { return float(GetDpiForWindow(hwnd)) / 96.f; }
 
     void sizeChanged()
     {
@@ -751,6 +796,7 @@ private:
     }
 
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+    ComPtr<DropTarget> dropTarget_;
     HWND tooltip_ = nullptr;
     bool frameScheduled_ = false, waiting_ = false, signaled_ = false, tracking_ = false;
     wchar_t highSurrogate_ = 0;
@@ -777,6 +823,9 @@ private:
 public:
     void created()
     {
+        // (It fails in an application that did not call OleInitialize: its views take no files.)
+        dropTarget_.Attach(new DropTarget(this));
+        RegisterDragDrop(hwnd, dropTarget_.Get());
         tooltip_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, CW_USEDEFAULT, CW_USEDEFAULT,
                                    CW_USEDEFAULT, CW_USEDEFAULT, hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (tooltip_) {
@@ -802,6 +851,8 @@ public:
 
     void destroyed()
     {
+        if (dropTarget_)
+            dropTarget_->window = nullptr;
         accessibility.reset();
         *alive_ = false;
         dropSwapChain();
@@ -809,9 +860,81 @@ public:
     }
 };
 
+/// The paths of the files in `data` (not of the folders).
+std::vector<std::string> pathsOf(IDataObject* data, std::vector<std::string>* types)
+{
+    std::vector<std::string> paths;
+    FORMATETC format{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    if (!data || FAILED(data->GetData(&format, &medium)))
+        return paths;
+    const HDROP drop = HDROP(medium.hGlobal);
+    const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+    for (UINT i = 0; i < count; ++i) {
+        std::wstring path(DragQueryFileW(drop, i, nullptr, 0) + 1, L'\0');
+        path.resize(DragQueryFileW(drop, i, path.data(), UINT(path.size())));
+        WebFile file;
+        if (!describeFile(narrow(path), file))
+            continue;
+        paths.push_back(narrow(path));
+        if (types)
+            types->push_back(file.type);
+    }
+    ReleaseStgMedium(&medium);
+    return paths;
+}
+
+HRESULT DropTarget::DragEnter(IDataObject* data, DWORD keys, POINTL at, DWORD* effect)
+{
+    types_.clear();
+    pathsOf(data, &types_);
+    return DragOver(keys, at, effect);
+}
+
+HRESULT DropTarget::DragOver(DWORD, POINTL at, DWORD* effect)
+{
+    bool taken = false;
+    if (window && window->page && !types_.empty() && !platform::win::runLoopBusy()) {
+        POINT p{at.x, at.y};
+        ScreenToClient(window->hwnd, &p);
+        const float s = window->scale();
+        taken = window->page->dragMove(float(p.x) / s, float(p.y) / s, modifiers(), types_);
+    }
+    *effect = !taken ? DWORD(DROPEFFECT_NONE) : *effect & DROPEFFECT_COPY ? DWORD(DROPEFFECT_COPY) : *effect & DROPEFFECT_LINK;
+    return S_OK;
+}
+
+HRESULT DropTarget::DragLeave()
+{
+    if (window && window->page && !types_.empty() && !platform::win::runLoopBusy())
+        window->page->dragExit();
+    types_.clear();
+    return S_OK;
+}
+
+HRESULT DropTarget::Drop(IDataObject* data, DWORD, POINTL at, DWORD* effect)
+{
+    const std::vector<std::string> paths = pathsOf(data, nullptr);
+    types_.clear();
+    if (!window || !window->page || paths.empty() || platform::win::runLoopBusy()) {
+        *effect = DROPEFFECT_NONE;
+        return S_OK;
+    }
+    // (Copy: the program that has the files must not delete them, as after a move.)
+    *effect &= DROPEFFECT_COPY;
+    POINT p{at.x, at.y};
+    ScreenToClient(window->hwnd, &p);
+    const float s = window->scale();
+    window->page->dropFiles(float(p.x) / s, float(p.y) / s, modifiers(), paths);
+    return S_OK;
+}
+
 LRESULT ViewWindow::handle(UINT message, WPARAM w, LPARAM l)
 {
     switch (message) {
+    case WM_DESTROY:
+        RevokeDragDrop(hwnd);
+        break;
     case WM_SIZE:
         sizeChanged();
         return 0;

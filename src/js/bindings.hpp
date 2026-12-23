@@ -48,6 +48,7 @@ enum class ConsoleLevel : std::uint8_t
 
 class Bindings;
 struct Message;
+struct WebFile;
 
 /// The state of a <video> or an <audio> element, as HTMLMediaElement shows it.
 struct MediaInfo
@@ -190,6 +191,8 @@ public:
         (void)element;
         return false;
     }
+    /// Open the panel of a file field (showPicker).
+    virtual void chooseFiles(Element& input) { (void)input; }
     /// The global is a worker's: its document is the worker's own, which nothing shows.
     virtual bool isWorker() const { return false; }
     /// An uncaught error that no error listener canceled (a worker reports it to its owner).
@@ -248,6 +251,14 @@ public:
     void setPayloadJson(Event& event, std::string_view json);
     /// Dispatch an event through the listeners. False when a listener canceled it.
     bool dispatch(EventTarget& target, Event& event);
+    /// Dispatch a DragEvent with its DataTransfer: `files` for a drop; before it (null) the page gets only the MIME types.
+    /// True: a listener took it (preventDefault, and a dropEffect that is not "none").
+    bool dispatchDrag(EventTarget& target, Event& event, const std::vector<std::string>& types, const std::vector<WebFile>* files);
+    /// The files of a file field changed: the next `input.files` is a new list.
+    void filesChanged(Element& input);
+    /// Keeps the wrapper of `element` (its listeners) while the panel of a file field is open: a script can click a field
+    /// that is in no document. Null: no more.
+    void keepElement(Element* element);
     /// The window as an event target (load, resize, popstate, ...).
     EventTarget& window();
 

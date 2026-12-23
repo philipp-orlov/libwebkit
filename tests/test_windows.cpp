@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -15,6 +16,7 @@
 #include <http/server.hpp>  // (before windows.h, which has the old sockets)
 #include <windows.h>
 #include <ole2.h>
+#include <shlobj.h>
 #include <uiautomation.h>
 #include <wrl/client.h>
 
@@ -796,5 +798,54 @@ int main()
     CHECK_EQ(evalField("f.selectionStart + ',' + f.selectionEnd"), "\"4,9\"");
     key("Home", ModifierControl);
     CHECK_EQ(evalField("f.selectionStart + ',' + f.selectionEnd"), "\"0,0\"");
+
+    // A drag of a file from another program, as OLE gives it to the window.
+    {
+        using Microsoft::WRL::ComPtr;
+        CHECK(SUCCEEDED(OleInitialize(nullptr)));
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / L"webkit drop \xe9.pdf";
+        std::ofstream(path, std::ios::binary) << "%PDF-1.4";
+        ComPtr<IShellItem> item;
+        ComPtr<IDataObject> data;
+        CHECK(SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(item.GetAddressOf()))));
+        CHECK(item && SUCCEEDED(item->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(data.GetAddressOf()))));
+        HWND parent = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 300, 100, nullptr, nullptr, nullptr, nullptr);
+        WebView view(cfg);
+        Done done;
+        view.navigationDelegate = &done;
+        view.setFrame(300, 100);
+        HWND window = static_cast<HWND>(view.nativeView());
+        SetParent(window, parent);
+        view.loadHTMLString("<style>body { margin: 0 }</style><div id=d style='height: 30px'></div><script>var out = '';"
+                            "d.ondragover = (e) => e.preventDefault();"
+                            "d.ondrop = (e) => { const f = e.dataTransfer.files[0]; out = f.name.length + f.name.slice(-4) + ' ' + f.type + ' ' + f.size; };</script>",
+                            "about:blank");
+        runUntil(win.runLoop(), [&] { return done.finished; });
+        // (The property where OLE keeps the target of a window.)
+        auto* target = static_cast<IDropTarget*>(GetPropW(window, L"OleDropTargetInterface"));
+        CHECK(target != nullptr);
+        if (target && data) {
+            POINT in{5, 5}, below{5, 95};
+            ClientToScreen(window, &in);
+            ClientToScreen(window, &below);
+            DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+            target->DragEnter(data.Get(), MK_LBUTTON, POINTL{below.x, below.y}, &effect);
+            CHECK(effect == DROPEFFECT_NONE);
+            effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+            target->DragOver(MK_LBUTTON, POINTL{in.x, in.y}, &effect);
+            CHECK(effect == DROPEFFECT_COPY);
+            effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+            target->Drop(data.Get(), 0, POINTL{in.x, in.y}, &effect);
+            CHECK(effect == DROPEFFECT_COPY);
+            std::string out;
+            view.evaluateJavaScript("out", [&](const std::string& result, const Error*) { out = result; });
+            runUntil(win.runLoop(), [&] { return !out.empty(); });
+            CHECK_EQ(out, "\"17.pdf application/pdf 8\"");
+        }
+        std::error_code bad;
+        std::filesystem::remove(path, bad);
+        DestroyWindow(parent);
+        OleUninitialize();
+    }
     return check::finish("windows");
 }

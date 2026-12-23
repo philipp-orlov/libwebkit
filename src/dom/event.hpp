@@ -35,6 +35,7 @@ enum class EventInterface : std::uint8_t
     AnimationEvent,
     ToggleEvent,
     CompositionEvent,
+    DragEvent,
 };
 
 enum EventPhase : std::uint8_t
@@ -108,7 +109,7 @@ struct Event
     double loaded = 0, total = 0;
 
     // A script value carried by the event (CustomEvent.detail, PopStateEvent.state, MessageEvent.data,
-    // ErrorEvent.error, PromiseRejectionEvent.reason), held by the event's wrapper.
+    // ErrorEvent.error, PromiseRejectionEvent.reason, DragEvent.dataTransfer), held by the event's wrapper.
     const void* payload = nullptr;
     std::uint8_t payloadType = 0;
     std::uint32_t payloadPlace = 0;

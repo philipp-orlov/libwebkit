@@ -969,6 +969,8 @@ int main()
         CHECK_EQ(hf.run("const pf = document.getElementById('f'); pf.style.cssFloat = 'left';"
                         " console.log(pf.style.float, pf.style.cssFloat, getComputedStyle(pf).cssFloat, pf.getAttribute('style'))"),
                  "left left left float: left;");
+        // A custom property takes a number.
+        CHECK_EQ(hf.run("pf.style.setProperty('--ar', 1.5); console.log(pf.style.getPropertyValue('--ar'))"), "1.5");
         // A blob: URL of the page's origin serves the bytes of its Blob until it is revoked.
         Host hb("<body>");
         hb.run("window.bu = URL.createObjectURL(new Blob(['h\u00e9'], { type: 'text/plain;charset=utf-8' }));"

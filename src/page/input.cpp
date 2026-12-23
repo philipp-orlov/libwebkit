@@ -230,15 +230,27 @@ bool Page::dispatchMouse(Element* target, const char* type, float x, float y, in
 {
     if (!target || !bindings_)
         return true;
+    const Ref<Event> ev = mouseEvent(*target, type, x, y, button, buttons, detail, modifiers, related, trusted);
+    const bool notCanceled = bindings_->dispatch(*target, *ev);
+    if (bindings_)
+        bindings_->runMicrotasks();
+    return notCanceled;
+}
+
+Ref<Event> Page::mouseEvent(Element& target, const char* type, float x, float y, int button, int buttons, int detail, int modifiers,
+                            Element* related, bool trusted)
+{
     const std::string_view t(type);
     const bool pointer = t.rfind("pointer", 0) == 0;
     const bool wheelEvent = t == "wheel";
+    const bool drag = t == "drop" || t.rfind("drag", 0) == 0;
     Ref<Event> ev(new Event(doc_->atoms().intern(type), pointer      ? EventInterface::PointerEvent
                                                          : wheelEvent ? EventInterface::WheelEvent
+                                                         : drag       ? EventInterface::DragEvent
                                                                       : EventInterface::MouseEvent));
     const bool boundary = t == "mouseenter" || t == "mouseleave" || t == "pointerenter" || t == "pointerleave";
     ev->bubbles = !boundary;
-    ev->cancelable = !boundary && t != "pointermove";
+    ev->cancelable = !boundary && t != "pointermove" && t != "dragleave";
     ev->composed = true;
     ev->isTrusted = trusted;
     ev->timeStamp = monotonicMilliseconds();
@@ -251,7 +263,7 @@ bool Page::dispatchMouse(Element* target, const char* type, float x, float y, in
     ev->movementX = lastX_ < 0 ? 0 : x - lastX_;
     ev->movementY = lastY_ < 0 ? 0 : y - lastY_;
     Rect r;
-    if (elementRect(*target, r)) {
+    if (elementRect(target, r)) {
         ev->offsetX = x + pageScrollX - r.x;
         ev->offsetY = y + pageScrollY - r.y;
     }
@@ -263,10 +275,7 @@ bool Page::dispatchMouse(Element* target, const char* type, float x, float y, in
     ev->altKey = modifiers & ModifierAlt;
     ev->metaKey = modifiers & ModifierMeta;
     ev->relatedTarget = related;
-    const bool notCanceled = bindings_->dispatch(*target, *ev);
-    if (bindings_)
-        bindings_->runMicrotasks();
-    return notCanceled;
+    return ev;
 }
 
 void Page::setHover(Element* element)
@@ -653,6 +662,7 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         return;
     const std::uint64_t gen = generation_;
     userGesture_ = true;
+    gestureTime_ = monotonicMilliseconds();
     pressed_ = e;
     const int b = int(button);
     const bool go = dispatchMouse(e.get(), "pointerdown", cx, cy, b, 1 << b, 0, modifiers) &&
@@ -812,6 +822,7 @@ void Page::mouseUp(float x, float y, MouseButton button, int clickCount, int mod
     Ref<Element> e = elementAt(cx, cy);
     const std::uint64_t gen = generation_;
     userGesture_ = true;
+    gestureTime_ = monotonicMilliseconds();
     const int b = int(button);
     // The release goes to the element with the pointer capture, and ends the capture.
     Ref<Element> released(capture_ && capture_->isConnected() ? capture_.get() : e.get());
@@ -999,6 +1010,8 @@ void Page::activate(Element& element, int modifiers)
                     }
                 return;
             }
+            if (type == "file")
+                chooseFiles(*e);
             return;
         }
         if (e->hasTag(names::button)) {
@@ -1088,6 +1101,141 @@ void Page::chooseOption(Element& select)
     });
 }
 
+void Page::chooseFiles(Element& input)
+{
+    // As in the other browsers: only soon after a click or a key of the user, and once for each.
+    if (!view_.uiDelegate || monotonicMilliseconds() - gestureTime_ > 5000) {
+        consoleMessage(ConsoleLevel::Warning, "A file field opens its panel only after a click or a key of the user.");
+        return;
+    }
+    gestureTime_ = -1e9;
+    Ref<Element> keep(&input);
+    auto alive = alive_;
+    const std::uint64_t gen = generation_;
+    bindings_->keepElement(&input);
+    view_.uiDelegate->runOpenPanel(view_, std::string(input.attribute(doc_->atoms().intern("accept"))), input.hasAttribute(names::multiple),
+                                   [this, alive, gen, keep](std::vector<WebFile> files) {
+                                       if (!*alive || gen != generation_)
+                                           return;
+                                       if (files.empty()) {
+                                           Ref<Event> ev(new Event(doc_->atoms().intern("cancel")));
+                                           ev->bubbles = ev->isTrusted = true;
+                                           bindings_->dispatch(*keep, *ev);
+                                       } else {
+                                           setFiles(*keep, std::move(files));
+                                       }
+                                       if (gen == generation_)
+                                           bindings_->keepElement(nullptr);
+                                   });
+}
+
+void Page::setFiles(Element& input, std::vector<WebFile> files)
+{
+    if (files.size() > 1 && !input.hasAttribute(names::multiple))
+        files.resize(1);
+    input.rare().files = std::make_shared<const std::vector<WebFile>>(std::move(files));
+    bindings_->filesChanged(input);
+    input.document().stateChanged(input);
+    const std::uint64_t gen = generation_;
+    fireInput(input, "", std::string());
+    if (gen == generation_)
+        fireChange(input);
+}
+
+namespace {
+
+/// A file field that takes a drop itself.
+bool takesFiles(const Element& e)
+{
+    return e.isHtml() && e.hasTag(names::input) && equalsIgnoringCase(e.attribute(names::type), "file") && !isDisabled(e);
+}
+
+}  // namespace
+
+bool Page::dispatchDrag(Element& target, const char* type, float x, float y, int modifiers, const std::vector<std::string>& types,
+                        const std::vector<WebFile>* files, Element* related)
+{
+    if (!bindings_)
+        return false;
+    const Ref<Event> ev = mouseEvent(target, type, x, y, 0, files ? 0 : 1, 0, modifiers, related, true);
+    const bool taken = bindings_->dispatchDrag(target, *ev, types, files);
+    if (bindings_)
+        bindings_->runMicrotasks();
+    return taken;
+}
+
+bool Page::dragMove(float x, float y, int modifiers, const std::vector<std::string>& types)
+{
+    if (!doc_)
+        return false;
+    const float cx = x / zoom, cy = y / zoom;
+    Ref<Element> e(elementAt(cx, cy));
+    if (!e)
+        e = doc_->body() ? doc_->body() : doc_->documentElement();
+    if (!e)
+        return false;
+    float fx, fy;
+    Page* frame = frameAt(e.get(), cx, cy, fx, fy);
+    if (dragFrame_ && dragFrame_ != frame)
+        dragFrame_->dragExit();
+    dragFrame_ = frame;
+    const std::uint64_t gen = generation_;
+    if (dragOver_.get() != e.get()) {
+        const Ref<Element> old = dragOver_;
+        dragOver_ = e;
+        dispatchDrag(*e, "dragenter", cx, cy, modifiers, types, nullptr, old.get());
+        if (gen == generation_ && old && old->isConnected())
+            dispatchDrag(*old, "dragleave", cx, cy, modifiers, types, nullptr, e.get());
+        if (gen != generation_)
+            return false;
+    }
+    if (frame) {
+        Page* still = frameOf(*e);
+        return still && still->dragMove(fx, fy, modifiers, types);
+    }
+    const bool taken = dispatchDrag(*e, "dragover", cx, cy, modifiers, types, nullptr, nullptr);
+    return gen == generation_ && (taken || takesFiles(*e));
+}
+
+void Page::dragExit()
+{
+    if (Page* frame = std::exchange(dragFrame_, nullptr))
+        frame->dragExit();
+    const Ref<Element> old = dragOver_;
+    dragOver_.reset();
+    if (doc_ && old && old->isConnected())
+        dispatchDrag(*old, "dragleave", lastX_, lastY_, 0, {}, nullptr, nullptr);
+}
+
+void Page::dropFiles(float x, float y, int modifiers, std::vector<WebFile> files)
+{
+    std::vector<std::string> types;
+    for (const WebFile& f : files)
+        types.push_back(f.type);
+    if (files.empty() || !dragMove(x, y, modifiers, types)) {
+        dragExit();
+        return;
+    }
+    const float cx = x / zoom, cy = y / zoom;
+    float fx, fy;
+    const Ref<Element> target = dragOver_;
+    dragOver_.reset();
+    if (Page* frame = std::exchange(dragFrame_, nullptr)) {
+        if (framePoint(*frame, cx, cy, fx, fy))
+            frame->dropFiles(fx, fy, modifiers, std::move(files));
+        return;
+    }
+    if (!target)
+        return;
+    const std::uint64_t gen = generation_;
+    userGesture_ = true;
+    gestureTime_ = monotonicMilliseconds();
+    const bool taken = dispatchDrag(*target, "drop", cx, cy, modifiers, types, &files, nullptr);
+    if (gen == generation_ && !taken && takesFiles(*target))
+        setFiles(*target, std::move(files));
+    userGesture_ = false;
+}
+
 void Page::selectInList(Element& select, int index, bool toggle, bool extend)
 {
     Ref<Element> keep(&select);
@@ -1154,6 +1302,10 @@ void Page::resetForm(Element& form)
             r->checkedDirty = false;
             r->selectedIndex = -1;
             r->caret = r->selectionStart = r->selectionEnd = 0;
+            if (r->files) {
+                r->files.reset();
+                bindings_->filesChanged(*e);
+            }
             if (e->hasTag(names::select))
                 for (Element* o : selectOptions(*e))
                     if (ElementRare* state = o->rareIfExists())
@@ -1389,6 +1541,7 @@ bool Page::keyDown(const KeyEventInfo& key)
     Ref<Element> keep(target);
     const std::uint64_t gen = generation_;
     userGesture_ = true;
+    gestureTime_ = monotonicMilliseconds();
     auto make = [&](Atom type) {
         Ref<Event> ev(new Event(type, EventInterface::KeyboardEvent));
         ev->bubbles = ev->cancelable = ev->composed = ev->isTrusted = true;

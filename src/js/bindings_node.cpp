@@ -26,6 +26,7 @@
 #include "style/style.hpp"
 #include "svg/svg.hpp"
 #include "webkit/platform.hpp"
+#include "webkit/webkit.hpp"
 
 namespace webkit {
 
@@ -1385,7 +1386,8 @@ void Bindings::Impl::installNodes()
                 throwDom("NoModificationAllowedError", "The computed style cannot be changed.");
             Element* e = static_cast<Element*>(r.element.get());
             std::string value = v.isNull() ? std::string() : v.toString();
-            if (v.isNumber() && name.find("opacity") == std::string::npos && name != "z-index" && name != "flex-grow" &&
+            // (A custom property takes any value: its number is its text.)
+            if (v.isNumber() && name.compare(0, 2, "--") != 0 && name.find("opacity") == std::string::npos && name != "z-index" && name != "flex-grow" &&
                 name != "flex-shrink" && name != "order" && name != "line-height" && name != "font-weight" && value != "0")
                 return;  // a number without a unit is no length
             if (trimSpace(value).empty())
@@ -2221,16 +2223,17 @@ void Bindings::Impl::installNodes()
                 std::vector<Node*> nodes(out.begin(), out.end());
                 return nodeList(nodes);
             });
-            accessor(pr, "validity", [valid, missing, elementThis, valueOf](CallInfo& c) {
-                Element& e = elementThis(c);
-                return e.hasAttribute(names::required) && valueOf(e).empty() ? missing : valid;
-            });
+            const auto isMissing = [valueOf, inputType](Element& e) {
+                if (e.hasTag(names::input) && inputType(e) == "file") {
+                    const ElementRare* r = e.rareIfExists();
+                    return e.hasAttribute(names::required) && (!r || !r->files || r->files->empty());
+                }
+                return e.hasAttribute(names::required) && valueOf(e).empty();
+            };
+            accessor(pr, "validity", [valid, missing, elementThis, isMissing](CallInfo& c) { return isMissing(elementThis(c)) ? missing : valid; });
             accessor(pr, "validationMessage", [this](CallInfo&) { return str(""); });
             accessor(pr, "willValidate", [](CallInfo&) { return Value(true); });
-            method(pr, "checkValidity", [elementThis, valueOf](CallInfo& c) {
-                Element& e = elementThis(c);
-                return Value(!(e.hasAttribute(names::required) && valueOf(e).empty()));
-            });
+            method(pr, "checkValidity", [elementThis, isMissing](CallInfo& c) { return Value(!isMissing(elementThis(c))); });
             method(pr, "reportValidity", [](CallInfo& c) { return c.thisValue().get("checkValidity").callWithThis(c.thisValue(), {}); });
             method(pr, "setCustomValidity", [](CallInfo&) { return Value::undefined(); }, 1);
         };
@@ -2333,8 +2336,10 @@ void Bindings::Impl::installNodes()
                 const std::string t = inputType(e);
                 if ((t == "checkbox" || t == "radio") && !e.hasAttribute(names::value))
                     return str("on");
-                if (t == "file")
-                    return str("");
+                if (t == "file") {
+                    const ElementRare* r = e.rareIfExists();
+                    return str(r && r->files && !r->files->empty() ? "C:\\fakepath\\" + r->files->front().name : std::string());
+                }
                 (void)isChecked;
                 std::string v = valueOf(e);
                 if (t != "text" && t != "password" && t != "search" && t != "hidden")
@@ -2342,10 +2347,16 @@ void Bindings::Impl::installNodes()
                 if (t == "range")
                     v = formatNumber(rangeState(e).value);
                 return str(v);
-            }, [elementThis, setValue, inputType](CallInfo& c) {
+            }, [this, elementThis, setValue, inputType](CallInfo& c) {
                 Element& e = elementThis(c);
                 const std::string t = inputType(e);
-                if (t == "checkbox" || t == "radio" || t == "submit" || t == "button" || t == "reset" || t == "hidden")
+                if (t == "file") {
+                    if (!c.arg(0).toString().empty())
+                        throwDom("InvalidStateError", "The value of a file field can only be set to the empty string.");
+                    e.rare().files.reset();
+                    self.filesChanged(e);
+                    e.document().stateChanged(e);
+                } else if (t == "checkbox" || t == "radio" || t == "submit" || t == "button" || t == "reset" || t == "hidden")
                     e.setAttribute(names::value, c.arg(0).toString());
                 else
                     setValue(e, c.arg(0).isNull() ? std::string() : c.arg(0).toString());
@@ -2374,10 +2385,33 @@ void Bindings::Impl::installNodes()
                          self.defineProperty("__indeterminate", Value(c.arg(0).toBool()), script::PropertyFlags::Hidden);
                          return Value::undefined();
                      });
-            accessor(input, "files", [this](CallInfo&) {
-                Value a = ctx.array();
-                a.setPrototype(fileListProto);
-                return a;
+            accessor(input, "files", [this, elementThis, inputType](CallInfo& c) {
+                Element& e = elementThis(c);
+                if (inputType(e) != "file")
+                    return Value::null();
+                Value wrapper = c.thisValue(), list = wrapper.get("__fileList");
+                if (list.isObject())
+                    return list;
+                const ElementRare* r = e.rareIfExists();
+                list = makeFileList.call({rawFiles(r && r->files ? *r->files : std::vector<WebFile>())});
+                wrapper.defineProperty("__fileList", list, script::PropertyFlags::Hidden);
+                return list;
+            }, [this, elementThis, inputType](CallInfo& c) {
+                Element& e = elementThis(c);
+                const Value list = c.arg(0);
+                if (inputType(e) != "file" || !list.isObject())
+                    return Value::undefined();
+                auto files = std::make_shared<std::vector<WebFile>>();
+                for (std::uint32_t i = 0; i < list.length(); ++i) {
+                    const Value f = list.get(i);
+                    const Value::Bytes b = f.get("__bytes").bytes();
+                    files->push_back(WebFile{f.get("name").toString(), f.get("type").toString(), f.get("lastModified").toDouble(),
+                                             std::make_shared<const std::string>(reinterpret_cast<const char*>(b.data), b.size)});
+                }
+                e.rare().files = std::move(files);
+                Value(c.thisValue()).defineProperty("__fileList", list, script::PropertyFlags::Hidden);
+                e.document().stateChanged(e);
+                return Value::undefined();
             });
             accessor(input, "list", [this, elementThis](CallInfo& c) {
                 Element& e = elementThis(c);
@@ -2399,7 +2433,12 @@ void Bindings::Impl::installNodes()
                 Value self = c.thisValue();
                 return self.get("stepUp").callWithThis(self, {Value(-(c.size() ? c.arg(0).toDouble() : 1))});
             }, 0);
-            method(input, "showPicker", [](CallInfo&) { return Value::undefined(); });
+            method(input, "showPicker", [this, elementThis, inputType](CallInfo& c) {
+                Element& e = elementThis(c);
+                if (inputType(e) == "file" && !e.hasAttribute(names::disabled))
+                    host.chooseFiles(e);
+                return Value::undefined();
+            });
         }
         {
             Value& fieldset = elementProtos[atoms.intern("__iface_HTMLFieldSetElement").data()];
@@ -2759,6 +2798,10 @@ void Bindings::Impl::installNodes()
                         r->valueDirty = r->checkedDirty = false;
                         r->value = DomString();
                         r->selectedIndex = -1;
+                        if (r->files) {
+                            r->files.reset();
+                            self.filesChanged(*e);
+                        }
                         if (e->hasTag(names::select))
                             for (Node* n = e->firstChild(); n; n = n->traverseNext(e))
                                 if (Element* o = toElement(n); o && o->hasTag(names::option) && o->rareIfExists())

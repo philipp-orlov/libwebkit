@@ -2950,6 +2950,113 @@ int main()
     }
     tlsServer.stop();
     tlsThread.join();
+    {
+        // Files: the panel of a file field, a drop, and what a page and a form do with them.
+        struct Panel final : UIDelegate
+        {
+            std::vector<WebFile> files;
+            std::string asked;
+            void runOpenPanel(WebView&, const std::string& accept, bool multiple, std::function<void(std::vector<WebFile>)> completion) override
+            {
+                asked += accept + (multiple ? " many;" : " one;");
+                completion(files);
+            }
+        } panel;
+        const auto fileOf = [](std::string name, std::string type, std::string data) {
+            return WebFile{std::move(name), std::move(type), 1000, std::make_shared<const std::string>(std::move(data))};
+        };
+        const WebFile a = fileOf("a '1'.txt", "text/plain", std::string("x\0\xff!", 4)), b = fileOf("b.pdf", "application/pdf", "%PDF");
+        WebViewConfiguration panelConfig;
+        panelConfig.platform = &platform::headlessPlatform();
+        panelConfig.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(panelConfig);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.uiDelegate = &panel;
+        view.setFrame(800, 600);
+        const std::string page = "<style>* { margin: 0; padding: 0 } body > * { position: absolute; left: 0; width: 100px; height: 20px }</style>"
+                                 "<form id=f method=post enctype=multipart/form-data action=" + base + "/submit>"
+                                 "<input type=file id=one name=one required accept='.txt'><input name=q value=1></form>"
+                                 "<input type=file id=many multiple accept='image/*,.pdf' style='top: 40px'>"
+                                 "<button id=go style='top: 80px' onclick='hidden.click()'>x</button>"
+                                 "<div id=zone style='top: 120px'><p id=inner>drop</p></div><div id=plain style='top: 160px'></div>"
+                                 "<iframe id=frame style='top: 200px; border: 0' srcdoc=\"<body style='margin: 0'><div id=z style='height: 20px'></div>"
+                                 "<script>z.ondragover = (e) => e.preventDefault(); z.ondrop = (e) => { parent.log.push('frame ' + e.dataTransfer.files[0].name); }</script>\"></iframe>"
+                                 "<script>var log = []; var hidden = document.createElement('input'); hidden.type = 'file'; hidden.multiple = true;"
+                                 "for (const e of [one, many, hidden]) for (const t of ['input', 'change', 'cancel'])"
+                                 " e.addEventListener(t, () => log.push((e.id || 'hidden') + ' ' + t + ' ' + Array.from(e.files, (x) => x.name).join('|')));"
+                                 "</script>";
+        loadAndWait(view, d, [&] { view.loadHTMLString(page, base + "/"); });
+        const auto click = [&](float x, float y) {
+            view.mouseDown(x, y);
+            view.mouseUp(x, y);
+        };
+        const auto takeLog = [&] { return eval(view, "log.splice(0).join()"); };
+        CHECK_EQ(eval(view, "[one.files instanceof FileList, one.files.length, one.files === one.files, one.value, f.elements.q.files, one.checkValidity()].join()"),
+                 std::string("\"true,0,true,,,false\""));
+        // A script without a click of the user opens no panel.
+        eval(view, "one.click(); one.showPicker(); 0");
+        CHECK_EQ(panel.asked, std::string());
+        click(5, 5);
+        CHECK_EQ(panel.asked, std::string(".txt one;"));
+        CHECK_EQ(takeLog(), std::string("\"one cancel \""));
+        panel.files = {a, b};
+        click(5, 5);
+        CHECK_EQ(takeLog(), std::string("\"one input a '1'.txt,one change a '1'.txt\""));
+        CHECK_EQ(eval(view, "[one.value === 'C:' + String.fromCharCode(92) + 'fakepath' + String.fromCharCode(92) + one.files[0].name, one.files[0].type, one.files[0].size,"
+                            " one.files[0].lastModified, one.files[0] instanceof File, one.checkValidity(), one.files === one.files].join()"),
+                 std::string("\"true,text/plain,4,1000,true,true,true\""));
+        eval(view, "one.files[0].arrayBuffer().then((x) => { log.push(new Uint8Array(x).join(' ')); }); 0");
+        CHECK(runUntil([&] { return eval(view, "log.length") == "1"; }, 2000));
+        CHECK_EQ(takeLog(), std::string("\"120 0 255 33\""));
+        click(5, 45);
+        CHECK_EQ(takeLog(), std::string("\"many input a '1'.txt|b.pdf,many change a '1'.txt|b.pdf\""));
+        // A button that clicks a field outside of the document; the same files again after value = ''.
+        click(5, 85);
+        CHECK_EQ(takeLog(), std::string("\"hidden input a '1'.txt|b.pdf,hidden change a '1'.txt|b.pdf\""));
+        CHECK_EQ(eval(view, "hidden.value = ''; hidden.files.length"), std::string("0"));
+        CHECK_EQ(eval(view, "try { hidden.value = 'x'; } catch (e) { e.name }"), std::string("\"InvalidStateError\""));
+        CHECK_EQ(panel.asked, std::string(".txt one;.txt one;image/*,.pdf many; many;"));
+        // FormData has the files; a script can give a field the files of a DataTransfer.
+        CHECK_EQ(eval(view, "var fd = new FormData(f); [fd.get('one').name, fd.get('one').size, fd.get('q')].join()"), std::string("\"a '1'.txt,4,1\""));
+        CHECK_EQ(eval(view, "var dt = new DataTransfer(); dt.items.add(new File(['abc'], 'c.txt')); dt.setData('text', 'hi');"
+                            " hidden.files = dt.files; [dt.types.join('+'), dt.getData('text/plain'), hidden.files[0].name, hidden.value.slice(-5), dt.files === dt.files].join()"),
+                 std::string("\"text/plain+Files,hi,c.txt,c.txt,true\""));
+        // A drag: no names before the drop; enter comes before leave; only an element that cancels dragover takes it.
+        eval(view, "for (const t of ['dragenter', 'dragover', 'dragleave', 'drop']) zone.addEventListener(t, (e) => { if (t !== 'dragleave') e.preventDefault();"
+                   " log.push(t + ' ' + e.target.id + ' ' + e.dataTransfer.types + ' ' + e.dataTransfer.items.length + ' ' + Array.from(e.dataTransfer.files, (x) => x.name).join('|')); }); 0");
+        const std::vector<std::string> types = {"text/plain", "application/pdf"};
+        CHECK(!view.dragMove(5, 165, 0, types));
+        CHECK_EQ(takeLog(), std::string("\"\""));
+        CHECK(view.dragMove(5, 125, 0, types));
+        CHECK_EQ(takeLog(), std::string("\"dragenter inner Files 2 ,dragover inner Files 2 \""));
+        CHECK(!view.dragMove(5, 165, 0, types));
+        CHECK_EQ(takeLog(), std::string("\"dragleave inner Files 2 \""));
+        CHECK(view.dragMove(5, 125, 0, types));
+        view.dragExit();
+        CHECK_EQ(takeLog(), std::string("\"dragenter inner Files 2 ,dragover inner Files 2 ,dragleave inner  0 \""));
+        view.dropFiles(5, 125, 0, {a, b});
+        CHECK_EQ(takeLog(), std::string("\"dragenter inner Files 2 ,dragover inner Files 2 ,drop inner Files 2 a '1'.txt|b.pdf\""));
+        view.dropFiles(5, 165, 0, {a, b});
+        CHECK_EQ(takeLog(), std::string("\"\""));
+        CHECK(view.dragMove(5, 205, 0, types));
+        view.dropFiles(5, 205, 0, {b});
+        CHECK_EQ(takeLog(), std::string("\"frame b.pdf\""));
+        // A file field takes a drop itself.
+        CHECK(view.dragMove(5, 5, 0, types));
+        view.dropFiles(5, 5, 0, {a, b});
+        CHECK_EQ(takeLog(), std::string("\"one input a '1'.txt,one change a '1'.txt\""));
+        CHECK_EQ(eval(view, "[new DragEvent('drop', {dataTransfer: dt}).dataTransfer === dt, new DragEvent('x') instanceof MouseEvent, document.createEvent('DragEvent').constructor.name, typeof __fileMakers].join()"),
+                 std::string("\"true,true,DragEvent,undefined\""));
+        // reset() lets the files go; the form sends them.
+        CHECK_EQ(eval(view, "f.reset(); one.files.length + one.value"), std::string("\"0\""));
+        panel.files = {fileOf("a \"1\".txt", "text/plain", "hello")};
+        click(5, 5);
+        loadAndWait(view, d, [&] { eval(view, "f.submit(); 0"); });
+        CHECK_EQ(eval(view, "var s = document.getElementById('body').textContent; [s.includes('name=\"one\"; filename=\"a %221%22.txt\"'),"
+                            " /Content-Type: text.plain\\s+hello\\s+--/.test(s), /name=\"q\"\\s+1\\s/.test(s)].join()"),
+                 std::string("\"true,true,true\""));
+    }
     server.stop();
     serverThread.join();
     {

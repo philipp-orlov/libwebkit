@@ -33,6 +33,54 @@ std::string removeTrackingParameters(const std::string& url)
 
 std::string siteOfHost(const std::string& host) { return registrableDomain(host); }
 
+bool describeFile(const std::string& path, WebFile& file)
+{
+    namespace fs = std::filesystem;
+    std::error_code bad;
+    const fs::path p = fs::u8path(path);
+    if (!fs::is_regular_file(p, bad))
+        return false;
+    const auto name = p.filename().u8string();
+    file.name.assign(name.begin(), name.end());
+    // (The types that a page asks for, besides those of the file: URLs.)
+    static const std::pair<const char*, const char*> types[] = {
+        {".mp4", "video/mp4"},   {".mov", "video/quicktime"}, {".webm", "video/webm"},     {".mp3", "audio/mpeg"}, {".m4a", "audio/mp4"},
+        {".wav", "audio/wav"},   {".ogg", "audio/ogg"},       {".zip", "application/zip"}, {".csv", "text/csv"},   {".md", "text/markdown"},
+        {".tif", "image/tiff"},  {".tiff", "image/tiff"},     {".heic", "image/heic"},     {".rtf", "application/rtf"},
+        {".doc", "application/msword"},
+        {".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+        {".xls", "application/vnd.ms-excel"},
+        {".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+        {".ppt", "application/vnd.ms-powerpoint"},
+        {".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+    };
+    file.type = mimeTypeForPath(file.name);
+    if (file.type == "application/octet-stream") {
+        file.type.clear();
+        const std::size_t dot = file.name.rfind('.');
+        const std::string extension = dot == std::string::npos ? std::string() : asciiLower(file.name.substr(dot));
+        for (const auto& t : types)
+            if (extension == t.first)
+                file.type = t.second;
+    }
+    // (The clock of the files has another start on each system.)
+    const auto age = fs::file_time_type::clock::now() - fs::last_write_time(p, bad);
+    const auto time = std::chrono::system_clock::now().time_since_epoch() - age;
+    file.lastModified = bad ? 0 : double(std::chrono::duration_cast<std::chrono::milliseconds>(time).count());
+    return true;
+}
+
+bool readFile(const std::string& path, WebFile& file)
+{
+    if (!describeFile(path, file))
+        return false;
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+    if (!in)
+        return false;
+    file.data = std::make_shared<const std::string>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+
 // ------------------------------------------------------------------------------------- back-forward list ---
 
 const BackForwardListItem* BackForwardList::itemAtIndex(int index) const
@@ -602,6 +650,9 @@ void WebView::scrollWheel(float x, float y, float dx, float dy, int modifiers) {
 bool WebView::keyDown(const KeyEventInfo& key) { return page_->keyDown(key); }
 void WebView::keyUp(const KeyEventInfo& key) { page_->keyUp(key); }
 void WebView::insertText(const std::string& text) { page_->insertText(text); }
+bool WebView::dragMove(float x, float y, int modifiers, const std::vector<std::string>& types) { return page_->dragMove(x, y, modifiers, types); }
+void WebView::dragExit() { page_->dragExit(); }
+void WebView::dropFiles(float x, float y, int modifiers, std::vector<WebFile> files) { page_->dropFiles(x, y, modifiers, std::move(files)); }
 void WebView::setFocused(bool focused) { page_->setViewFocused(focused); }
 bool WebView::hasEditableFocus() const { return page_->editableFocus(); }
 void WebView::copy() { page_->copy(); }

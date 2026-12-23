@@ -660,6 +660,7 @@ void Page::tearDown()
     hover_.reset();
     pressed_.reset();
     capture_.reset();
+    dragOver_.reset();
     // The loads the scripts started (a fetch of the unload handlers too): their callbacks hold values of the context.
     loader_.cancelAll(provisional_);
     // The bindings go before the document: their wrappers hold its nodes.
@@ -1910,6 +1911,8 @@ void Page::stateChanged(Element& element)
     // The element and its siblings can match other selectors now.
     ++doc_->version;
     restyleBelow(toElement(parentOrHost(element)));
+    if (element.hasTag(names::input) && equalsIgnoringCase(element.attribute(names::type), "file"))
+        ++layoutEpoch_;  // (the name of its file is in the boxes)
     invalidate();
 }
 
@@ -2288,7 +2291,14 @@ void Page::submitForm(Element& form, Element* submitter)
     const std::string enctype = asciiLower(attr("formenctype", names::enctype));
     const std::string targetName = attr("formtarget", names::target);
 
-    std::vector<std::pair<std::string, std::string>> entries;
+    struct Entry
+    {
+        Entry(std::string n, std::string v, const WebFile* f = nullptr) : first(std::move(n)), second(std::move(v)), file(f) {}
+        std::string first, second;
+        const WebFile* file;  ///< a file: `second` is its name
+    };
+    const WebFile noFile;
+    std::vector<Entry> entries;
     for (Element* e : formControls(form)) {
         if (e->hasAttribute(names::disabled))
             continue;
@@ -2320,8 +2330,17 @@ void Page::submitForm(Element& form, Element* submitter)
             entries.emplace_back(name, controlValueOf(*e));
             continue;
         }
-        if (name.empty() || type == "file")
+        if (name.empty())
             continue;
+        if (type == "file") {
+            const ElementRare* r = e->rareIfExists();
+            if (r && r->files)
+                for (const WebFile& f : *r->files)
+                    entries.emplace_back(name, f.name, &f);
+            if (!r || !r->files || r->files->empty())
+                entries.emplace_back(name, std::string(), &noFile);
+            continue;
+        }
         if (type == "checkbox" || type == "radio") {
             if (isChecked(*e))
                 entries.emplace_back(name, e->hasAttribute(names::value) ? std::string(e->attribute(names::value)) : std::string("on"));
@@ -2346,8 +2365,24 @@ void Page::submitForm(Element& form, Element* submitter)
         request.httpMethod = "POST";
         if (enctype == "multipart/form-data") {
             const std::string boundary = "----WebKitFormBoundary" + std::to_string(std::uint64_t(monotonicMilliseconds() * 1000));
-            for (const auto& kv : entries)
-                request.httpBody += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + kv.first + "\"\r\n\r\n" + kv.second + "\r\n";
+            const auto quoted = [](const std::string& s) {
+                std::string out;
+                for (char c : s)
+                    out += c == '"' ? std::string("%22") : c == '\r' ? std::string("%0D") : c == '\n' ? std::string("%0A") : std::string(1, c);
+                return out;
+            };
+            for (const auto& kv : entries) {
+                request.httpBody += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + (kv.file ? quoted(kv.first) : kv.first) + "\"";
+                if (kv.file)
+                    request.httpBody += "; filename=\"" + quoted(kv.second) + "\"\r\nContent-Type: " +
+                                        (kv.file->type.empty() ? std::string("application/octet-stream") : kv.file->type);
+                request.httpBody += "\r\n\r\n";
+                if (!kv.file)
+                    request.httpBody += kv.second;
+                else if (kv.file->data)
+                    request.httpBody += *kv.file->data;
+                request.httpBody += "\r\n";
+            }
             request.httpBody += "--" + boundary + "--\r\n";
             request.headers.emplace_back("Content-Type", "multipart/form-data; boundary=" + boundary);
         } else if (enctype == "text/plain") {
@@ -3242,6 +3277,8 @@ void Page::dropFrames(bool all)
                 mouseFrame_ = nullptr;
             if (hoverFrame_ == it->page.get())
                 hoverFrame_ = nullptr;
+            if (dragFrame_ == it->page.get())
+                dragFrame_ = nullptr;
             droppedFrames_.push_back(std::move(it->page));
             it = frames_.erase(it);
             dropped = true;

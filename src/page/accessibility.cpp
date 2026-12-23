@@ -340,6 +340,7 @@ bool Page::accessibilityPress(std::uint64_t id)
     Rect r;
     elementRect(*e, r);
     userGesture_ = true;
+    gestureTime_ = monotonicMilliseconds();
     click(*e, r.x + r.w / 2 - pageScrollX, r.y + r.h / 2 - pageScrollY, 1, 0, true);
     userGesture_ = false;
     return true;

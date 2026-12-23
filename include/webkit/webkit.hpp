@@ -54,6 +54,15 @@ struct URLResponse
     std::vector<std::pair<std::string, std::string>> headers;
 };
 
+/// A file that the user gives to a page: from the panel of a file field (UIDelegate::runOpenPanel), or dropped on the view.
+struct WebFile
+{
+    std::string name;         ///< without the folder
+    std::string type;         ///< the MIME type; empty: not known
+    double lastModified = 0;  ///< in milliseconds since 1970
+    std::shared_ptr<const std::string> data;
+};
+
 struct Error
 {
     int code = 0;  ///< see the ErrorCode constants
@@ -202,6 +211,14 @@ public:
                                std::function<void(int)> completion)
     {
         completion(-1);
+    }
+    /// A file field was clicked: let the user choose a file, or some (`multiple`), and call `completion` with them (readFile),
+    /// now or later. `accept`: the attribute of the field ("image/*,.pdf"). No files: the user canceled.
+    virtual void runOpenPanel(WebView&, const std::string& accept, bool multiple, std::function<void(std::vector<WebFile>)> completion)
+    {
+        (void)accept;
+        (void)multiple;
+        completion({});
     }
     /// WebView::isPlayingAudio() changed.
     virtual void playingAudioChanged(WebView&, bool playing) {}
@@ -713,6 +730,15 @@ public:
     virtual void selectAll() = 0;
     /// Text of an input method. (Windows; the view of macOS sends it as keys.)
     virtual void insertText(const std::string& text) { (void)text; }
+    /// Files are dragged over the view (WebView::dragMove): true when the page takes them. (Windows.)
+    virtual bool dragMove(float x, float y, int modifiers, const std::vector<std::string>& types)
+    {
+        (void)x, (void)y, (void)modifiers, (void)types;
+        return false;
+    }
+    virtual void dragExit() {}
+    /// The files `paths` were dropped.
+    virtual void dropFiles(float x, float y, int modifiers, const std::vector<std::string>& paths) { (void)x, (void)y, (void)modifiers, (void)paths; }
     virtual AccessibilityNode accessibilityTree() = 0;
     virtual bool accessibilityPress(std::uint64_t id) = 0;
     virtual bool accessibilityFocus(std::uint64_t id) = 0;
@@ -839,6 +865,12 @@ public:
     void keyUp(const KeyEventInfo& key);
     /// Text from an input method (IME): typed into the focused field.
     void insertText(const std::string& text);
+    /// The user drags files with these MIME types over the view (the page does not get their names before the drop). True:
+    /// the page takes a drop here.
+    bool dragMove(float x, float y, int modifiers, const std::vector<std::string>& types);
+    void dragExit();
+    /// The user dropped the files.
+    void dropFiles(float x, float y, int modifiers, std::vector<WebFile> files);
     void setFocused(bool focused);
     bool hasEditableFocus() const;
     /// Edit commands of the application's menu.
@@ -890,6 +922,10 @@ std::string removeTrackingParameters(const std::string& url);
 /// The site of a host: its registrable domain by the Public Suffix List ("www.example.co.uk" gives "example.co.uk"), as
 /// WebViewConfiguration::trackerBlockingExceptions has it.
 std::string siteOfHost(const std::string& host);
+/// The name, the type and the time of the file at `path` (UTF-8), without its data. False: no file (a folder too).
+bool describeFile(const std::string& path, WebFile& file);
+/// The same with its data.
+bool readFile(const std::string& path, WebFile& file);
 
 /// The version of the library ("0.1.0").
 const char* version();

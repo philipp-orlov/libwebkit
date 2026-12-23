@@ -17,6 +17,7 @@
 #include "layout/layout.hpp"
 #include "page/image_resource.hpp"
 #include "style/resolver.hpp"
+#include "webkit/webkit.hpp"
 
 namespace webkit {
 
@@ -569,7 +570,10 @@ private:
         if (button)
             return b;  // its children are its content
         if (c == Control::Button && asciiLower(inputType(e)) == "file") {
-            // A file field: a button, then the name of the chosen file (the page cannot choose one yet).
+            // A file field: a button, then the name of the chosen file, or the count of the files.
+            const ElementRare* chosen = e.rareIfExists();
+            const std::size_t count = chosen && chosen->files ? chosen->files->size() : 0;
+            const std::string files = count == 0 ? "no file selected" : count == 1 ? chosen->files->front().name : std::to_string(count) + " files";
             b->control = Control::None;
             ComputedStyle* bs = anonymousStyle(ctx_, *s, Display::InlineBlock);
             bs->whiteSpace = WhiteSpace::Pre;
@@ -587,7 +591,7 @@ private:
             inner->bfcRoot = true;
             ComputedStyle* ts = anonymousStyle(ctx_, *bs, Display::Inline);
             for (LayoutBox* parent : {inner, b}) {
-                const std::string_view label = parent == inner ? "Choose File" : "no file selected";
+                const std::string_view label = parent != inner ? std::string_view(files) : e.hasAttribute(names::multiple) ? "Choose Files" : "Choose File";
                 LayoutBox* t = newBox(ctx_, BoxKind::Text, ts, nullptr);
                 t->anonymous = true;
                 t->text = copyText(ctx_, label);

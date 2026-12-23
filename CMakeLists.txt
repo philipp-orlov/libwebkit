@@ -182,7 +182,7 @@ if(APPLE)
 elseif(WIN32)
     find_package(ZLIB REQUIRED)
     target_link_libraries(webkit PRIVATE ZLIB::ZLIB)
-    target_link_libraries(webkit PUBLIC d2d1 d3d11 dxgi dxguid dwrite windowscodecs ole32 oleaut32 user32 comctl32 imm32 mfuuid
+    target_link_libraries(webkit PUBLIC d2d1 d3d11 dxgi dxguid dwrite windowscodecs ole32 oleaut32 shell32 user32 comctl32 imm32 mfuuid
         uiautomationcore)
 endif()
 

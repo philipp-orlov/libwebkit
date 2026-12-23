@@ -1460,6 +1460,12 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             host.loader().removeBlob(c.arg(0).toString());
             return Value::undefined();
         }, 1);
+        // The functions of the prelude that make a FileList and a DataTransfer from native files.
+        method(g, "__fileMakers", [this](CallInfo& c) {
+            makeFileList = c.arg(0);
+            makeDataTransfer = c.arg(1);
+            return Value::undefined();
+        }, 2);
         method(g, "__abort", [this](CallInfo& c) {
             host.loader().cancel(std::uint64_t(c.arg(0).toDouble()));
             return Value::undefined();

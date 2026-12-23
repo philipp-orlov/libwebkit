@@ -18,6 +18,7 @@ namespace platform {
 class Image;
 }
 struct ImageResource;
+struct WebFile;
 
 struct ElementRare
 {
@@ -45,6 +46,9 @@ struct ElementRare
     const ComputedStyle* barThumbStyle = nullptr;
     const ComputedStyle* barTrackStyle = nullptr;
     const ComputedStyle* barCornerStyle = nullptr;
+
+    /// <input type=file>: the files that the user chose, or a script set; null: none.
+    std::shared_ptr<const std::vector<WebFile>> files;
 
     // <video>: the frame to draw (null: its poster), and the size of the video when it is known.
     std::shared_ptr<platform::Image> videoFrame;

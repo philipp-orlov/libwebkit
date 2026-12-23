@@ -136,6 +136,9 @@ struct Bindings::Impl
     std::unordered_map<const void*, Value> svgElementProtos;  ///< the same for SVG elements
     Value domImplementation;  ///< document.implementation
     std::vector<Value> eventProtos;                        ///< by EventInterface
+    Value makeFileList, makeDataTransfer;  ///< functions of the prelude: from native files
+    Value rawFiles(const std::vector<WebFile>& files);  ///< what they take: [name, type, lastModified, bytes] for each
+    Value keptElement;                                  ///< see keepElement
     Value eventCtors;  ///< the constructors of the event interfaces by name, for document.createEvent
 
     ScriptTarget* windowTarget = nullptr;

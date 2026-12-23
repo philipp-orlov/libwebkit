@@ -1012,7 +1012,12 @@ class FormData {
                 if (!el.name || el.disabled) continue;
                 const type = (el.type || '').toLowerCase();
                 if ((type === 'checkbox' || type === 'radio') && !el.checked) continue;
-                if (type === 'submit' || type === 'button' || type === 'reset' || type === 'image' || type === 'file') continue;
+                if (type === 'submit' || type === 'button' || type === 'reset' || type === 'image') continue;
+                if (type === 'file') {
+                    for (const f of el.files) this.append(el.name, f);
+                    if (!el.files.length) this.append(el.name, new File([], '', { type: 'application/octet-stream' }));
+                    continue;
+                }
                 if (el.tagName === 'SELECT') {
                     for (const o of el.options) if (o.selected) this.append(el.name, o.value);
                     continue;
@@ -1078,6 +1083,110 @@ hidden(HTMLCanvasElement.prototype, 'toBlob', function toBlob(callback, type, qu
 define('File', File);
 define('FileReader', FileReader);
 define('FormData', FormData);
+// The files that the user gives to the page (a file field, a drop): native code has [name, type, lastModified, bytes]
+// for each.
+{
+    const makeList = (files) => Object.setPrototypeOf(files, FileList.prototype);
+    const makeFile = ([name, type, lastModified, bytes]) => {
+        const f = new File([], name, { type, lastModified });
+        f.__bytes = new Uint8Array(bytes);
+        return f;
+    };
+    let Transfer, Item;
+    const load = lazy(['DataTransfer', 'DataTransferItem', 'DataTransferItemList'], () => {
+        // An item with the data null: before the drop, a page gets only the types.
+        Item = class DataTransferItem {
+            constructor(kind, type, data) { hidden(this, '__kind', kind); hidden(this, '__type', type); hidden(this, '__data', data); }
+            get kind() { return this.__kind; }
+            get type() { return this.__type; }
+            getAsFile() { return this.__kind === 'file' ? this.__data : null; }
+            getAsString(callback) {
+                if (this.__kind === 'string' && typeof callback === 'function') setTimeout(() => callback(this.__data), 0);
+            }
+        };
+        const formatOf = (format) => {
+            format = String(format).toLowerCase();
+            return format === 'text' ? 'text/plain' : format === 'url' ? 'text/uri-list' : format;
+        };
+        const noItem = (list) => { list.__files = null; };
+        class DataTransferItemList {
+            constructor() { hidden(this, '__items', []); hidden(this, '__files', null); }
+            get length() { return this.__items.length; }
+            add(data, type) {
+                const item = data instanceof File ? new Item('file', data.type, data) : new Item('string', formatOf(type), String(data));
+                if (item.kind === 'string' && this.__items.some((x) => x.kind === 'string' && x.type === item.type))
+                    throw new DOMException('An item with this type already exists.', 'NotSupportedError');
+                this[this.__items.length] = item;
+                this.__items.push(item);
+                noItem(this);
+                return item;
+            }
+            remove(index) {
+                if (!(index in this.__items)) return;
+                this.__items.splice(index, 1);
+                for (let i = 0; i < this.__items.length; ++i) this[i] = this.__items[i];
+                delete this[this.__items.length];
+                noItem(this);
+            }
+            clear() { while (this.length) this.remove(this.length - 1); }
+            [Symbol.iterator]() { return this.__items[Symbol.iterator](); }
+        }
+        Transfer = class DataTransfer {
+            constructor() {
+                hidden(this, '__items', new DataTransferItemList());
+                hidden(this, '__effect', 'none');
+                hidden(this, '__allowed', 'none');
+            }
+            get dropEffect() { return this.__effect; }
+            set dropEffect(value) { if (['none', 'copy', 'link', 'move'].includes(value)) this.__effect = value; }
+            get effectAllowed() { return this.__allowed; }
+            set effectAllowed(value) {
+                if (['none', 'copy', 'copyLink', 'copyMove', 'link', 'linkMove', 'move', 'all', 'uninitialized'].includes(value)) this.__allowed = value;
+            }
+            get items() { return this.__items; }
+            get types() {
+                const types = [];
+                for (const item of this.__items) if (item.kind === 'string') types.push(item.type);
+                for (const item of this.__items) if (item.kind === 'file') { types.push('Files'); break; }
+                return Object.freeze(types);
+            }
+            get files() {
+                return this.__items.__files ??= makeList(Array.from(this.__items).filter((x) => x.kind === 'file' && x.__data).map((x) => x.__data));
+            }
+            getData(format) {
+                format = formatOf(format);
+                const item = Array.from(this.__items).find((x) => x.kind === 'string' && x.type === format);
+                return item ? item.__data : '';
+            }
+            setData(format, data) { this.clearData(format); this.__items.add(data, format); }
+            clearData(format) {
+                for (let i = this.__items.length - 1; i >= 0; --i) {
+                    const item = this.__items[i];
+                    if (item.kind === 'string' && (format === undefined || item.type === formatOf(format))) this.__items.remove(i);
+                }
+            }
+            setDragImage() {}
+        };
+        define('DataTransfer', Transfer);
+        define('DataTransferItem', Item);
+        define('DataTransferItemList', DataTransferItemList);
+    });
+    // The DataTransfer of a drag from outside the page: of a drop with its files, or before it with the types only.
+    const makeTransfer = (list, dropped) => {
+        load();
+        const transfer = new Transfer(), items = transfer.items;
+        for (const entry of list) {
+            if (dropped) { items.add(makeFile(entry)); continue; }
+            items[items.length] = new Item('file', entry, null);
+            items.__items.push(items[items.length]);
+        }
+        transfer.__effect = 'copy';
+        transfer.__allowed = 'all';
+        return transfer;
+    };
+    global.__fileMakers((list) => makeList(list.map(makeFile)), makeTransfer);
+    delete global.__fileMakers;
+}
 const blobUuid = crypto.randomUUID.bind(crypto);
 URL.createObjectURL = (blob) => {
     if (!(blob instanceof Blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': parameter 1 is not of type 'Blob'.");
@@ -3213,7 +3322,6 @@ define('EventSource', class EventSource extends EventTarget {
     close() {}
 });
 define('TouchEvent', class TouchEvent extends UIEvent {});
-define('DragEvent', class DragEvent extends MouseEvent {});
 define('ClipboardEvent', class ClipboardEvent extends Event {});
 define('BeforeUnloadEvent', class BeforeUnloadEvent extends Event {});
 define('SecurityPolicyViolationEvent', class SecurityPolicyViolationEvent extends Event {});
