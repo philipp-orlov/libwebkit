@@ -3090,6 +3090,37 @@ int main()
         view.paste();
         CHECK_EQ(eval(view, "i.value"), std::string("\"\""));
     }
+    {
+        // A revoked blob: URL: its image stays while an element uses it, and goes when none does, also when only a
+        // cycle of the script holds the removed element.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<body><script>var log = [], url, kept;"
+                                "const svg = \"<svg xmlns='http://www.w3.org/2000/svg' width='2048' height='2048'/>\";"
+                                "function add() { const i = new Image(); i.onload = () => log.push('load'); i.onerror = () => log.push('error');"
+                                " i.self = i; i.src = url; document.body.append(i); return i; }"
+                                "url = URL.createObjectURL(new Blob([svg], {type: 'image/svg+xml'})); kept = add();</script>",
+                                base + "/revoke");
+        });
+        CHECK(runUntil([&] { return eval(view, "log.length") == "1"; }));
+        eval(view, "URL.revokeObjectURL(url); 0");
+        runUntil([] { return false; }, 1300);
+        eval(view, "add().remove(); 0");  // (the first element still has the image)
+        CHECK(runUntil([&] { return eval(view, "log.length") == "2"; }));
+        eval(view, "url = URL.createObjectURL(new Blob([svg], {type: 'image/svg+xml'})); kept = add(); 0");
+        CHECK(runUntil([&] { return eval(view, "log.length") == "3"; }));
+        eval(view, "kept.remove(); kept = null; URL.revokeObjectURL(url); 0");
+        runUntil([] { return false; }, 1300);
+        eval(view, "add(); 0");
+        CHECK(runUntil([&] { return eval(view, "log.length") == "4"; }));
+        CHECK_EQ(eval(view, "log.join()"), std::string("\"load,load,load,error\""));
+    }
     server.stop();
     serverThread.join();
     {

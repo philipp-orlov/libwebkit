@@ -620,6 +620,7 @@ void Bindings::filesChanged(Element& input)
 }
 
 void Bindings::keepElement(Element* element) { impl_->keptElement = element ? impl_->wrap(element) : Value(); }
+void Bindings::collectGarbage() { impl_->ctx.collectGarbage(); }
 
 void Bindings::setPayloadJson(Event& event, std::string_view json)
 {

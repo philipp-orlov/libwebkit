@@ -694,6 +694,12 @@ void Page::tearDown()
     styleArena_.reset();
     displayList_.clear();
     images_.clear();
+    revokedImages_.clear();
+    revokedImageBytes_ = 0;
+    if (imageSweepTimer_) {
+        platform_.runLoop().cancelTimer(imageSweepTimer_);
+        imageSweepTimer_ = 0;
+    }
     loader_.clearBlobs();
     ++generation_;
 }
@@ -1424,6 +1430,62 @@ std::shared_ptr<ImageResource> Page::image(const std::string& url, bool counts, 
         imageArrived(res);
     }, counts, "image", from);
     return resource;
+}
+
+void Page::blobRevoked(const std::string& url)
+{
+    if (!images_.contains(url))
+        return;
+    revokedImages_.insert(url);
+    scheduleImageSweep();
+}
+
+void Page::scheduleImageSweep()
+{
+    // (Later: a script often revokes the URL first and removes the element after that.)
+    constexpr double kSweepMs = 1000;
+    if (imageSweepTimer_)
+        return;
+    imageSweepTimer_ = platform_.runLoop().addTimer(kSweepMs, [this, alive = alive_] {
+        if (!*alive)
+            return;
+        imageSweepTimer_ = 0;
+        sweepImages();
+    });
+}
+
+void Page::sweepImages()
+{
+    // The script context counts its own heap only: the pixels of the images that it holds are counted here.
+    constexpr std::size_t kCollectBytes = 16u << 20;
+    updateLayout();  // (no box may keep a pointer to an image that goes)
+    std::size_t held = releaseRevokedImages();
+    if (bindings_ && held >= revokedImageBytes_ + kCollectBytes) {
+        bindings_->collectGarbage();
+        held = releaseRevokedImages();
+    }
+    revokedImageBytes_ = held;
+}
+
+std::size_t Page::releaseRevokedImages()
+{
+    std::size_t held = 0;
+    std::erase_if(revokedImages_, [&](const std::string& url) {
+        const auto it = images_.find(url);
+        if (it == images_.end())
+            return true;
+        const ImageResource& r = *it->second;
+        // (In use: an element holds the resource, or the picture of the page shows the image, as a CSS background.)
+        const bool shown = r.image && std::find(displayList_.images.begin(), displayList_.images.end(), r.image) != displayList_.images.end();
+        if (it->second.use_count() > 1 || shown) {
+            if (r.image)
+                held += std::size_t(r.image->width) * std::size_t(r.image->height) * 4;
+            return false;
+        }
+        images_.erase(it);
+        return true;
+    });
+    return held;
 }
 
 void Page::loadImage(Element& img)

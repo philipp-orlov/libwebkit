@@ -1457,7 +1457,9 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             return Value::undefined();
         }, 3);
         method(g, "__blobRemove", [this](CallInfo& c) {
-            host.loader().removeBlob(c.arg(0).toString());
+            const std::string url = c.arg(0).toString();
+            host.loader().removeBlob(url);
+            host.blobRevoked(url);
             return Value::undefined();
         }, 1);
         // The functions of the prelude that make a FileList and a DataTransfer from native files.

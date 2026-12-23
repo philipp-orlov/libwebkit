@@ -71,6 +71,8 @@ public:
     virtual Document& document() = 0;
     virtual platform::Platform& platform() = 0;
     virtual Loader& loader() = 0;
+    /// URL.revokeObjectURL ran: what the host keeps for this blob: URL can go.
+    virtual void blobRevoked(const std::string&) {}
     virtual CookieJar& cookies() = 0;
     /// The host of the page in the address field: cookies and the loader know a third party by it. Empty: none.
     virtual std::string firstParty() { return std::string(); }
@@ -261,6 +263,8 @@ public:
     /// Keeps the wrapper of `element` (its listeners) while the panel of a file field is open: a script can click a field
     /// that is in no document. Null: no more.
     void keepElement(Element* element);
+    /// Free the unreachable cycles of the context now (with them the removed elements that only scripts in a cycle hold).
+    void collectGarbage();
     /// The window as an event target (load, resize, popstate, ...).
     EventTarget& window();
 
