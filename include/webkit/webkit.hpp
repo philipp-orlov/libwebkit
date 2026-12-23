@@ -425,6 +425,12 @@ struct FetchRequest
         Always,
         UnlessShown,
     } stream = Stream::Never;
+#if WEBKIT_WITH_EVENT_STREAMS
+    /// Set: a body of events (isEventStream) does not go to FetchResponse::body. `done` runs with the head
+    /// (FetchResponse::streamed), then this with each piece and once with `end` (`error`: the connection was lost).
+    /// ResourceFetcher::cancel stops it.
+    std::function<void(std::string&& piece, bool end, const std::string& error)> onBody;
+#endif
 };
 
 struct FetchResponse
@@ -444,6 +450,9 @@ struct FetchResponse
     /// The fetcher kept the body as a download itself (an application that runs the loads in another process): the page
     /// ends the load, as for a download, and starts none.
     bool downloaded = false;
+#if WEBKIT_WITH_EVENT_STREAMS
+    bool streamed = false;  ///< the body goes to FetchRequest::onBody
+#endif
     std::shared_ptr<BodyStream> stream;  ///< the body, for FetchRequest::stream
     std::shared_ptr<void> streamKeep;    ///< what the stream needs, kept while the stream is in use
 };
@@ -478,6 +487,19 @@ public:
 };
 
 // ------------------------------------------------------------------------------------------- configuration ---
+
+#if WEBKIT_WITH_HTTP_AUTH
+/// A server asks for a name and a password (status 401 with Basic or Digest).
+struct AuthenticationChallenge
+{
+    std::string origin;  ///< "https://example.com"
+    std::string realm;   ///< the text of the server: do not trust it
+    bool secure = false; ///< https, or Digest: the password does not go over the network as plain text
+    int failures = 0;    ///< the logins that the server refused for this request
+};
+/// The answer: false for no login (the page of the server's error shows).
+using AuthenticationReply = std::function<void(bool ok, const std::string& user, const std::string& password)>;
+#endif
 
 struct WebViewConfiguration
 {
@@ -514,6 +536,12 @@ struct WebViewConfiguration
     /// The network of the pages of the view (ResourceFetcher). Null: the engine's own, with the store, the HSTS list,
     /// dnsOverHttps and the tracker list of this configuration. With one, those are the fetcher's work.
     std::shared_ptr<ResourceFetcher> resourceFetcher;
+#if WEBKIT_WITH_HTTP_AUTH
+    /// Asks the user for a login, on the main thread, with one reply (later is fine). Only for a navigation of the main
+    /// frame or for a request to the site of the page in the address field. Null: no login. The engine's own network calls
+    /// it; it keeps the logins in memory, as long as the fetcher lives.
+    std::function<void(const AuthenticationChallenge&, AuthenticationReply)> authenticate;
+#endif
     /// Strict fingerprint protection: a CSS font family of the system takes only a fixed list of fonts that every macOS
     /// has (web fonts still load); canvas pixels that script reads have a pattern of each site; performance.now() and
     /// the time stamps of events have a precision of 1 ms. It can break some sites.

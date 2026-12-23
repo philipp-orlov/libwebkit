@@ -106,6 +106,10 @@ public:
                          std::max(options_.viewportWidth, root->x + root->w + root->margin[1]),
                          std::max(options_.viewportHeight, root->y + root->h + root->margin[2]), nullptr);
         paintContext(root, -options_.scrollX, -options_.scrollY);
+#if WEBKIT_WITH_SELECTION
+        if (const Rect* r = options_.caret)
+            selectionRect(r->x - options_.scrollX, r->y - options_.scrollY, 1, r->h, root->style->dark ? RGBA{255, 255, 255, 255} : RGBA{0, 0, 0, 255});
+#endif
         if (options_.viewportThumbs)
             scrollbars(*options_.viewportThumbs, 0, 0, root->style->dark, options_.viewportBarParts);
     }
@@ -275,6 +279,32 @@ private:
             out_.items[at].index = std::uint32_t(out_.items.size() - at - 1);
             ++restores;
         }
+#if WEBKIT_WITH_FILTERS
+        const auto filterItem = [&](const FilterStyle& f, DisplayItem::Kind kind) {
+            DisplayItem item;
+            item.kind = kind;
+            item.index = std::uint32_t(out_.filters.size());
+            out_.filters.push_back(filterFor(f, item.spread));
+            return item;
+        };
+        if (s.backdropFilter && b->kind != BoxKind::Inline) {
+            DisplayItem item = filterItem(*s.backdropFilter, DisplayItem::Kind::Backdrop);
+            item.x = bx;
+            item.y = by;
+            item.w = b->w;
+            item.h = b->h;
+            radii(b, item.radii);
+            out_.items.push_back(item);
+        }
+        if (s.filter) {
+            DisplayItem item = filterItem(*s.filter, DisplayItem::Kind::Filter);
+            item.tiled = true;
+            item.x = item.y = -1e6f;
+            item.w = item.h = 2e6f;
+            out_.items.push_back(item);
+            ++restores;
+        }
+#endif
         const std::size_t start = out_.items.size();
         paintSelf(b, ox, oy);
         const std::size_t afterBackground = out_.items.size();
@@ -1157,6 +1187,17 @@ private:
             }
             if (t.empty())
                 continue;
+#if WEBKIT_WITH_SELECTION
+            if (options_.selected && b->node)
+                if (const auto it = options_.selected->find(b->node); it != options_.selected->end()) {
+                    const std::uint32_t from = std::max(f.start, it->second.first), to = std::min(f.start + f.length, it->second.second);
+                    if (from < to) {
+                        const float before = from > f.start ? measureText(*font, std::string_view(b->text + f.start, from - f.start), s) : 0;
+                        const float width = to == f.start + f.length ? f.w - before : measureText(*font, std::string_view(b->text + from, to - from), s);
+                        selectionRect(x + f.x + before, y + f.y, width, f.h, options_.selectionActive ? RGBA{51, 144, 255, 110} : RGBA{128, 128, 128, 90});
+                    }
+                }
+#endif
             // (Small caps: a text item for each part, the lowercase letters as capitals in the smaller font.)
             const auto draw = [&](float tx, float ty, RGBA c) {
                 float at = tx;
@@ -1206,6 +1247,20 @@ private:
             }
         }
     }
+
+#if WEBKIT_WITH_SELECTION
+    void selectionRect(float x, float y, float w, float h, RGBA color)
+    {
+        DisplayItem item;
+        item.kind = DisplayItem::Kind::Rect;
+        item.x = x;
+        item.y = y;
+        item.w = w;
+        item.h = h;
+        item.color = color;
+        out_.items.push_back(item);
+    }
+#endif
 
     /// For text of no color under a box with background-clip: text, the mean color of that box's gradient (or its
     /// background color); else `color`. The gradient itself is not cut to the glyphs.
@@ -1630,6 +1685,10 @@ private:
                 item.index += images;
             else if (item.kind == DisplayItem::Kind::Gradient)
                 item.index += gradients;
+#if WEBKIT_WITH_FILTERS
+            else if (item.kind == DisplayItem::Kind::Backdrop)
+                item.index += filters;
+#endif
             else if (item.kind == DisplayItem::Kind::Filter)
                 item.index += filters;
             else if (item.kind == DisplayItem::Kind::Path || item.kind == DisplayItem::Kind::ClipPath)
@@ -1936,7 +1995,8 @@ void cullItems(const DisplayList& list, std::vector<DisplayItem>& items, const C
                 out = g.opener;  // (the group draws nothing: it goes)
             } else {
                 DisplayItem& opener = items[g.opener];
-                if (opener.kind == DisplayItem::Kind::Opacity) {
+                const bool ownArea = opener.kind == DisplayItem::Kind::Filter && opener.tiled;
+                if (opener.kind == DisplayItem::Kind::Opacity || ownArea) {
                     // The bounds of the layer, in the coordinates at the Opacity item.
                     const float det = g.m[0] * g.m[3] - g.m[1] * g.m[2];
                     opener.w = opener.h = 0;
@@ -1948,6 +2008,11 @@ void cullItems(const DisplayList& list, std::vector<DisplayItem>& items, const C
                         opener.y = std::floor(local.t);
                         opener.w = std::ceil(local.r) - opener.x;
                         opener.h = std::ceil(local.b) - opener.y;
+                        if (ownArea) {
+                            const float reach = std::ceil(opener.spread);
+                            opener.x -= reach, opener.y -= reach;
+                            opener.w += 2 * reach, opener.h += 2 * reach;
+                        }
                     }
                 }
                 keep(i);
@@ -2115,6 +2180,9 @@ std::uint64_t itemKey(const DisplayList& list, const DisplayItem& it, const floa
         return pathKey(h, list, it.index, anchor);
     }
     case DisplayItem::Kind::Mask: return mix(h, std::uint64_t(it.inset) | std::uint64_t(it.index) << 8);
+#if WEBKIT_WITH_FILTERS
+    case DisplayItem::Kind::Backdrop:
+#endif
     case DisplayItem::Kind::Filter: {
         if (it.index >= list.filters.size())
             return mix(h, 0xBAD);
@@ -2232,7 +2300,17 @@ void damageEntries(const DisplayList& list, float moveX, float moveY, std::vecto
             r = filtered ? area : intersect(clip, CullRect{r.l + moveX, r.t + moveY, r.r + moveX, r.b + moveY});
             if (r.empty())
                 break;  // (it draws nothing)
-            out.push_back(DamageEntry{mix(context, itemKey(list, it, m, moveX, moveY)), r});
+            std::uint64_t key = mix(context, itemKey(list, it, m, moveX, moveY));
+#if WEBKIT_WITH_FILTERS
+            if (it.kind == DisplayItem::Kind::Backdrop) {
+                // It shows what is under it: that is a part of its key.
+                const float reach = it.spread * std::max(std::hypot(m[0], m[1]), std::hypot(m[2], m[3])) + 1;
+                for (const DamageEntry& under : out)
+                    if (!intersect(under.where, CullRect{r.l - reach, r.t - reach, r.r + reach, r.b + reach}).empty())
+                        key = mix(key, under.key);
+            }
+#endif
+            out.push_back(DamageEntry{key, r});
             break;
         }
         }
@@ -2247,6 +2325,11 @@ void displayItemsIn(const DisplayList& list, const DamageRect& area, std::vector
 {
     out = list.items;
     cullItems(list, out, intersect(CullRect{0, 0, list.width, list.height}, CullRect{area.x, area.y, area.x + area.w, area.y + area.h}));
+#if WEBKIT_WITH_FILTERS
+    // (What a backdrop-filter in the area shows comes from outside the area too.)
+    if (std::any_of(out.begin(), out.end(), [](const DisplayItem& i) { return i.kind == DisplayItem::Kind::Backdrop; }))
+        out = list.items;
+#endif
 }
 
 void addDamage(Damage& damage, DamageRect rect)

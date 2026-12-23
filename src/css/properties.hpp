@@ -16,6 +16,11 @@
 namespace webkit::css {
 
 // X(Id, "name", inherited)
+#if WEBKIT_WITH_FILTERS && !defined(__APPLE__)
+#define WEBKIT_BACKDROP_PROPERTY(X) X(BackdropFilter, "backdrop-filter", false)
+#else
+#define WEBKIT_BACKDROP_PROPERTY(X)
+#endif
 #define WEBKIT_LONGHANDS(X)                                                                                            \
     X(Display, "display", false) X(Position, "position", false) X(Float, "float", false) X(Clear, "clear", false)      \
     X(BoxSizing, "box-sizing", false) X(Visibility, "visibility", true) X(OverflowX, "overflow-x", false)              \
@@ -66,7 +71,7 @@ namespace webkit::css {
     X(ObjectFit, "object-fit", false) X(AspectRatio, "aspect-ratio", false) X(Direction, "direction", true)          \
     X(Quotes, "quotes", true) X(CounterReset, "counter-reset", false) X(CounterIncrement, "counter-increment", false) X(CounterSet, "counter-set", false) \
     X(UserSelect, "user-select", true) X(Resize, "resize", false) X(Appearance, "appearance", false)                  \
-    X(ColumnCount, "column-count", false) X(Filter, "filter", false) X(ClipPath, "clip-path", false) X(Clip, "clip", false)                 \
+    X(ColumnCount, "column-count", false) X(Filter, "filter", false) WEBKIT_BACKDROP_PROPERTY(X) X(ClipPath, "clip-path", false) X(Clip, "clip", false)                 \
     X(Isolation, "isolation", false) X(Contain, "contain", false) X(ContentVisibility, "content-visibility", false)   \
     X(WebkitLineClamp, "-webkit-line-clamp", false) X(TextBoxTrim, "text-box-trim", false) X(TextBoxEdge, "text-box-edge", true) X(TabSize, "tab-size", true) X(FontVariantAlternates, "font-variant-alternates", true) X(FontOpticalSizing, "font-optical-sizing", true) X(FontFeatureSettings, "font-feature-settings", true) X(FontVariantNumeric, "font-variant-numeric", true) X(FontKerning, "font-kerning", true) X(TextRendering, "text-rendering", true) X(FontSizeAdjust, "font-size-adjust", true) X(FontVariationSettings, "font-variation-settings", true) X(FontSmoothing, "-webkit-font-smoothing", true) X(ColorScheme, "color-scheme", true) \
     X(AccentColor, "accent-color", true) X(CaretColor, "caret-color", true) X(Hyphens, "hyphens", true)              \

@@ -2278,9 +2278,12 @@ void Bindings::Impl::installNodes()
                 e.document().stateChanged(e);
                 return Value::undefined();
             }, 2);
-            method(pr, "select", [elementThis, rare, valueOf](CallInfo& c) {
+            method(pr, "select", [this, elementThis, rare, valueOf](CallInfo& c) {
                 Element& e = elementThis(c);
                 ElementRare& r = rare(c);
+#if WEBKIT_WITH_CLIPBOARD
+                host.focusElement(&e, true);  // (as the other browsers: the copy command after it takes this field)
+#endif
                 r.selectionStart = 0;
                 r.selectionEnd = r.caret = std::uint32_t(valueOf(e).size());
                 e.document().stateChanged(e);
@@ -3551,8 +3554,19 @@ void Bindings::Impl::installNodes()
         method(p, "caretPositionFromPoint", [](CallInfo&) { return Value::null(); }, 2);
         method(p, "caretRangeFromPoint", [](CallInfo&) { return Value::null(); }, 2);
         method(p, "getSelection", [this](CallInfo&) { return global.get("getSelection").call({}); });
+#if WEBKIT_WITH_CLIPBOARD
+        method(p, "execCommand", [this](CallInfo& c) {
+            const std::string name = asciiLower(c.arg(0).toString());
+            return Value((name == "copy" || name == "cut") && host.copyCommand(name == "cut"));
+        }, 1);
+        method(p, "queryCommandSupported", [](CallInfo& c) {
+            const std::string name = asciiLower(c.arg(0).toString());
+            return Value(name == "copy" || name == "cut");
+        }, 1);
+#else
         method(p, "execCommand", [](CallInfo&) { return Value(false); }, 1);
         method(p, "queryCommandSupported", [](CallInfo&) { return Value(false); }, 1);
+#endif
         // document.open() of a document that has loaded: the next write gives the document its new content.
         method(p, "open", [this, docThis](CallInfo& c) -> Value {
             Document& d = docThis(c);
@@ -3717,6 +3731,9 @@ void Bindings::Impl::installNodes()
             "pointerdown", "pointerenter", "pointerleave", "pointermove", "pointerout", "pointerover", "pointerup",
             "progress", "reset", "resize", "scroll", "scrollend", "select", "selectionchange", "submit", "toggle",
             "transitionend", "wheel",
+            "canplay", "canplaythrough", "durationchange", "emptied", "ended", "loadeddata", "loadedmetadata",
+            "pause", "play", "playing", "ratechange", "seeked", "seeking", "stalled", "suspend", "timeupdate", "volumechange",
+            "waiting",
         };
         static const char* const kWindowOnly[] = {"beforeunload", "hashchange", "message", "offline", "online",
                                                   "pagehide", "pageshow", "popstate", "storage", "unload",

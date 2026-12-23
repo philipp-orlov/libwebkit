@@ -59,7 +59,8 @@ void appendUtf8Upper(std::string& out, std::string_view s, TextTransform t)
 
 /// The text of a text box after the white-space rules that need no context: runs of spaces collapse to one space
 /// (normal, nowrap, pre-line); tabs and newlines become spaces (normal, nowrap); tabs expand (pre, pre-wrap).
-std::string processText(std::string_view data, const ComputedStyle& style)
+/// `from`: the byte of `data` that each byte of the result comes from.
+std::string processText(std::string_view data, const ComputedStyle& style, std::vector<std::uint32_t>* from = nullptr)
 {
     std::string out;
     out.reserve(data.size());
@@ -68,6 +69,8 @@ std::string processText(std::string_view data, const ComputedStyle& style)
     bool lastSpace = false;
     std::uint32_t column = 0;
     for (std::size_t i = 0; i < data.size(); ++i) {
+        if (from)
+            from->resize(out.size(), std::uint32_t(i ? i - 1 : 0));  // (what the last character gave)
         char c = data[i];
         if (c == '\r')
             continue;
@@ -75,6 +78,8 @@ std::string processText(std::string_view data, const ComputedStyle& style)
             if (collapse) {
                 while (!out.empty() && out.back() == ' ')
                     out.pop_back();
+                if (from)
+                    from->resize(out.size());
             }
             out += '\n';
             lastSpace = collapse;  // spaces after a newline go too
@@ -105,6 +110,8 @@ std::string processText(std::string_view data, const ComputedStyle& style)
         if ((static_cast<unsigned char>(c) & 0xC0) != 0x80)
             ++column;
     }
+    if (from)
+        from->resize(out.size(), std::uint32_t(data.empty() ? 0 : data.size() - 1));
     if (style.textTransform != TextTransform::None) {
         std::string t;
         appendUtf8Upper(t, out, style.textTransform);
@@ -1170,6 +1177,15 @@ ComputedStyle* anonymousStyle(LayoutContext& ctx, const ComputedStyle& parent, D
     s->originalDisplay = display;
     return s;
 }
+
+#if WEBKIT_WITH_SELECTION
+std::vector<std::uint32_t> textOffsets(std::string_view data, const ComputedStyle& style)
+{
+    std::vector<std::uint32_t> from;
+    processText(data, style, &from);
+    return from;
+}
+#endif
 
 LayoutBox* buildBoxTree(LayoutContext& ctx, Document& doc)
 {

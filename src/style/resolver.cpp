@@ -956,6 +956,83 @@ bool shadow(Ctx& c, const Token* t, std::size_t n, const Shadow*& out, bool allo
     return true;
 }
 
+#if WEBKIT_WITH_FILTERS
+/// The value of filter and backdrop-filter. A url() is valid, and does nothing.
+bool filterList(Ctx& c, const Token* t, std::size_t n, const FilterStyle*& out)
+{
+    if (keyword(t, n, {"none"}) == 0) {
+        out = nullptr;
+        return true;
+    }
+    Part parts[16];
+    const std::size_t count = splitValues(t, n, parts, 16);
+    if (count == 0 || count > 16)
+        return false;
+    FilterFunction list[16];
+    int used = 0;
+    bool unknown = false;
+    for (std::size_t i = 0; i < count; ++i) {
+        const Part& p = parts[i];
+        if (p.t->type == TokenType::Url || (p.t->type == TokenType::Function && equalsIgnoringCase(p.t->text, "url"))) {
+            unknown = true;
+            continue;
+        }
+        if (p.t->type != TokenType::Function)
+            return false;
+        static const char* const kNames[] = {"blur", "brightness", "contrast", "grayscale", "hue-rotate", "invert", "opacity", "saturate", "sepia", "drop-shadow"};
+        std::size_t k = 0;
+        while (k < std::size(kNames) && !equalsIgnoringCase(p.t->text, kNames[k]))
+            ++k;
+        if (k == std::size(kNames))
+            return false;
+        FilterFunction& f = list[used++];
+        f.type = FilterFunction::Type(k);
+        const Token* a = p.t + 1;
+        std::size_t an = p.n - 1;
+        if (an && a[an - 1].type == TokenType::RightParen)
+            --an;
+        trimSpaces(a, an);
+        if (f.type == FilterFunction::DropShadow) {
+            const Shadow* s = nullptr;
+            if (!shadow(c, a, an, s, false) || !s || s->next)
+                return false;
+            f.x = s->x, f.y = s->y, f.value = s->blur;
+            f.color = s->color;
+        } else if (f.type == FilterFunction::Blur) {
+            Length l;
+            if (an && (!length(c, a, an, l, false) || l.kind != Length::Fixed || l.px < 0))
+                return false;
+            f.value = an ? l.px : 0;
+        } else if (f.type == FilterFunction::HueRotate) {
+            double degrees = 0;
+            if (an && !css::parseAngle(a, an, degrees) && !(css::parseNumber(a, an, degrees) && degrees == 0))
+                return false;
+            f.value = float(degrees);
+        } else {
+            double v = 1;
+            if (an == 1 && a->type == TokenType::Percentage)
+                v = a->number / 100;
+            else if (an && !css::parseNumber(a, an, v))
+                return false;
+            if (v < 0)
+                return false;
+            f.value = float(v);
+        }
+    }
+    if (unknown) {
+        out = nullptr;
+        return true;
+    }
+    auto* functions = static_cast<FilterFunction*>(c.arena.allocate(sizeof(FilterFunction) * std::size_t(used), alignof(FilterFunction)));
+    std::copy(list, list + used, functions);
+    auto* style = c.arena.create<FilterStyle>();
+    style->functions = functions;
+    style->count = used;
+    out = style;
+    return true;
+}
+#endif
+
 bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
 {
     if (keyword(t, n, {"none"}) == 0) {
@@ -2562,7 +2639,22 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         s.tabSize = l.px / std::max(1.f, s.fontSize * 0.5f);
         return true;
     }
+#if WEBKIT_WITH_FILTERS
     case P::Filter:
+        if (!filterList(c, t, n, s.filter))
+            return false;
+        s.hasFilterOrClip = keyword(t, n, {"none"}) != 0;
+        return true;
+#if !defined(__APPLE__)
+    case P::BackdropFilter:
+        if (!filterList(c, t, n, s.backdropFilter))
+            return false;
+        s.hasFilterOrClip = s.hasFilterOrClip || s.backdropFilter;
+        return true;
+#endif
+#else
+    case P::Filter:
+#endif
     case P::ClipPath:
         s.hasFilterOrClip = keyword(t, n, {"none"}) != 0;
         return true;
@@ -2986,7 +3078,20 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::TextRendering: d.textRendering = s.textRendering; break;
     case P::FontVariationSettings: d.fontVariations = s.fontVariations; break;
     case P::ColorScheme: d.colorScheme = s.colorScheme; break;
+#if WEBKIT_WITH_FILTERS
     case P::Filter:
+        d.filter = s.filter;
+        d.hasFilterOrClip = s.hasFilterOrClip;
+        break;
+#if !defined(__APPLE__)
+    case P::BackdropFilter:
+        d.backdropFilter = s.backdropFilter;
+        d.hasFilterOrClip = d.hasFilterOrClip || s.backdropFilter;
+        break;
+#endif
+#else
+    case P::Filter:
+#endif
     case P::ClipPath: d.hasFilterOrClip = s.hasFilterOrClip; break;
     case P::Clip: d.clipEmpty = s.clipEmpty; break;
     case P::Appearance:
@@ -5204,6 +5309,10 @@ bool sameLayout(const ComputedStyle& before, const ComputedStyle& now)
     t.svg = a.svg;
     t.vars = a.vars;
     t.opacity = a.opacity;
+#if WEBKIT_WITH_FILTERS
+    t.filter = a.filter;
+    t.backdropFilter = a.backdropFilter;
+#endif
     for (int i = 0; i < 4; ++i)
         t.borderColor[i] = a.borderColor[i];
     t.outlineWidth = a.outlineWidth;
@@ -5698,6 +5807,24 @@ std::string shadowText(const Shadow* list)
     return out.empty() ? "none" : out;
 }
 
+#if WEBKIT_WITH_FILTERS
+std::string filterText(const FilterStyle* list)
+{
+    static const char* const kNames[] = {"blur", "brightness", "contrast", "grayscale", "hue-rotate", "invert", "opacity", "saturate", "sepia", "drop-shadow"};
+    std::string out;
+    for (int i = 0; list && i < list->count; ++i) {
+        const FilterFunction& f = list->functions[i];
+        out += (i ? " " : "") + std::string(kNames[f.type]) + "(";
+        if (f.type == FilterFunction::DropShadow)
+            out += colorText(f.color) + " " + px(f.x) + " " + px(f.y) + " " + px(f.value);
+        else
+            out += f.type == FilterFunction::Blur ? px(f.value) : formatNumber(f.value) + (f.type == FilterFunction::HueRotate ? "deg" : "");
+        out += ")";
+    }
+    return out.empty() ? "none" : out;
+}
+#endif
+
 std::string tracksText(const GridTrackList* list)
 {
     if (!list || list->count == 0)
@@ -5727,7 +5854,10 @@ const std::vector<std::pair<std::string_view, std::string_view>>& unusedInitials
 {
     static const std::vector<std::pair<std::string_view, std::string_view>> table = {
         {"will-change", "auto"}, {"backface-visibility", "visible"}, {"perspective", "none"}, {"perspective-origin", "50% 50%"},
-        {"backdrop-filter", "none"}, {"mix-blend-mode", "normal"}, {"object-position", "50% 50%"}, {"scroll-behavior", "auto"},
+#if !WEBKIT_WITH_FILTERS || defined(__APPLE__)
+        {"backdrop-filter", "none"},
+#endif
+        {"mix-blend-mode", "normal"}, {"object-position", "50% 50%"}, {"scroll-behavior", "auto"},
         {"overscroll-behavior", "auto"}, {"overscroll-behavior-x", "auto"}, {"overscroll-behavior-y", "auto"},
         {"touch-action", "auto"}, {"writing-mode", "horizontal-tb"},         {"font-variation-settings", "normal"}, {"font-variant-numeric", "normal"},
         {"font-variant-ligatures", "normal"}, {"font-variant-caps", "normal"}, {"font-stretch", "100%"},
@@ -5947,7 +6077,14 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
             out += (i ? ", " : "") + px(s.svg->dashes[i]);
         return out.empty() ? "none" : out;
     }
+#if WEBKIT_WITH_FILTERS
+    case P::Filter: return filterText(s.filter);
+#if !defined(__APPLE__)
+    case P::BackdropFilter: return filterText(s.backdropFilter);
+#endif
+#else
     case P::Filter:
+#endif
     case P::ClipPath:
     case P::Resize:
     case P::Contain:

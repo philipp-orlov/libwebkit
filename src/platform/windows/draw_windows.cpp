@@ -376,6 +376,13 @@ public:
         if (!brush_)
             return;
         const std::size_t base = stack_.size();
+#if WEBKIT_WITH_FILTERS
+        if (!rooted_) {
+            rooted_ = true;
+            rootBegin_ = begin;
+            rootTransform_ = transform();
+        }
+#endif
         for (std::size_t at = begin; at < end; ++at) {
             const DisplayItem& it = items[at];
             switch (it.kind) {
@@ -387,6 +394,9 @@ public:
             case DisplayItem::Kind::Shadow: drawShadow(it); break;
             case DisplayItem::Kind::Path: drawPath(it); break;
             case DisplayItem::Kind::Line: drawLine(it); break;
+#if WEBKIT_WITH_FILTERS
+            case DisplayItem::Kind::Backdrop: backdrop(it, items, at); break;
+#endif
             case DisplayItem::Kind::Clip:
                 save();
                 clipRounded(it.x, it.y, it.w, it.h, it.radii);
@@ -1278,12 +1288,17 @@ private:
             drawn = picture(items, begin, end, device, shrink, D2D1::ColorF(0, 0, 0, 0));
             clip_ = keep;
         }
-        const UINT32 pw = UINT32(std::ceil(dw * shrink)), ph = UINT32(std::ceil(dh * shrink));
+        runOnPicture(f, drawn.Get(), device, shrink, m);
+        restore();
+    }
+
+    /// Runs the filter on the picture of the device pixels `device`, and draws the result there.
+    void runOnPicture(const DisplayFilter& f, ID2D1Bitmap1* drawn, const D2D1_RECT_F& device, float shrink, const D2D1_MATRIX_3X2_F& m)
+    {
+        const UINT32 pw = UINT32(std::ceil((device.right - device.left) * shrink)), ph = UINT32(std::ceil((device.bottom - device.top) * shrink));
         std::vector<std::uint8_t> bgra(std::size_t(pw) * ph * 4);
-        if (!drawn || !readPixels(scratchContext(depth_ + 1), drawn.Get(), 0, 0, pw, ph, bgra.data())) {
-            restore();
+        if (!drawn || !readPixels(scratchContext(depth_ + 1), drawn, 0, 0, pw, ph, bgra.data()))
             return;
-        }
         // Float pixels, premultiplied RGBA, in the color space of the filter (linear RGB, or sRGB).
         static float toLinear[256];
         static bool ready = false;
@@ -1330,13 +1345,47 @@ private:
                                  D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
             context_->SetTransform(m);
         }
+    }
+
+#if WEBKIT_WITH_FILTERS
+    /// The items before `at` draw again into a picture of the box (they cannot be read back: open layers hold them);
+    /// the filter runs on it. A backdrop under a backdrop is drawn too, to a depth of 3.
+    void backdrop(const DisplayItem& it, const DisplayItem* items, std::size_t at)
+    {
+        if (it.index >= list_.filters.size() || depth_ >= 3)
+            return;
+        const D2D1_MATRIX_3X2_F m = transform();
+        const D2D1_RECT_F shown = intersect(transformedBounds(D2D1::RectF(it.x, it.y, it.x + it.w, it.y + it.h), m), clip_);
+        if (shown.right - shown.left < 1 || shown.bottom - shown.top < 1)
+            return;
+        const float reach = std::ceil(it.spread * scaleOf(m)) + 1;
+        const D2D1_RECT_F area = intersect(D2D1::RectF(std::floor(shown.left - reach), std::floor(shown.top - reach), std::ceil(shown.right + reach),
+                                                       std::ceil(shown.bottom + reach)), D2D1::RectF(0, 0, list_.width * scaleOf(rootTransform_) + reach, 1e6f));
+        // (A strong blur needs few pixels.)
+        float shrink = reach > 48 ? 0.25f : reach > 24 ? 0.5f : 1;
+        while ((area.right - area.left) * (area.bottom - area.top) * shrink * shrink > 4e6f)
+            shrink /= 2;
+        const RGBA under = rootBegin_ == 0 ? list_.background : RGBA{0, 0, 0, 0};
+        save();
+        clipRounded(it.x, it.y, it.w, it.h, it.radii);
+        context_->SetTransform(rootTransform_);
+        const float a = under.a / 255.f;
+        const ComPtr<ID2D1Bitmap1> drawn = picture(items, rootBegin_, at, area, shrink, D2D1::ColorF(under.r / 255.f, under.g / 255.f, under.b / 255.f, a));
+        context_->SetTransform(m);
+        runOnPicture(list_.filters[it.index], drawn.Get(), area, shrink, m);
         restore();
     }
+#endif
 
     ID2D1DeviceContext* context_;
     const DisplayList& list_;
     const DrawOptions& options_;
     std::size_t depth_;
+#if WEBKIT_WITH_FILTERS
+    bool rooted_ = false;  ///< the first draw() set where this renderer starts:
+    std::size_t rootBegin_ = 0;
+    D2D1_MATRIX_3X2_F rootTransform_{};
+#endif
     ComPtr<ID2D1SolidColorBrush> brush_;
     std::vector<Saved> stack_;
     D2D1_RECT_F clip_{};  ///< the bounds of the clip in device pixels

@@ -30,6 +30,10 @@
 
 namespace webkit {
 
+#if WEBKIT_WITH_EVENT_STREAMS
+extern const char kEventSourceScript[];
+extern const std::size_t kEventSourceScriptSize;
+#endif
 extern const char kScriptPrelude[];
 extern const std::size_t kScriptPreludeSize;
 
@@ -179,8 +183,8 @@ void Bindings::Impl::childListChanged(Node& parent, Node* added, Node* removed)
                 b.setPrototype(nodeListProto);
                 record.set("addedNodes", a);
                 record.set("removedNodes", b);
-                Node* prev = added ? added->previousSibling() : nullptr;
-                Node* next = added ? added->nextSibling() : nullptr;
+                Node* prev = added ? added->previousSibling() : parent.document().removedPrevious;
+                Node* next = added ? added->nextSibling() : parent.document().removedNext;
                 record.set("previousSibling", wrapOrNull(prev));
                 record.set("nextSibling", wrapOrNull(next));
                 record.set("attributeName", Value::null());
@@ -246,6 +250,36 @@ void Bindings::Impl::characterDataChanged(CharacterData& node, const std::string
             break;
         }
     }
+}
+
+// The first context makes the image of the code; the next ones read each function from the image at its first call, and the
+// functions that a page never calls cost it nothing.
+void Bindings::Impl::runEmbedded(EmbeddedScript& script, std::string_view source, const char* name)
+{
+    guarded([&] {
+        std::unique_lock<std::mutex> hold(script.lock);
+        script::Assembly code;
+        if (script.made && !script.image.empty())
+            code = ctx.loadImage(script.image.data(), script.image.size(), source, name, true);
+        if (code) {
+            hold.unlock();
+            ctx.run(code);
+            return;
+        }
+        code = ctx.compile(source, name, script::Language::JavaScript);
+        if (script.made) {
+            hold.unlock();
+            ctx.run(code);
+            return;
+        }
+        ctx.run(code);
+        script.made = true;
+        try {
+            script.image = code.serialize();
+        } catch (const std::exception&) {
+            script.image.clear();
+        }
+    });
 }
 
 // ------------------------------------------------------------------------------------------------------- window ---
@@ -1262,7 +1296,13 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                 std::string name = headers.get(i).toString(), value = headers.get(i + 1).toString();
                 if (cors::isForbiddenRequestHeader(name))
                     continue;
+#if WEBKIT_WITH_EVENT_STREAMS
+                // (The header of an EventSource, argument 8, needs no preflight.)
+                if (!cors::isSimpleRequestHeader(name, value) &&
+                    !(c.size() > 8 && c.arg(8).toBool() && (equalsIgnoringCase(name, "last-event-id") || equalsIgnoringCase(name, "cache-control"))))
+#else
                 if (!cors::isSimpleRequestHeader(name, value))
+#endif
                     unsafeHeaders.push_back(asciiLower(name));
                 rq.headers.emplace_back(std::move(name), std::move(value));
             }
@@ -1318,9 +1358,35 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                 return failed;
             };
             const bool noCors = mode == "no-cors";
+#if WEBKIT_WITH_EVENT_STREAMS
+            // Argument 7: onPiece(bytes, end, error), after the callback had the head with `streamed`. It can take a long
+            // time, so the request has no time limit.
+            auto refused = std::make_shared<bool>(false);
+            if (c.size() > 7 && c.arg(7).isFunction() && rq.url.isHttp()) {
+                rq.timeoutMs = 0;
+                rq.onBody = [this, aliveFlag, refused, onPiece = c.arg(7)](std::string&& piece, bool end, const std::string& error) {
+                    if (!*aliveFlag || *refused)
+                        return;
+                    Value bytes = ctx.newUint8ArrayUncleared(piece.size());
+                    if (!piece.empty())
+                        std::memcpy(bytes.bytes().data, piece.data(), piece.size());
+                    enter();
+                    guarded([&] { onPiece.call({bytes, Value(end), error.empty() ? Value::null() : str(error)}); });
+                    leave();
+                    microtaskCheckpoint();
+                };
+            }
+#endif
+#if WEBKIT_WITH_EVENT_STREAMS
+            std::function<void(ResourceResponse&&)> deliver = [this, aliveFlag, callback, origin, credentials, noCors, refuse, refused](ResourceResponse&& r) {
+#else
             std::function<void(ResourceResponse&&)> deliver = [this, aliveFlag, callback, origin, credentials, noCors, refuse](ResourceResponse&& r) {
+#endif
                 if (!*aliveFlag)
                     return;
+#if WEBKIT_WITH_EVENT_STREAMS
+                const bool streamed = r.streamed;
+#endif
                 bool opaque = false;
                 if (r.status != 0 && r.url.isHttp() && r.url.origin() != origin) {  // (the URL after the redirects)
                     if (noCors) {
@@ -1332,6 +1398,9 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                         cors::filterResponseHeaders(r, credentials);
                     }
                 }
+#if WEBKIT_WITH_EVENT_STREAMS
+                *refused = streamed && !r.streamed;  // (script gets no piece of it)
+#endif
                 Value headersOut = ctx.array();
                 for (const auto& h : r.headers) {
                     if (equalsIgnoringCase(h.first, "set-cookie") || equalsIgnoringCase(h.first, "set-cookie2"))
@@ -1346,7 +1415,11 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                 guarded([&] {
                     callback.call({Value(r.status), str(r.statusText), headersOut, bytes, str(opaque ? std::string() : r.url.href()),
                                    Value(r.redirected),
+#if WEBKIT_WITH_EVENT_STREAMS
+                                   r.status == 0 && !opaque ? str(r.error.empty() ? "Network error" : r.error) : Value::null(), Value(r.streamed)});
+#else
                                    r.status == 0 && !opaque ? str(r.error.empty() ? "Network error" : r.error) : Value::null()});
+#endif
                 });
                 leave();
                 microtaskCheckpoint();
@@ -1376,16 +1449,29 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             ask.headers.emplace_back("Sec-Fetch-Mode", "cors");
             ask.headers.emplace_back("Sec-Fetch-Site", "cross-site");
             auto actual = std::make_shared<ResourceRequest>(std::move(rq));
+#if WEBKIT_WITH_EVENT_STREAMS
+            auto preflightId = std::make_shared<std::uint64_t>(0);
+            const std::uint64_t id = host.loader().load(
+                std::move(ask), [this, aliveFlag, actual, deliver, refuse, origin, credentials, unsafeHeaders, preflightId](ResourceResponse&& answer) {
+#else
             const std::uint64_t id = host.loader().load(
                 std::move(ask), [this, aliveFlag, actual, deliver, refuse, origin, credentials, unsafeHeaders](ResourceResponse&& answer) {
+#endif
                     if (!*aliveFlag)
                         return;
                     const std::string error = cors::checkPreflight(answer, origin, credentials, actual->method, unsafeHeaders);
                     if (!error.empty())
                         deliver(refuse(actual->url, error));
                     else
+#if WEBKIT_WITH_EVENT_STREAMS
+                        followingLoads[*preflightId] = host.loader().load(std::move(*actual), deliver);
+#else
                         host.loader().load(std::move(*actual), deliver);
+#endif
                 });
+#if WEBKIT_WITH_EVENT_STREAMS
+            *preflightId = id;
+#endif
             return Value(double(id));
         }, 7);
         // WebSockets (the prelude's WebSocket): __wsOpen(url, [protocol, ...], events) → id, __wsSend(id, data),
@@ -1460,6 +1546,9 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             host.loader().removeBlob(c.arg(0).toString());
             return Value::undefined();
         }, 1);
+#if WEBKIT_WITH_CLIPBOARD
+        method(g, "__clipboardWrite", [this](CallInfo& c) { return Value(host.writeClipboard(c.arg(0).toString())); }, 1);
+#endif
         // The functions of the prelude that make a FileList and a DataTransfer from native files.
         method(g, "__fileMakers", [this](CallInfo& c) {
             makeFileList = c.arg(0);
@@ -1467,7 +1556,12 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             return Value::undefined();
         }, 2);
         method(g, "__abort", [this](CallInfo& c) {
-            host.loader().cancel(std::uint64_t(c.arg(0).toDouble()));
+            const std::uint64_t id = std::uint64_t(c.arg(0).toDouble());
+            host.loader().cancel(id);
+#if WEBKIT_WITH_EVENT_STREAMS
+            if (auto it = followingLoads.find(id); it != followingLoads.end())
+                host.loader().cancel(it->second);
+#endif
             return Value::undefined();
         }, 1);
         method(g, "__decode", [this](CallInfo& c) {
@@ -1621,36 +1715,21 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         g.defineProperty("webkit", webkit, script::PropertyFlags::Hidden);
     }
 
-    // The prelude: what is plainer in JavaScript. The first context makes the image of its code; the next ones read each
-    // function from the image at its first call, and the functions that a page never calls cost it nothing.
-    guarded([&] {
-        static std::mutex lock;
-        static std::vector<std::uint8_t> image;
-        static bool made = false;
-        const std::string_view source(kScriptPrelude, kScriptPreludeSize);
-        std::unique_lock<std::mutex> hold(lock);
-        script::Assembly code;
-        if (made && !image.empty())
-            code = ctx.loadImage(image.data(), image.size(), source, "webkit:prelude", true);
-        if (code) {
-            hold.unlock();
-            ctx.run(code);
-            return;
-        }
-        code = ctx.compile(source, "webkit:prelude", script::Language::JavaScript);
-        if (made) {
-            hold.unlock();
-            ctx.run(code);
-            return;
-        }
-        ctx.run(code);
-        made = true;
-        try {
-            image = code.serialize();
-        } catch (const std::exception&) {
-            image.clear();
-        }
-    });
+    // The prelude: what is plainer in JavaScript.
+    static EmbeddedScript prelude;
+    runEmbedded(prelude, std::string_view(kScriptPrelude, kScriptPreludeSize), "webkit:prelude");
+#if WEBKIT_WITH_SELECTION
+    if (!host.isWorker())
+        installSelection();
+#endif
+#if WEBKIT_WITH_MEDIA_SOURCE && defined(_WIN32)  // (the platform of macOS has no source for the player yet)
+    if (!host.isWorker())
+        installMediaSource();
+#endif
+#if WEBKIT_WITH_EVENT_STREAMS
+    static EmbeddedScript eventSource;
+    runEmbedded(eventSource, std::string_view(kEventSourceScript, kEventSourceScriptSize), "webkit:event-source");
+#endif
     // Object.prototype.toString of a DOM object names its interface ([object HTMLDivElement]).
     guarded([&] {
         ctx.eval("for (const n of '" + classNames + "'.split(',')) { const c = globalThis[n];"

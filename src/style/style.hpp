@@ -13,6 +13,9 @@
 #include "base/atom.hpp"
 #include "css/tokenizer.hpp"
 #include "css/values.hpp"
+#if WEBKIT_WITH_FILTERS
+#include "style/filter_style.hpp"
+#endif
 
 namespace webkit {
 
@@ -514,6 +517,10 @@ struct ComputedStyle
     std::uint8_t textBoxEdgeUnder = 0; ///< the bottom: 0 the text, 1 the baseline
     bool isLink = false;  ///< an <a href> or inside one (for the pointer and the status text)
     bool hasFilterOrClip = false;
+#if WEBKIT_WITH_FILTERS
+    const FilterStyle* filter = nullptr;          ///< null: none, or one that this engine cannot read (a url)
+    const FilterStyle* backdropFilter = nullptr;
+#endif
     bool appearanceNone = false;  ///< appearance: none: a control draws no parts of its own (the arrow of a select)
     bool appearanceTextfield = false;  ///< appearance: textfield: a search field is a plain text field
     /// An <input> of the type search or number: its parts (FieldGlass: only in the native look; the page hides a part

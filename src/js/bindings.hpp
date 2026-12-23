@@ -28,12 +28,14 @@ class Element;
 class Loader;
 class CookieJar;
 struct LayoutBox;
+struct Rect;
 struct ResourceRequest;
 struct ResourceResponse;
 namespace css {
 struct MediaEnvironment;
 }
 namespace platform {
+class MediaSource;
 class Platform;
 }
 
@@ -60,7 +62,21 @@ struct MediaInfo
     int width = 0, height = 0;
     double time = 0, duration = 0, volume = 1, rate = 1, buffered = 0;  ///< duration: NaN while it is not known
     std::string src;       ///< currentSrc
+#if WEBKIT_WITH_MEDIA_SOURCE
+    std::vector<std::pair<double, double>> ranges;  ///< of an element that plays a MediaSource: what is loaded
+#endif
 };
+
+#if WEBKIT_WITH_SELECTION
+/// A boundary point: a UTF-16 offset in the text of a node, or an index among the children of a node. No node: none.
+struct SelectionPoint
+{
+    Ref<Node> node;
+    std::uint32_t offset = 0;
+    bool operator==(const SelectionPoint& o) const { return node.get() == o.node.get() && offset == o.offset; }
+};
+enum class CaretUnit : std::uint8_t { Character, Word, LineEdge, Line, All };
+#endif
 
 /// What the bindings need from the page that shows the document.
 class ScriptHost
@@ -137,12 +153,56 @@ public:
         return {};
     }
 
+#if WEBKIT_WITH_MEDIA_SOURCE
+    // Media Source Extensions: the blob: URLs that name a MediaSource, and the source of the element that has one open.
+    virtual void addMediaSource(const std::string& url) { (void)url; }
+    virtual void removeMediaSource(const std::string& url) { (void)url; }
+    virtual bool hasMediaSource(const std::string& url)
+    {
+        (void)url;
+        return false;
+    }
+    virtual platform::MediaSource* mediaSource(const std::string& url)
+    {
+        (void)url;
+        return nullptr;
+    }
+#endif
+
     // The Fullscreen API. requestFullscreen: false when it is not allowed (no click of the user, a frame without
     // allowfullscreen, an element of another document).
     virtual bool requestFullscreen(Element&) { return false; }
     virtual void exitFullscreen() {}
     virtual Element* fullscreenElement() { return nullptr; }
     virtual bool fullscreenEnabled() { return false; }
+
+#if WEBKIT_WITH_CLIPBOARD
+    /// Write to the clipboard of the system: only soon after a click or a key of the user.
+    virtual bool writeClipboard(const std::string&) { return false; }
+    /// execCommand("copy") and ("cut"), with the same condition.
+    virtual bool copyCommand(bool cut)
+    {
+        (void)cut;
+        return false;
+    }
+#endif
+#if WEBKIT_WITH_SELECTION
+    // The selection (page/selection.cpp). The points of the client area are in CSS px.
+    virtual void getSelection(SelectionPoint&, SelectionPoint&) {}
+    virtual void setSelection(const SelectionPoint&, const SelectionPoint&) {}
+    /// The same after a move of the caret; `keepGoal`: the next move to another line goes to the x of the last one.
+    virtual void extendSelection(const SelectionPoint&, const SelectionPoint&, bool keepGoal) { (void)keepGoal; }
+    virtual SelectionPoint caretFromPoint(float, float) { return {}; }
+    virtual bool caretRect(const SelectionPoint&, Rect&) { return false; }  ///< on the page
+    virtual SelectionPoint moveCaret(const SelectionPoint& from, CaretUnit, bool forward)
+    {
+        (void)forward;
+        return from;
+    }
+    virtual std::string selectionText() { return {}; }
+    virtual void revealCaret() {}
+    virtual Element* editingHostOf(const Node*) { return nullptr; }
+#endif
 
     virtual void navigate(const Url& url, bool replace) = 0;
     virtual void reload() = 0;
@@ -261,6 +321,18 @@ public:
     void keepElement(Element* element);
     /// The window as an event target (load, resize, popstate, ...).
     EventTarget& window();
+
+#if WEBKIT_WITH_MEDIA_SOURCE
+    /// The state of the MediaSource at the URL, or of one of its buffers, changed.
+    void mediaSourceChanged(const std::string& url);
+#endif
+#if WEBKIT_WITH_SELECTION
+    /// The copy, cut or paste event at `target`, with `text` for a paste. True: a listener canceled it; `out` is the text
+    /// that it wants in the clipboard.
+    bool clipboardEvent(const char* type, Node& target, const std::string& text, std::string& out);
+    /// What a key or a command does in the editing host of the selection (editing.js). False: nothing.
+    bool edit(const char* command, const std::string& argument = std::string());
+#endif
 
     /// Run the requestAnimationFrame callbacks.
     void animationFrame(double timestamp);

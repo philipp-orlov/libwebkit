@@ -12,6 +12,9 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <map>
+#include <optional>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -29,6 +32,10 @@
 #include "net/blocklist.hpp"
 #include "net/cookies.hpp"
 #include "net/hsts.hpp"
+#if WEBKIT_WITH_HTTP_AUTH
+#include "crypt/random.hpp"
+#include "net/http_auth.hpp"
+#endif
 #include "net/public_suffix.hpp"
 #include "net/tracking_params.hpp"
 #include "webkit/platform.hpp"
@@ -351,6 +358,25 @@ struct NetworkFetcher::Network
     std::unordered_map<std::uint64_t, std::uint64_t> active;  ///< load id → http id; on the network thread only
     std::unordered_map<std::uint64_t, std::uint64_t> sockets;  ///< WebSocket id → http id; on the network thread only
 
+#if WEBKIT_WITH_HTTP_AUTH
+    HttpLogins logins;  ///< (all three on the network thread only)
+    /// The loads that wait for a login of the user, by origin and realm: one question for all of them.
+    std::map<std::pair<std::string, std::string>, std::vector<std::pair<std::uint64_t, std::function<void(bool)>>>> asking;
+    std::set<std::uint64_t> waiting;  ///< the ids of these loads, without the canceled ones
+
+    /// The user answered (`ok`): the loads go on.
+    void answered(const std::pair<std::string, std::string>& space, bool ok)
+    {
+        const auto it = asking.find(space);
+        if (it == asking.end())
+            return;
+        const auto loads = std::move(it->second);
+        asking.erase(it);
+        for (const auto& [id, go] : loads)
+            go(waiting.erase(id) > 0 && ok);
+    }
+#endif
+
     Url doh;  ///< the resolver of DNS over HTTPS; not valid: the system resolver
 
     Network(const std::string& dohUrl, const std::string& dohAddress) : loop(4096, 4096)
@@ -424,6 +450,10 @@ struct NetworkFetcher::Network
     ~Network()
     {
         loop.post([this] {
+#if WEBKIT_WITH_HTTP_AUTH
+            while (!asking.empty())
+                answered(asking.begin()->first, false);
+#endif
             client.reset();
             loop.stop();
         });
@@ -443,6 +473,11 @@ Loader::~Loader()
 {
     *alive_ = false;
     pending_->clear();
+#if WEBKIT_WITH_EVENT_STREAMS
+    for (const auto& s : *streams_)
+        fetcher_->cancel(s.first);
+    streams_->clear();
+#endif
     for (const auto& s : *sockets_)
         closeWebSocket(s.first, 1001, {});
     sockets_->clear();
@@ -468,11 +503,56 @@ struct Exchange
     int redirects = 0;
     std::function<void(ResourceResponse&&)> done;
     std::shared_ptr<BodyStream> stream;  ///< the body goes here (streamIf), and done has run
+#if WEBKIT_WITH_EVENT_STREAMS
+    bool streamed = false;               ///< the body goes to request.onBody, and done has run
+#endif
+#if WEBKIT_WITH_HTTP_AUTH
+    std::optional<HttpChallenge> challenge;  ///< of this response, when a login can answer it
+    std::string sentUser, sentPassword;      ///< the login that the last request had
+    bool sent = false;
+    bool triedUrl = false;                   ///< the login of the URL ("https://name:password@host/")
+    int failures = 0;
+    int attempts = 0;                        ///< the requests again with a known login
+#endif
 };
+
+#if WEBKIT_WITH_HTTP_AUTH
+/// A login goes only with a navigation of the main frame and to the site of the page: a third party cannot know the
+/// user by it, and its question would look as one of the page.
+bool canAuthenticate(const ResourceRequest& rq)
+{
+    if (!rq.credentials || !(rq.topLevelNavigation || rq.firstParty.empty() || registrableDomain(rq.firstParty) == registrableDomain(rq.url.host)))
+        return false;
+    for (const auto& h : rq.headers)
+        if (equalsIgnoringCase(h.first, "authorization"))
+            return false;
+    return true;
+}
+
+std::string randomHex()
+{
+    std::uint8_t bytes[16];
+    crypto::randomBytes(bytes, sizeof bytes);
+    std::string out;
+    for (const std::uint8_t b : bytes) {
+        out += "0123456789abcdef"[b >> 4];
+        out += "0123456789abcdef"[b & 15];
+    }
+    return out;
+}
+#endif
 
 }  // namespace
 
 namespace {
+
+#if WEBKIT_WITH_EVENT_STREAMS
+/// A body that a page reads as it comes: events, and lines of JSON.
+bool isEventStream(const std::string& mimeType)
+{
+    return mimeType == "text/event-stream" || mimeType == "application/x-ndjson" || mimeType == "application/ndjson" || mimeType == "application/jsonl";
+}
+#endif
 
 std::string referrerPolicyName(ReferrerPolicy policy)
 {
@@ -502,6 +582,9 @@ FetchRequest toFetch(ResourceRequest&& rq, const std::string& userAgent)
     f.navigation = rq.navigation;
     f.timeoutMs = rq.timeoutMs;
     f.stream = rq.stream;
+#if WEBKIT_WITH_EVENT_STREAMS
+    f.onBody = std::move(rq.onBody);
+#endif
     return f;
 }
 
@@ -523,6 +606,9 @@ ResourceResponse fromFetch(FetchResponse&& f)
     r.tlsIssuer = std::move(f.tlsIssuer);
     r.redirected = f.redirected;
     r.downloaded = f.downloaded;
+#if WEBKIT_WITH_EVENT_STREAMS
+    r.streamed = f.streamed;
+#endif
     r.stream = std::move(f.stream);
     r.streamKeep = std::move(f.streamKeep);
     return r;
@@ -545,6 +631,9 @@ ResourceRequest fromFetch(FetchRequest&& f)
     rq.navigation = f.navigation;
     rq.timeoutMs = f.timeoutMs;
     rq.stream = f.stream;
+#if WEBKIT_WITH_EVENT_STREAMS
+    rq.onBody = std::move(f.onBody);
+#endif
     if (f.stream == FetchRequest::Stream::Always)
         rq.streamIf = [](const ResourceResponse&) { return true; };
     else if (f.stream == FetchRequest::Stream::UnlessShown)
@@ -568,6 +657,9 @@ FetchResponse toFetch(ResourceResponse&& r)
     f.tlsIssuer = std::move(r.tlsIssuer);
     f.redirected = r.redirected;
     f.downloaded = r.downloaded;
+#if WEBKIT_WITH_EVENT_STREAMS
+    f.streamed = r.streamed;
+#endif
     f.stream = std::move(r.stream);
     f.streamKeep = std::move(r.streamKeep);
     return f;
@@ -585,8 +677,29 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
     auto pending = pending_;
     pending->emplace(id, std::move(done));
     platform::RunLoop& mainLoop = main_;
+#if WEBKIT_WITH_EVENT_STREAMS
+    auto streams = streams_;
+    if (request.onBody) {
+        streams->emplace(id, std::move(request.onBody));
+        request.onBody = [&mainLoop, alive, streams, id](std::string&& piece, bool end, const std::string& error) {
+            mainLoop.post([alive, streams, id, piece = std::move(piece), end, error]() mutable {
+                auto it = *alive ? streams->find(id) : streams->end();
+                if (it == streams->end())
+                    return;
+                const auto onBody = it->second;  // (a copy: what it runs may cancel the load)
+                if (end)
+                    streams->erase(it);
+                onBody(std::move(piece), end, error);
+            });
+        };
+    }
+#endif
     // `finish` runs on the main loop: it drops canceled loads.
+#if WEBKIT_WITH_EVENT_STREAMS
+    auto finish = [this, alive, pending, streams, id, blocked = trackerBlocked_](ResourceResponse&& r) {
+#else
     auto finish = [this, alive, pending, id, blocked = trackerBlocked_](ResourceResponse&& r) {
+#endif
         if (!*alive)
             return;
         if (r.stream && !r.streamKeep)
@@ -601,6 +714,10 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
         }
         std::function<void(ResourceResponse&&)> done = std::move(it->second);
         pending->erase(it);
+#if WEBKIT_WITH_EVENT_STREAMS
+        if (!r.streamed)
+            streams->erase(id);
+#endif
         done(std::move(r));
     };
     if (!request.blocked.empty()) {
@@ -726,9 +843,17 @@ void NetworkFetcher::send(std::uint64_t id, ResourceRequest request, std::functi
     CookieJar* cookies = &cookies_;
     HstsList* hsts = hsts_;
     const std::string userAgent = ex->request.userAgent;
+#if WEBKIT_WITH_HTTP_AUTH
+    const auto authenticate = authenticate_;
+    const std::weak_ptr<Network> weak = net_;
+#endif
     // One hop: send the request, then follow a redirect or finish.
     auto send = std::make_shared<std::function<void()>>();
+#if WEBKIT_WITH_HTTP_AUTH
+    *send = [ex, network, mainLoop, cookies, hsts, userAgent, send, authenticate, weak]() {
+#else
     *send = [ex, network, mainLoop, cookies, hsts, userAgent, send]() {
+#endif
         if (Url& to = ex->request.url; hsts && to.scheme == "http" && hsts->has(to.host, std::time(nullptr))) {
             // HSTS: the host said that requests to it must use https.
             to.scheme = "https";
@@ -767,7 +892,15 @@ void NetworkFetcher::send(std::uint64_t id, ResourceRequest request, std::functi
         if (!hasLanguage)
             req.headers.emplace_back("Accept-Language", "en-US,en;q=0.9");
         req.headers.emplace_back("User-Agent", userAgent);
+#if WEBKIT_WITH_EVENT_STREAMS
+        // (An encoded body is decoded whole: events ask for a plain one.)
+        const bool events = rq.onBody && std::any_of(rq.headers.begin(), rq.headers.end(), [](const auto& h) {
+            return equalsIgnoringCase(h.first, "accept") && h.second.find("text/event-stream") != std::string::npos;
+        });
+        req.headers.emplace_back("Accept-Encoding", events ? "identity" : acceptEncoding());
+#else
         req.headers.emplace_back("Accept-Encoding", acceptEncoding());
+#endif
         // Global Privacy Control: the user does not allow the sale or the sharing of their data. (No DNT header: it is
         // out of use.)
         req.headers.emplace_back("Sec-GPC", "1");
@@ -784,6 +917,16 @@ void NetworkFetcher::send(std::uint64_t id, ResourceRequest request, std::functi
             if (!c.empty())
                 req.headers.emplace_back("Cookie", c);
         }
+#if WEBKIT_WITH_HTTP_AUTH
+        ex->sent = false;
+        if (canAuthenticate(rq))
+            if (HttpLogin* login = network->logins.forPath(u.origin(), u.path)) {
+                req.headers.emplace_back("Authorization", authorizationFor(*login, req.method, req.target, randomHex()));
+                ex->sent = true;
+                ex->sentUser = login->user;
+                ex->sentPassword = login->password;
+            }
+#endif
         // One order for the headers of each request, so that the order tells nothing about the request: Accept,
         // Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest, Origin, Content-Type, Range, Accept-Language, User-Agent,
         // Referer, Accept-Encoding, Cookie, Sec-GPC, then the other headers of the page in their order. (libhttp adds
@@ -832,6 +975,19 @@ void NetworkFetcher::send(std::uint64_t id, ResourceRequest request, std::functi
             // A body that the page does not keep (a download): the response goes now, the body to a stream. Not for a
             // redirect, and not with a content encoding (the body is decoded whole).
             const int s = r.status;
+#if WEBKIT_WITH_HTTP_AUTH
+            ex->challenge.reset();
+            if (s == 401 && canAuthenticate(ex->request)) {
+                std::vector<HttpChallenge> all;
+                for (const auto& h : r.headers)
+                    if (equalsIgnoringCase(h.first, "www-authenticate"))
+                        for (HttpChallenge& c : parseChallenges(h.second))
+                            all.push_back(std::move(c));
+                ex->challenge = chooseChallenge(all);
+                if (ex->challenge)
+                    return;  // (no stream: a login can follow)
+            }
+#endif
             const bool redirect = (s == 301 || s == 302 || s == 303 || s == 307 || s == 308) && !r.header("location").empty() &&
                                   ex->redirects < kMaxRedirects;
             if (!redirect && ex->request.streamIf && (ex->encoding.empty() || equalsIgnoringCase(ex->encoding, "identity")) &&
@@ -848,15 +1004,41 @@ void NetworkFetcher::send(std::uint64_t id, ResourceRequest request, std::functi
                 head.stream = ex->stream;
                 ex->done(std::move(head));
             }
+#if WEBKIT_WITH_EVENT_STREAMS
+            if (!redirect && ex->request.onBody && s >= 200 && s < 300 && isEventStream(r.mimeType) &&
+                (ex->encoding.empty() || equalsIgnoringCase(ex->encoding, "identity"))) {
+                ex->streamed = true;
+                ResourceResponse head = r;
+                head.streamed = true;
+                ex->done(std::move(head));
+            }
+#endif
         };
         handlers.onBody = [ex](std::string_view chunk) {
+#if WEBKIT_WITH_EVENT_STREAMS
+            if (ex->streamed) {
+                ex->request.onBody(std::string(chunk), false, std::string());
+                return;
+            }
+#endif
             if (ex->stream)
                 ex->stream->write(chunk);
             else if (ex->response.body.size() + chunk.size() <= kMaxBody)
                 ex->response.body.append(chunk);
         };
+#if WEBKIT_WITH_HTTP_AUTH
+        handlers.onEnd = [ex, network, send, authenticate, mainLoop, weak]() {
+#else
         handlers.onEnd = [ex, network, send]() {
+#endif
             network->active.erase(ex->id);
+#if WEBKIT_WITH_EVENT_STREAMS
+            if (ex->streamed) {
+                ex->request.onBody(std::string(), true, std::string());
+                *send = nullptr;
+                return;
+            }
+#endif
             if (ex->stream) {
                 ex->stream->end(std::string());
                 *send = nullptr;
@@ -901,17 +1083,99 @@ void NetworkFetcher::send(std::uint64_t id, ResourceRequest request, std::functi
                     return;
                 }
             }
-            std::string error;
-            if (!decodeBody(ex->encoding, r.body, error)) {
-                r.status = 0;
-                r.error = error;
-                r.body.clear();
+            const auto finish = [ex, send] {
+                ResourceResponse& r = ex->response;
+                std::string error;
+                if (!decodeBody(ex->encoding, r.body, error)) {
+                    r.status = 0;
+                    r.error = error;
+                    r.body.clear();
+                }
+                *send = nullptr;  // breaks the cycle send → handlers → send
+                ex->done(std::move(r));
+            };
+#if WEBKIT_WITH_HTTP_AUTH
+            if (ex->challenge) {
+                const HttpChallenge challenge = std::move(*ex->challenge);
+                ex->challenge.reset();
+                const Url& u = ex->request.url;
+                const std::pair<std::string, std::string> space(u.origin(), challenge.parameter("realm"));
+                const auto use = [&](std::string user, std::string password) {
+                    HttpLogin login;
+                    login.challenge = challenge;
+                    login.user = std::move(user);
+                    login.password = std::move(password);
+                    login.path = u.path.substr(0, u.path.rfind('/') + 1);
+                    if (const HttpLogin* old = network->logins.find(space.first, space.second); old && login.path.compare(0, old->path.size(), old->path) == 0)
+                        login.path = old->path;
+                    network->logins.set(space.first, std::move(login));
+                };
+                HttpLogin* known = network->logins.find(space.first, space.second);
+                if (known && ++ex->attempts <= 4 &&
+                    (!ex->sent || known->user != ex->sentUser || known->password != ex->sentPassword ||
+                     equalsIgnoringCase(challenge.parameter("stale"), "true"))) {
+                    // Another path of the realm, a login that came since, or a nonce that is too old.
+                    use(std::string(known->user), std::string(known->password));
+                    (*send)();
+                    return;
+                }
+                if (known && ex->sent) {
+                    network->logins.remove(space.first, space.second);
+                    ++ex->failures;
+                }
+                if (!ex->triedUrl && ex->request.topLevelNavigation && !u.username.empty()) {
+                    ex->triedUrl = true;
+                    use(percentDecode(u.username), percentDecode(u.password));
+                    (*send)();
+                    return;
+                }
+                if (authenticate) {
+                    auto& loads = network->asking[space];
+                    const bool first = loads.empty();
+                    network->waiting.insert(ex->id);
+                    loads.emplace_back(ex->id, [ex, send, finish](bool ok) {
+                        if (ok)
+                            (*send)();
+                        else
+                            finish();
+                    });
+                    if (first) {
+                        AuthenticationChallenge question;
+                        question.origin = space.first;
+                        question.realm = space.second;
+                        question.secure = u.scheme == "https" || challenge.scheme == "digest";
+                        question.failures = ex->failures;
+                        const std::string path = u.path.substr(0, u.path.rfind('/') + 1);
+                        mainLoop->post([authenticate, question, weak, space, challenge, path] {
+                            if (!weak.lock())
+                                return;
+                            authenticate(question, [weak, space, challenge, path](bool ok, const std::string& user, const std::string& password) {
+                                const std::shared_ptr<Network> network = weak.lock();
+                                if (!network)
+                                    return;
+                                network->loop.post([network = network.get(), ok, user, password, space, challenge, path] {
+                                    if (ok)
+                                        network->logins.set(space.first, HttpLogin{challenge, user, password, path, 0});
+                                    network->answered(space, ok);
+                                });
+                            });
+                        });
+                    }
+                    return;
+                }
             }
-            *send = nullptr;  // breaks the cycle send → handlers → send
-            ex->done(std::move(r));
+#endif
+            finish();
         };
         handlers.onError = [ex, network, send](int, std::string message) {
             network->active.erase(ex->id);
+#if WEBKIT_WITH_EVENT_STREAMS
+            if (ex->streamed) {
+                ex->request.onBody(std::string(), true, message.empty() ? std::string("The network connection was lost.") : message);
+                *send = nullptr;
+                return;
+            }
+#endif
             if (ex->stream) {
                 ex->stream->end(message.empty() ? std::string("The network connection was lost.") : message);
                 *send = nullptr;
@@ -944,6 +1208,11 @@ void Loader::cancelAll(std::uint64_t except)
     for (const auto& p : *pending_)
         if (p.first != except)
             ids.push_back(p.first);
+#if WEBKIT_WITH_EVENT_STREAMS
+    for (const auto& s : *streams_)
+        if (s.first != except && !pending_->count(s.first))
+            ids.push_back(s.first);
+#endif
     for (std::uint64_t id : ids)
         cancel(id);
     // The WebSockets of the document that goes: closed as it goes away, with no more events.
@@ -1208,7 +1477,11 @@ void BodyStream::notify(bool now)
 
 void Loader::cancel(std::uint64_t id)
 {
+#if WEBKIT_WITH_EVENT_STREAMS
+    if (pending_->erase(id) + streams_->erase(id) != 0)
+#else
     if (pending_->erase(id) != 0)
+#endif
         fetcher_->cancel(id);
 }
 
@@ -1218,6 +1491,9 @@ void NetworkFetcher::cancel(std::uint64_t id)
         return;
     Network* network = net_.get();
     network->loop.post([network, id] {
+#if WEBKIT_WITH_HTTP_AUTH
+        network->waiting.erase(id);
+#endif
         auto it = network->active.find(id);
         if (it != network->active.end())
             network->client->cancel(it->second);
@@ -1246,6 +1522,9 @@ std::shared_ptr<ResourceFetcher> makeNetworkFetcher(const WebViewConfiguration& 
     platform::Platform& platform = configuration.platform ? *configuration.platform : platform::defaultPlatform();
     owned->fetcher = std::make_unique<NetworkFetcher>(platform.runLoop(), owned->store->cookieJar(), &owned->store->hstsList(),
                                                       configuration.dnsOverHttps.url, configuration.dnsOverHttps.address, std::move(trackers));
+#if WEBKIT_WITH_HTTP_AUTH
+    owned->fetcher->setAuthenticate(configuration.authenticate);
+#endif
     NetworkFetcher* fetcher = owned->fetcher.get();
     return std::shared_ptr<ResourceFetcher>(std::move(owned), fetcher);
 }

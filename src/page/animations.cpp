@@ -226,6 +226,21 @@ bool same(const Shadow* a, const Shadow* b)
             return false;
     return a == b;
 }
+#if WEBKIT_WITH_FILTERS
+bool same(const FilterStyle* a, const FilterStyle* b)
+{
+    if (!a || !b)
+        return a == b;
+    if (a->count != b->count)
+        return false;
+    for (int i = 0; i < a->count; ++i) {
+        const FilterFunction &x = a->functions[i], &y = b->functions[i];
+        if (x.type != y.type || x.value != y.value || x.x != y.x || x.y != y.y || x.color != y.color)
+            return false;
+    }
+    return true;
+}
+#endif
 bool plainTracks(const GridTrackList* l)
 {
     if (!l || l->autoRepeatAt != 0xFFFF)
@@ -368,6 +383,38 @@ const Shadow* mix(const Shadow* a, const Shadow* b, float t, mem::Arena& arena)
     }
     return first;
 }
+#if WEBKIT_WITH_FILTERS
+const FilterStyle* mix(const FilterStyle* a, const FilterStyle* b, float t, mem::Arena& arena)
+{
+    if (t <= 0)
+        return a;
+    if (t >= 1)
+        return b;
+    const int na = a ? a->count : 0, nb = b ? b->count : 0, n = std::max(na, nb);
+    for (int i = 0; i < std::min(na, nb); ++i)
+        if (a->functions[i].type != b->functions[i].type)
+            return t < 0.5f ? a : b;  // (lists that do not agree)
+    auto* functions = static_cast<FilterFunction*>(arena.allocate(sizeof(FilterFunction) * std::size_t(n), alignof(FilterFunction)));
+    for (int i = 0; i < n; ++i) {
+        // (The shorter list goes on with functions that do nothing.)
+        FilterFunction none;
+        none.type = (i < na ? a : b)->functions[i].type;
+        none.color = Color{0, 0, 0, 0};
+        using F = FilterFunction;
+        none.value = none.type == F::Brightness || none.type == F::Contrast || none.type == F::Saturate || none.type == F::Opacity ? 1.f : 0.f;
+        const FilterFunction &x = i < na ? a->functions[i] : none, &y = i < nb ? b->functions[i] : none;
+        FilterFunction f = none;
+        f.value = x.value + (y.value - x.value) * t;
+        f.x = x.x + (y.x - x.x) * t, f.y = x.y + (y.y - x.y) * t;
+        f.color = mix(x.color, y.color, t, arena);
+        functions[i] = f;
+    }
+    auto* out = arena.create<FilterStyle>();
+    out->functions = functions;
+    out->count = n;
+    return out;
+}
+#endif
 const GridTrackList* mix(const GridTrackList* a, const GridTrackList* b, float t, mem::Arena& arena)
 {
     bool ok = plainTracks(a) && plainTracks(b) && a->count == b->count;
@@ -404,6 +451,12 @@ const PropertyId kAnimatable[] = {
     PropertyId::GridTemplateRows, PropertyId::GridTemplateColumns, PropertyId::BackgroundPositionX, PropertyId::BackgroundPositionY,
     PropertyId::TextDecorationColor, PropertyId::StrokeDashoffset, PropertyId::StrokeDasharray, PropertyId::StrokeWidth,
     PropertyId::FillOpacity, PropertyId::StrokeOpacity, PropertyId::Fill, PropertyId::Stroke,
+#if WEBKIT_WITH_FILTERS
+    PropertyId::Filter,
+#if !defined(__APPLE__)
+    PropertyId::BackdropFilter,
+#endif
+#endif
 };
 
 bool isSvgProperty(PropertyId id)
@@ -421,6 +474,12 @@ void fields(PropertyId id, F&& f)
 #define SVG(expr) f([](auto& s) -> auto& { return const_cast<SvgStyle*>(s.svg)->expr; })
     switch (id) {
     case P::Opacity: FIELD(opacity); break;
+#if WEBKIT_WITH_FILTERS
+    case P::Filter: FIELD(filter); break;
+#if !defined(__APPLE__)
+    case P::BackdropFilter: FIELD(backdropFilter); break;
+#endif
+#endif
     case P::Color: FIELD(color); break;
     case P::BackgroundColor: FIELD(backgroundColor); break;
     case P::BorderTopColor: FIELD(borderColor[0]); break;
@@ -506,6 +565,9 @@ void mixProperty(PropertyId id, ComputedStyle& out, const ComputedStyle& a, cons
     if (isSvgProperty(id))
         out.svg = arena.create<SvgStyle>(*out.svg);  // (the style shares it with others)
     fields(id, [&](auto access) { access(out) = mix(access(a), access(b), t, arena); });
+#if WEBKIT_WITH_FILTERS
+    out.hasFilterOrClip = out.hasFilterOrClip || out.filter || out.backdropFilter;
+#endif
 }
 
 /// The values of a style, with what its pointers give, kept after the arena of the style.
@@ -518,6 +580,10 @@ struct Snapshot
     std::vector<char> tracks[2];
 
     std::string urls[2];
+#if WEBKIT_WITH_FILTERS
+    std::vector<FilterFunction> functions[2];
+    FilterStyle filters[2];
+#endif
 
     explicit Snapshot(const ComputedStyle& style) : s(style), svg(*style.svg)
     {
@@ -547,6 +613,18 @@ struct Snapshot
         for (std::size_t i = 0; i < count; ++i)
             shadows[i].next = i + 1 < count ? &shadows[i + 1] : nullptr;
         s.boxShadow = count ? shadows.data() : nullptr;
+#if WEBKIT_WITH_FILTERS
+        int f = 0;
+        for (const FilterStyle* ComputedStyle::* part : {&ComputedStyle::filter, &ComputedStyle::backdropFilter}) {
+            if (const FilterStyle* l = s.*part) {
+                functions[f].assign(l->functions, l->functions + l->count);
+                filters[f].functions = functions[f].data();
+                filters[f].count = l->count;
+                s.*part = &filters[f];
+            }
+            ++f;
+        }
+#endif
         int k = 0;
         for (const GridTrackList* ComputedStyle::* part : {&ComputedStyle::gridRows, &ComputedStyle::gridColumns}) {
             if (const GridTrackList* l = s.*part) {

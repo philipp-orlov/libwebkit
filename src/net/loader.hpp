@@ -63,6 +63,10 @@ struct ResourceRequest
     /// ResourceResponse::body; the response comes at once with a BodyStream that gets the body. (NetworkFetcher sets it
     /// from `stream`.)
     std::function<bool(const ResourceResponse& head)> streamIf;
+#if WEBKIT_WITH_EVENT_STREAMS
+    /// As FetchRequest::onBody. (Loader::load runs it on the main thread.)
+    std::function<void(std::string&& piece, bool end, const std::string& error)> onBody;
+#endif
 };
 
 struct ResourceResponse
@@ -80,6 +84,9 @@ struct ResourceResponse
     std::string tlsIssuer;   ///< https: the issuer of the server's certificate
     bool redirected = false;
     bool downloaded = false;  ///< the fetcher kept the body as a download (FetchResponse::downloaded)
+#if WEBKIT_WITH_EVENT_STREAMS
+    bool streamed = false;  ///< the body goes to ResourceRequest::onBody
+#endif
     std::shared_ptr<BodyStream> stream;  ///< the body, when ResourceRequest::streamIf took it
     std::shared_ptr<void> streamKeep;    ///< the network thread of the stream, kept while the stream is in use (main thread)
 
@@ -185,6 +192,11 @@ private:
     /// The `done` of each load that has not run. Only the main thread touches them (they hold its objects); the fetcher
     /// only knows the id.
     std::shared_ptr<std::unordered_map<std::uint64_t, std::function<void(ResourceResponse&&)>>> pending_;
+#if WEBKIT_WITH_EVENT_STREAMS
+    /// ResourceRequest::onBody of each load, until its body ends, as `pending_`.
+    std::shared_ptr<std::unordered_map<std::uint64_t, std::function<void(std::string&&, bool, const std::string&)>>> streams_ =
+        std::make_shared<std::unordered_map<std::uint64_t, std::function<void(std::string&&, bool, const std::string&)>>>();
+#endif
     /// The events of each open WebSocket, as `pending_`.
     std::shared_ptr<std::unordered_map<std::uint64_t, WebSocketEvents>> sockets_;
     std::unordered_map<std::string, std::pair<std::string, std::string>> blobs_;  ///< URL → type, bytes
@@ -201,6 +213,10 @@ public:
     NetworkFetcher(platform::RunLoop& mainLoop, CookieJar& cookies, HstsList* hsts, std::string dohUrl, std::string dohAddress,
                    std::function<std::shared_ptr<const Blocklist>()> trackers);
     ~NetworkFetcher() override;
+#if WEBKIT_WITH_HTTP_AUTH
+    /// WebViewConfiguration::authenticate; before the first load.
+    void setAuthenticate(std::function<void(const AuthenticationChallenge&, AuthenticationReply)> ask) { authenticate_ = std::move(ask); }
+#endif
 
     void fetch(std::uint64_t id, FetchRequest request, std::function<void(FetchResponse&&)> done) override;
     void cancel(std::uint64_t id) override;
@@ -223,6 +239,9 @@ private:
     std::string dohUrl_, dohAddress_;
     std::function<std::shared_ptr<const Blocklist>()> trackers_;
     std::shared_ptr<Network> net_;
+#if WEBKIT_WITH_HTTP_AUTH
+    std::function<void(const AuthenticationChallenge&, AuthenticationReply)> authenticate_;
+#endif
 };
 
 /// A FetchResponse as the loader has it.

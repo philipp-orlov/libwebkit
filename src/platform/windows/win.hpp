@@ -189,6 +189,11 @@ std::unique_ptr<Canvas> createCanvas(int width, int height);
 /// Video and audio (media_windows.cpp): Platform::createMediaPlayer and Platform::canPlayMedia.
 std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url, MediaFetch fetch, RunLoop& loop);
 std::string canPlayMedia(std::string_view type);
+#if WEBKIT_WITH_MEDIA_SOURCE
+std::shared_ptr<MediaSource> createMediaSource(std::function<void()> changed, RunLoop& loop);
+std::unique_ptr<MediaPlayer> createMediaPlayer(const std::shared_ptr<MediaSource>& source);
+bool canPlayMediaSource(const std::string& type);
+#endif
 
 /// The main thread runs a task or a timer of the run loop now.
 bool runLoopBusy();

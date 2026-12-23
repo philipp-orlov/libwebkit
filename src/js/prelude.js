@@ -1780,10 +1780,10 @@ function fetch(input, init) {
         const headers = [];
         for (const [k, v] of request.headers) headers.push(k, v);
         const credentials = request.credentials === 'include' || (request.credentials === 'same-origin' && sameOrigin(request.url));
-        let done = false;
+        let done = false, pieces = null;  // (pieces: the controller of a body that arrives piece by piece)
         // (The engine does the checks of CORS for the mode: see __load.)
         const id = global.__load(request.method, request.url, headers, request.__bytes, credentials,
-            (status, statusText, list, bytes, url, redirected, error) => {
+            (status, statusText, list, bytes, url, redirected, error, streamed) => {
                 if (done) return;
                 done = true;
                 if (error) { reject(new TypeError('Load failed: ' + error)); return; }
@@ -1791,11 +1791,26 @@ function fetch(input, init) {
                 for (let i = 0; i + 1 < list.length; i += 2) h.append(list[i], list[i + 1]);
                 const r = new Response(null, { status, statusText, headers: h });
                 r.__bytes = bytes; r.__url = url; r.__redirected = redirected;
+                if (streamed) {
+                    r.__bytes = null;
+                    r.__stream = new ReadableStream({ start: (c) => { pieces = c; }, cancel: () => { pieces = null; global.__abort(id); } });
+                }
                 r.__type = status === 0 ? 'opaque' : sameOrigin(url) ? 'basic' : 'cors';
                 resolve(r);
-            }, request.mode);
+            }, request.mode,
+            (bytes, end, error) => {
+                if (!pieces) return;
+                if (!end) { pieces.enqueue(bytes); return; }
+                if (error) pieces.error(new TypeError('Load failed: ' + error)); else pieces.close();
+                pieces = null;
+            });
         if (signal) {
             signal.addEventListener('abort', () => {
+                if (pieces) {
+                    global.__abort(id);
+                    pieces.error(signal.reason);
+                    pieces = null;
+                }
                 if (done) return;
                 done = true;
                 global.__abort(id);
@@ -2461,12 +2476,38 @@ for (const [name, get] of [['width', () => innerWidth], ['height', () => innerHe
 define('visualViewport', viewport);
 
 // ------------------------------------------------------------------------------------------- navigator ---
-navigator.clipboard = {
+const clipboardWrite = global.__clipboardWrite;
+delete global.__clipboardWrite;
+navigator.clipboard = clipboardWrite ? {
+    // (WEBKIT_WITH_CLIPBOARD: the text goes to the clipboard of the system. No page reads it: the user pastes.)
+    writeText: async (text) => {
+        if (!clipboardWrite(String(text))) throw new DOMException('Write permission denied: no click or key of the user came before.', 'NotAllowedError');
+    },
+    write: async (items) => {
+        const item = [...items].find((i) => i.types.includes('text/plain'));
+        if (!item) throw new DOMException('Only text/plain can be written to the clipboard.', 'NotAllowedError');
+        const text = await (await item.getType('text/plain')).text();
+        return navigator.clipboard.writeText(text);
+    },
+    readText: async () => { throw new DOMException('Read permission denied.', 'NotAllowedError'); },
+    read: async () => { throw new DOMException('Read permission denied.', 'NotAllowedError'); },
+} : {
     writeText: (text) => { hidden(navigator.clipboard, '__text', String(text)); return Promise.resolve(); },
     readText: () => Promise.resolve(navigator.clipboard.__text || ''),
     write: () => Promise.resolve(),
     read: () => Promise.resolve([]),
 };
+if (clipboardWrite)
+    define('ClipboardItem', class ClipboardItem {
+        constructor(items) { hidden(this, '__items', { ...items }); }
+        get types() { return Object.freeze(Object.keys(this.__items)); }
+        static supports(type) { return type === 'text/plain'; }
+        async getType(type) {
+            if (!(type in this.__items)) throw new DOMException(`The type '${type}' was not found.`, 'NotFoundError');
+            const data = await this.__items[type];
+            return data instanceof Blob ? data : new Blob([String(data)], { type });
+        }
+    });
 navigator.permissions = { query: (d) => Promise.resolve({ name: d?.name, state: 'prompt', onchange: null }) };
 navigator.storage = { estimate: () => Promise.resolve({ quota: 10 << 20, usage: 0 }), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) };
 navigator.userActivation = { hasBeenActive: true, isActive: false };

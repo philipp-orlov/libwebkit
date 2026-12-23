@@ -49,10 +49,75 @@ void Page::scheduleMediaTick(double milliseconds)
     });
 }
 
+#if WEBKIT_WITH_MEDIA_SOURCE
+platform::MediaSource* Page::mediaSource(const std::string& url)
+{
+    for (const auto& m : players_)
+        if (m->source && m->src == url)
+            return m->source.get();
+    return nullptr;
+}
+
+bool Page::mediaSourceTick(Media& m, const platform::MediaState& s)
+{
+    Element& e = *m.element;
+    if (s.duration != m.duration) {
+        m.duration = s.duration;
+        mediaEvent(e, "durationchange");
+    }
+    if ((s.width != m.width || s.height != m.height) && s.width > 0 && e.hasTag(names::video)) {
+        const bool first = m.width == 0;
+        m.width = s.width;
+        m.height = s.height;
+        ElementRare& r = e.rare();
+        r.videoWidth = s.width;
+        r.videoHeight = s.height;
+        ++layoutEpoch_;
+        invalidate();
+        if (!first)
+            mediaEvent(e, "resize");
+    }
+    const int before = m.readyState, now = s.readyState;
+    m.readyState = now;
+    if (before == 0)
+        mediaEvent(e, "loadedmetadata");
+    if (now >= 2 && !m.loadedData) {
+        m.loadedData = true;
+        m.framesUntil = monotonicMilliseconds() + 1000;
+        mediaEvent(e, "loadeddata");
+    }
+    if (now >= 3 && before < 3) {
+        mediaEvent(e, "canplay");
+        if (!m.paused)
+            mediaEvent(e, "playing");
+        else if (e.hasAttribute(names::autoplay) && m.muted && m.connected)
+            mediaPlay(e);
+        invalidate();  // (its controls)
+    } else if (now < 3 && before >= 3 && !m.paused && !s.ended) {
+        mediaEvent(e, "waiting");
+    }
+    if (now >= 4 && before < 4)
+        mediaEvent(e, "canplaythrough");
+    return now < 4 || !m.paused;
+}
+#endif
+
 void Page::mediaLoad(Element& element)
 {
     Media& m = *mediaOf(element, true);
     m.player.reset();
+#if WEBKIT_WITH_MEDIA_SOURCE
+    if (m.source) {
+        // The source closes: its script learns it in a later task.
+        m.source.reset();
+        platform_.runLoop().post([this, alive = alive_, gen = generation_, url = m.src] {
+            if (*alive && gen == generation_ && bindings_)
+                bindings_->mediaSourceChanged(url);
+        });
+    }
+    m.width = m.height = 0;
+    m.loadedData = false;
+#endif
     m.src.clear();
     m.paused = true;
     m.ended = m.seeking = m.shown = false;
@@ -81,10 +146,28 @@ void Page::mediaLoad(Element& element)
     if (!has)
         return;
     Url url = doc_->completeUrl(src);
+#if WEBKIT_WITH_MEDIA_SOURCE
+    if (mediaSources_.count(url.href())) {
+        m.source = platform_.createMediaSource([this, alive = alive_, gen = generation_, address = url.href()] {
+            if (!*alive || gen != generation_ || !bindings_)
+                return;
+            bindings_->mediaSourceChanged(address);
+            if (*alive && gen == generation_)
+                scheduleMediaTick(4);
+        });
+        if (m.source)
+            m.player = platform_.createMediaPlayer(m.source);
+    } else
+#endif
     if (!src.empty() && url.valid && checkRequest(url, "video").empty()) {  // (mixed content: the player gets https)
         // The player of the system makes no request: it asks the loader for each byte range, as an image loads.
         platform::MediaFetch fetch;
-        if (url.isHttp()) {
+#if WEBKIT_WITH_MEDIA_SOURCE
+        const bool loads = url.isHttp() || url.scheme == "blob" || url.scheme == "data";
+#else
+        const bool loads = url.isHttp();
+#endif
+        if (loads) {
             const char* destination = element.hasTag(names::video) ? "video" : "audio";
             fetch = [this, alive = alive_, url, destination, from = Ref<Element>(&element)](std::uint64_t first, std::uint64_t last,
                                                                                           std::function<void(platform::MediaBytes&&)> done) {
@@ -250,6 +333,9 @@ MediaInfo Page::mediaInfo(Element& element)
         const platform::MediaState s = m->player->state();
         info.time = m->seeking ? m->seekTarget : m->ended && std::isfinite(m->duration) ? m->duration : s.time;
         info.buffered = s.buffered;
+#if WEBKIT_WITH_MEDIA_SOURCE
+        info.ranges = s.ranges;
+#endif
     }
     return info;
 }
@@ -288,6 +374,12 @@ void Page::mediaTick()
             slow = true;
             continue;
         }
+#if WEBKIT_WITH_MEDIA_SOURCE
+        if (m.source) {
+            m.networkState = s.readyState >= 4 ? 1 : 2;
+            slow = mediaSourceTick(m, s) || slow;
+        } else
+#endif
         if (m.readyState == 0) {
             m.readyState = 4;
             m.networkState = 1;
@@ -310,7 +402,12 @@ void Page::mediaTick()
                 mediaPlay(e);  // (as Safari: a video with sound does not start by itself)
         }
         if (m.seeking) {
-            if (std::abs(s.time - m.seekTarget) < 0.3 || now - m.seekStart > 1000) {
+            bool there = std::abs(s.time - m.seekTarget) < 0.3 || now - m.seekStart > 1000;
+#if WEBKIT_WITH_MEDIA_SOURCE
+            if (m.source)
+                there = !s.seeking && s.readyState >= 2;  // (the page must give the data first)
+#endif
+            if (there) {
                 m.seeking = false;
                 mediaEvent(e, "timeupdate");
                 mediaEvent(e, "seeked");

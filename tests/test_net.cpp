@@ -18,6 +18,9 @@
 #include "net/blocklist.hpp"
 #include "net/cookies.hpp"
 #include "net/hsts.hpp"
+#if WEBKIT_WITH_HTTP_AUTH
+#include "net/http_auth.hpp"
+#endif
 #include "net/loader.hpp"
 #include "net/mixed_content.hpp"
 #include "net/public_suffix.hpp"
@@ -66,6 +69,29 @@ int main()
         std::string z;
         zip::deflate(zip::Format::Gzip, std::string(1000, 'x'), z);
         c.header("Content-Encoding", "gzip").text(z);
+    });
+#endif
+#if WEBKIT_WITH_HTTP_AUTH
+    // The Authorization header that a request had comes back as the text; /auth/... wants the login of Basic.
+    std::atomic<int> refused{0};
+    const auto basic = [&refused](http::HttpContext& c) {
+        const std::string sent(c.request().headers.get("authorization"));
+        if (sent == "Basic dXNlcjpwYTpzcw==") {  // user:pa:ss
+            c.text("in");
+            return;
+        }
+        ++refused;
+        c.status(401).header("WWW-Authenticate", "Negotiate, Basic realm=\"the \\\"realm\\\"\", charset=\"UTF-8\"").text("out " + sent);
+    };
+    server.onGet("/auth/a", basic);
+    server.onGet("/auth/b", basic);
+    server.onGet("/digest", [](http::HttpContext& c) {
+        const std::string sent(c.request().headers.get("authorization"));
+        if (sent.empty() || sent.find("nonce=\"old\"") != std::string::npos)
+            c.status(401).header("WWW-Authenticate", sent.empty() ? "Digest realm=\"d\", nonce=\"old\", qop=\"auth\""
+                                                                  : "Digest realm=\"d\", nonce=\"new\", qop=\"auth\", stale=true").text("no");
+        else
+            c.text(sent);
     });
 #endif
     std::thread serverThread([&] { server.run(); });
@@ -125,6 +151,69 @@ int main()
         CHECK_EQ(std::to_string(r.status) + " " + r.url.path + " " + r.body, "200 /page <p>hello</p>");
         CHECK_EQ(loadNow(base + "/echo").body, "a=1; h=2");
         CHECK_EQ(loadNow("data:,x").body, "x");
+#if WEBKIT_WITH_HTTP_AUTH
+        {
+            // The first answer is wrong. Two loads at once: one question for both. Then no question for the same folder.
+            std::vector<AuthenticationChallenge> asked;
+            bool cancel = false;
+            auto fetcher = std::make_shared<NetworkFetcher>(loop, cookies, nullptr, "", "", nullptr);
+            fetcher->setAuthenticate([&](const AuthenticationChallenge& c, AuthenticationReply reply) {
+                asked.push_back(c);
+                reply(!cancel, "user", c.failures == 0 && c.realm != "d" ? "wrong" : "pa:ss");
+            });
+            Loader with(loop, fetcher);
+            int left = 0;
+            std::vector<std::string> bodies(8);
+            const auto go = [&](std::size_t slot, const std::string& url, const std::string& firstParty, bool top) {
+                ++left;
+                ResourceRequest now;
+                now.url = Url::parse(url);
+                now.firstParty = firstParty;
+                now.topLevelNavigation = top;
+                with.load(std::move(now), [&, slot](ResourceResponse&& r) {
+                    bodies[slot] = std::to_string(r.status) + " " + r.body;
+                    if (--left == 0)
+                        loop.stop();
+                });
+            };
+            // A third party gets no login and asks no question.
+            go(0, base + "/auth/a", "other.example", false);
+            loop.run();
+            CHECK_EQ(bodies[0], "401 out ");
+            CHECK_EQ(std::to_string(asked.size()), "0");
+            go(1, base + "/auth/a", "127.0.0.1", false);
+            go(2, base + "/auth/b", "127.0.0.1", false);
+            loop.run();
+            CHECK_EQ(bodies[1], "200 in");
+            CHECK_EQ(bodies[2], "200 in");
+            CHECK(asked.size() >= 2 && asked[0].realm == "the \"realm\"" && asked[0].origin == base && !asked[0].secure && asked[0].failures == 0);
+            CHECK(!asked.empty() && asked.back().failures == 1);
+            const std::size_t questions = asked.size();
+            const int before = refused;
+            go(3, base + "/auth/b", "127.0.0.1", false);
+            loop.run();
+            CHECK_EQ(bodies[3], "200 in");
+            CHECK(refused == before && asked.size() == questions);
+            // Digest: the login, then the new nonce with no question.
+            go(4, base + "/digest", "", true);
+            loop.run();
+            CHECK(bodies[4].rfind("200 Digest username=\"user\"", 0) == 0 && bodies[4].find("nonce=\"new\"") != std::string::npos);
+            CHECK(asked.size() == questions + 1 && asked.back().secure);
+            // No login: the page of the server. And the login of the URL, with no question.
+            cancel = true;
+            auto second = std::make_shared<NetworkFetcher>(loop, cookies, nullptr, "", "", nullptr);
+            second->setAuthenticate([&](const AuthenticationChallenge& c, AuthenticationReply reply) { asked.push_back(c), reply(false, "", ""); });
+            with.setFetcher(second);
+            go(5, base + "/auth/a", "", true);
+            loop.run();
+            CHECK_EQ(bodies[5], "401 out ");
+            const std::size_t now = asked.size();
+            go(6, "http://user:pa%3Ass@" + base.substr(7) + "/auth/a", "", true);
+            loop.run();
+            CHECK_EQ(bodies[6], "200 in");
+            CHECK(asked.size() == now);
+        }
+#endif
         // The callback of a load stays on the main thread: the network thread makes and drops no copy of it (it holds
         // objects of the main thread). cancelAll drops the callbacks at once.
         struct Tracker
@@ -470,5 +559,27 @@ int main()
             (void)Blocklist::trackers().blocks("ads.doubleclick.net");
     }).detach();
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
+#if WEBKIT_WITH_HTTP_AUTH
+    // The example of RFC 7616 (3.9.1), with MD5 and with SHA-256, and the choice of the strongest challenge.
+    {
+        const std::string rest = " realm=\"http-auth@example.org\", qop=\"auth, auth-int\", algorithm=";
+        const std::string end = ", nonce=\"7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v\", opaque=\"FQhe/qaU925kfnzjCev0ciny7QMkPqMAFRtzCUYo5tdS\"";
+        const auto all = parseChallenges("Basic realm=x, Digest" + rest + "MD5" + end + ", Digest" + rest + "SHA-256" + end);
+        CHECK_EQ(std::to_string(all.size()), "3");
+        HttpLogin login;
+        login.user = "Mufasa";
+        login.password = "Circle of Life";
+        login.challenge = all[1];
+        const std::string cnonce = "f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ";
+        CHECK(authorizationFor(login, "GET", "/dir/index.html", cnonce).find("response=\"8ca523f5e9506fed4657c9700eebdbec\"") != std::string::npos);
+        login.challenge = *chooseChallenge(all);
+        login.count = 0;
+        CHECK(authorizationFor(login, "GET", "/dir/index.html", cnonce)
+                  .find("response=\"753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1\"") != std::string::npos);
+        CHECK(authorizationFor(login, "GET", "/dir/index.html", cnonce).find("nc=00000002") != std::string::npos);
+        CHECK(!chooseChallenge(parseChallenges("Negotiate abc==, NTLM")));
+        CHECK(!chooseChallenge(parseChallenges("Digest realm=x, nonce=y, qop=auth-int")));
+    }
+#endif
     return check::finish("net");
 }

@@ -1988,6 +1988,9 @@ static void drawItems(CGContextRef context, const DisplayList& list, const Displ
             at += count;
             break;
         }
+#if WEBKIT_WITH_FILTERS
+        case DisplayItem::Kind::Backdrop: break;  // (not on macOS: css/properties.hpp has no backdrop-filter there)
+#endif
         case DisplayItem::Kind::Filter: {
             // The group to its Restore.
             std::size_t close = at + 1;

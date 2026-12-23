@@ -114,6 +114,23 @@ public:
     void paste();
     void selectAll();
     std::string selectedText() const;
+#if WEBKIT_WITH_CLIPBOARD
+    bool writeClipboard(const std::string& text) override;
+    bool copyCommand(bool cut) override;
+#endif
+#if WEBKIT_WITH_SELECTION
+    // The selection (selection.cpp).
+    void getSelection(SelectionPoint& anchor, SelectionPoint& focus) override;
+    void setSelection(const SelectionPoint& anchor, const SelectionPoint& focus) override;
+    void extendSelection(const SelectionPoint& anchor, const SelectionPoint& focus, bool keepGoal) override;
+    SelectionPoint caretFromPoint(float x, float y) override;
+    bool caretRect(const SelectionPoint& point, Rect& out) override;
+    SelectionPoint moveCaret(const SelectionPoint& from, CaretUnit unit, bool forward) override;
+    std::string selectionText() override;
+    void revealCaret() override;
+    /// The element that makes the node editable; null: none (always null without WEBKIT_WITH_EDITING).
+    Element* editingHostOf(const Node* node) override;
+#endif
     bool find(const std::string& text, bool backwards, bool caseSensitive);
     int countMatches(const std::string& text, bool caseSensitive);
     // Accessibility (accessibility.cpp).
@@ -164,6 +181,12 @@ public:
     void mediaSeek(Element& element, double seconds) override;
     void mediaSet(Element& element, double volume, bool muted, double rate) override;
     std::string mediaCanPlay(std::string_view type) override { return platform_.canPlayMedia(type); }
+#if WEBKIT_WITH_MEDIA_SOURCE
+    void addMediaSource(const std::string& url) override { mediaSources_.insert(url); }
+    void removeMediaSource(const std::string& url) override { mediaSources_.erase(url); }
+    bool hasMediaSource(const std::string& url) override { return mediaSources_.count(url) > 0; }
+    platform::MediaSource* mediaSource(const std::string& url) override;
+#endif
     bool requestFullscreen(Element& element) override;
     void exitFullscreen() override;
     Element* fullscreenElement() override { return fullscreen_.get(); }
@@ -389,6 +412,31 @@ private:
     void resetForm(Element& form);
     void setActive(Element* element, bool on);
     Element* editableField() const;
+#if WEBKIT_WITH_SELECTION
+    SelectionPoint selectionAnchor_, selectionFocus_;
+    bool selectionEvent_ = false;  ///< a selectionchange event waits
+    bool selecting_ = false;       ///< a drag selects
+    int selectClicks_ = 1;         ///< the drag selects characters, words (2) or blocks (3)
+    SelectionPoint selectStart_, selectEnd_;  ///< what the press of the drag selected
+    float caretGoalX_ = -1, nextGoalX_ = -1;  ///< where moves to other lines keep the caret; -1: where it is
+    void selectionChanged();
+    void selectionNodeInserted(Node& node);
+    void selectionNodeRemoved(Node& node, Node& oldParent, const Node* next);
+    void selectionTextChanged(CharacterData& node);
+    /// The selection in tree order; false when it is empty.
+    bool selectionRange(SelectionPoint& start, SelectionPoint& end) const;
+    SelectedText selectedNodes() const;
+    bool selectionCaret(Rect& out);  ///< the caret to paint, on the page; false: none now
+    void selectUnit(const SelectionPoint& at, int clicks, SelectionPoint& start, SelectionPoint& end);
+    void selectionMouseDown(Element* target, float x, float y, int clicks, int modifiers);
+    void selectionMouseMove(float x, float y);
+    void selectAllText();
+    /// The event of a copy, cut or paste, then what it does. `field`: the text field with the focus, or null.
+    bool clipboardCommand(const char* type, Element* field);
+#endif
+#if WEBKIT_WITH_EDITING
+    bool editHostKey(const KeyEventInfo& key);  ///< a key in the editing host that has the focus (editing.cpp)
+#endif
     Ref<Node> findFrom_;
     std::size_t findOffset_ = 0;
 
@@ -403,6 +451,11 @@ private:
     struct Media
     {
         Ref<Element> element;
+#if WEBKIT_WITH_MEDIA_SOURCE
+        std::shared_ptr<platform::MediaSource> source;  ///< (`src` is its URL)
+        int width = 0, height = 0;                      ///< of the video: a stream can change it
+        bool loadedData = false;                        ///< the loadeddata event went
+#endif
         std::unique_ptr<platform::MediaPlayer> player;
         std::string src;
         bool paused = true, ended = false, seeking = false, muted = false;
@@ -416,6 +469,11 @@ private:
     };
     std::vector<std::unique_ptr<Media>> players_;
     bool mediaTimer_ = false;
+#if WEBKIT_WITH_MEDIA_SOURCE
+    std::set<std::string> mediaSources_;  ///< the blob: URLs that name a MediaSource
+    /// The state of a player of a MediaSource goes to the element. True: look again soon.
+    bool mediaSourceTick(Media& m, const platform::MediaState& s);
+#endif
     Media* mediaOf(Element& element, bool create);
     /// Reads the players: new states, events, frames. Runs on a timer while a player loads, plays or seeks.
     void mediaTick();

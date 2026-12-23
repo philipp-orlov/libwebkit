@@ -133,10 +133,14 @@ struct DisplayItem
         ClipPath,         ///< save, then clip to the path `index` in paths (its evenOdd rule); ends at Restore
         Filter,           ///< save, then draw what follows into a picture and run the filter `index` of filters on it
                           ///< (runFilter); ends at Restore. x, y, w, h: the area of the filter: nothing shows outside.
-                          ///< `spread`: how far the filter can move or spread a pixel
+                          ///< `spread`: how far the filter can move or spread a pixel. `tiled`: the cull pass makes the
+                          ///< area from what the group draws
         Mask,             ///< save, then mask what follows; ends at Restore. The next `index` items draw the mask, not the
                           ///< page: its luminance (with `inset`: its alpha) is the share of the content that shows. With
                           ///< a w above 0: nothing shows outside x, y, w, h
+#if WEBKIT_WITH_FILTERS
+        Backdrop,         ///< runs the filter `index` on the picture under the box x, y, w, h (radii); `spread` as for Filter
+#endif
     };
     Kind kind = Kind::Rect;
     LineStyle lineStyle = LineStyle::Solid;

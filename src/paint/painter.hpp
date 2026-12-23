@@ -6,6 +6,7 @@
 #pragma once
 
 #include <functional>
+#include <unordered_map>
 
 #include "layout/layout.hpp"
 #include "webkit/display_list.hpp"
@@ -14,6 +15,11 @@ namespace webkit {
 
 struct ScrollThumbs;
 struct ElementRare;
+
+#if WEBKIT_WITH_SELECTION
+/// The selected text nodes, each with the selected bytes of its rendered text.
+using SelectedText = std::unordered_map<const Node*, std::pair<std::uint32_t, std::uint32_t>>;
+#endif
 
 /// What the controls of a video or an audio element show.
 struct MediaControlsState
@@ -45,6 +51,11 @@ struct PaintOptions
     const ElementRare* viewportBarParts = nullptr;  ///< the styles of the viewport's bars, when the page styles them
     bool scrollbarsAlways = false;
     const Element* scrollbarOwner = nullptr;
+#if WEBKIT_WITH_SELECTION
+    const SelectedText* selected = nullptr;  ///< the selected text; null: none
+    bool selectionActive = false;            ///< the view has the focus: the color of the selection is blue, else gray
+    const Rect* caret = nullptr;             ///< the caret of an editing host, on the page
+#endif
 };
 
 /// Where the controls of a video or an audio element are, in the content box x, y, w, h of the element: the bar, the

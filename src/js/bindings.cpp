@@ -630,6 +630,9 @@ Atom handlerEventType(Document& doc, std::string_view name)
         "select", "selectionchange", "storage", "submit", "toggle",
         "transitionend", "unhandledrejection", "unload", "wheel", "visibilitychange", "readystatechange",
         "DOMContentLoaded", "timeout",
+        "canplay", "canplaythrough", "durationchange", "emptied", "ended", "loadeddata", "loadedmetadata",
+        "pause", "play", "playing", "ratechange", "seeked", "seeking", "stalled", "suspend", "timeupdate", "volumechange",
+        "waiting",
     };
     if (name.size() < 3 || !startsWithIgnoringCase(name, "on"))
         return Atom();

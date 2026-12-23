@@ -778,9 +778,10 @@ private:
             if (view->keyDown(info))
                 return true;
         } else {
-            page->keyDown(info);
+            page->keyDown(info);  // (the page of another process: the commands of the keys run there)
+            return message == WM_KEYDOWN;
         }
-        // What the page did not take: the commands of the keys. (The page of another process does not say: it gets both.)
+        // What the page did not take: the commands of the keys.
         const bool control = (info.modifiers & ModifierControl) && !(info.modifiers & (ModifierAlt | ModifierMeta));
         if (control && (info.key == "c" || info.key == "C"))
             page->copy();

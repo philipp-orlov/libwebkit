@@ -294,8 +294,12 @@ bool Node::removeChild(Node* child)
     if (!child || child->parent_ != this)
         return false;
     Ref<Node> keep(child);
+    Node *const previous = child->prev_, *const next = child->next_;
     unlink(child);
+    doc_->removedPrevious = previous;
+    doc_->removedNext = next;
     doc_->nodeRemoved(*child, *this);
+    doc_->removedPrevious = doc_->removedNext = nullptr;
     return true;
 }
 

@@ -4,6 +4,7 @@
 // What the binding files share: the state of a context's bindings, and helpers to define methods and accessors.
 #pragma once
 
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -317,6 +318,26 @@ struct Bindings::Impl
     void noteSlots(Node& shadowRoot);
 
     // Installation, by file.
+    /// A script of the engine, with the image of its code for the next contexts.
+    struct EmbeddedScript
+    {
+        std::mutex lock;
+        std::vector<std::uint8_t> image;
+        bool made = false;
+    };
+    void runEmbedded(EmbeddedScript& script, std::string_view source, const char* name);
+#if WEBKIT_WITH_SELECTION
+    void installSelection();
+    Value clipboardHook;  ///< of selection.js: the event of a clipboard command
+    Value editHook;       ///< of editing.js: what a key or a command does to the content
+#endif
+#if WEBKIT_WITH_EVENT_STREAMS
+    std::unordered_map<std::uint64_t, std::uint64_t> followingLoads;  ///< the load of a preflight → the load after it
+#endif
+#if WEBKIT_WITH_MEDIA_SOURCE
+    void installMediaSource();
+    Value mediaSourceHook;  ///< of media_source.js
+#endif
     void setUpContext();
     void installEvents();
     void installNodes();

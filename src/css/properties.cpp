@@ -71,6 +71,9 @@ const std::unordered_map<std::string_view, PropertyId>& nameMap()
             {"-webkit-text-decoration", PropertyId::TextDecoration}, {"-webkit-border-radius", PropertyId::BorderRadius},
             {"-webkit-box-sizing", PropertyId::BoxSizing}, {"-moz-box-sizing", PropertyId::BoxSizing},
             {"-webkit-order", PropertyId::Order}, {"-webkit-filter", PropertyId::Filter},
+#if WEBKIT_WITH_FILTERS && !defined(__APPLE__)
+            {"-webkit-backdrop-filter", PropertyId::BackdropFilter},
+#endif
             {"-webkit-clip-path", PropertyId::ClipPath}, {"-webkit-hyphens", PropertyId::Hyphens},
             {"-webkit-mask-image", PropertyId::MaskImage}, {"-webkit-mask", PropertyId::Mask},
             {"-webkit-mask-repeat", PropertyId::MaskRepeat}, {"-webkit-mask-size", PropertyId::MaskSize},

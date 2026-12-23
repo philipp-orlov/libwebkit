@@ -76,6 +76,11 @@ public:
         return base_.createMediaPlayer(url, std::move(fetch));
     }
     std::string canPlayMedia(std::string_view type) override { return base_.canPlayMedia(type); }
+#if WEBKIT_WITH_MEDIA_SOURCE
+    std::shared_ptr<platform::MediaSource> createMediaSource(std::function<void()> changed) override { return base_.createMediaSource(std::move(changed)); }
+    std::unique_ptr<platform::MediaPlayer> createMediaPlayer(const std::shared_ptr<platform::MediaSource>& source) override { return base_.createMediaPlayer(source); }
+    bool canPlayMediaSource(const std::string& type) override { return base_.canPlayMediaSource(type); }
+#endif
     std::unique_ptr<platform::Canvas> createCanvas(int width, int height) override { return base_.createCanvas(width, height); }
 
 private:

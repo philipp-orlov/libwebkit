@@ -122,7 +122,42 @@ struct MediaState
     double buffered = 0;  ///< the end of the loaded range that holds `time`, in seconds
     int width = 0;        ///< of the video, in px; 0 for audio
     int height = 0;
+#if WEBKIT_WITH_MEDIA_SOURCE
+    // Only for a player of a MediaSource.
+    int readyState = 0;   ///< HAVE_NOTHING 0 ... HAVE_ENOUGH_DATA 4
+    bool seeking = false; ///< the player waits for the data of the new time
+    std::vector<std::pair<double, double>> ranges;  ///< what is loaded
+#endif
 };
+
+#if WEBKIT_WITH_MEDIA_SOURCE
+/// The source of a player whose bytes the page gives (Media Source Extensions). A buffer has a number, from addBuffer.
+class MediaSource
+{
+public:
+    struct Buffer
+    {
+        bool updating = false;
+        bool failed = false;  ///< the last append had bytes that are not valid
+        std::vector<std::pair<double, double>> ranges;
+    };
+    virtual ~MediaSource() = default;
+    virtual int readyState() = 0;  ///< 0: closed, 1: open, 2: ended
+    virtual double duration() = 0;
+    virtual bool setDuration(double seconds) = 0;
+    /// `error`: 0 none, 1 network, 2 decode.
+    virtual bool endOfStream(int error) = 0;
+    virtual int addBuffer(const std::string& type) = 0;  ///< -1: no more buffers, or not this type
+    virtual void removeBuffer(int buffer) = 0;
+    /// Append and remove go on after the call: Buffer::updating until then. False: refused (the buffer is full).
+    virtual bool append(int buffer, std::string bytes) = 0;
+    virtual bool remove(int buffer, double start, double end) = 0;
+    virtual void abort(int buffer) = 0;
+    /// The offset of the times, the window of what an append keeps, and whether the appends follow each other.
+    virtual void place(int buffer, double offset, double windowStart, double windowEnd, bool sequence) = 0;
+    virtual Buffer buffer(int buffer) = 0;
+};
+#endif
 
 /// Bytes of a media file from the engine's loader.
 struct MediaBytes
@@ -309,6 +344,25 @@ public:
         (void)fetch;
         return nullptr;
     }
+#if WEBKIT_WITH_MEDIA_SOURCE
+    /// A source for a player; `changed` runs on the main thread when the state of it or of a buffer changed. Null: the
+    /// platform has none.
+    virtual std::shared_ptr<MediaSource> createMediaSource(std::function<void()> changed)
+    {
+        (void)changed;
+        return nullptr;
+    }
+    virtual std::unique_ptr<MediaPlayer> createMediaPlayer(const std::shared_ptr<MediaSource>& source)
+    {
+        (void)source;
+        return nullptr;
+    }
+    virtual bool canPlayMediaSource(const std::string& type)
+    {
+        (void)type;
+        return false;
+    }
+#endif
     /// Can the platform play a file of this MIME type (with its codecs parameter)? "", "maybe" or "probably".
     virtual std::string canPlayMedia(std::string_view type)
     {

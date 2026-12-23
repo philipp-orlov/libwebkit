@@ -334,10 +334,10 @@ private:
     HRESULT status_ = S_OK;
 };
 
-ComPtr<IMFMediaEngine> createEngine(MediaFoundation& mf, IMFDXGIDeviceManager* manager)
+ComPtr<IMFMediaEngine> createEngine(MediaFoundation& mf, IMFDXGIDeviceManager* manager, IUnknown* extension = nullptr)
 {
     ComPtr<IMFAttributes> attributes;
-    if (FAILED(mf.createAttributes(attributes.GetAddressOf(), 3)))
+    if (FAILED(mf.createAttributes(attributes.GetAddressOf(), 4)))
         return nullptr;
     ComPtr<Notify> notify;
     notify.Attach(new Notify());
@@ -345,11 +345,235 @@ ComPtr<IMFMediaEngine> createEngine(MediaFoundation& mf, IMFDXGIDeviceManager* m
     attributes->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
     if (manager)
         attributes->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, manager);
+    if (extension)
+        attributes->SetUnknown(MF_MEDIA_ENGINE_EXTENSION, extension);
     ComPtr<IMFMediaEngine> engine;
     if (FAILED(mf.factory->CreateInstance(0, attributes.Get(), engine.GetAddressOf())))
         return nullptr;
     return engine;
 }
+
+std::vector<std::pair<double, double>> rangesOf(IMFMediaTimeRange* ranges)
+{
+    std::vector<std::pair<double, double>> out;
+    for (DWORD i = 0, n = ranges ? ranges->GetLength() : 0; i < n; ++i) {
+        double start = 0, end = 0;
+        if (SUCCEEDED(ranges->GetStart(i, &start)) && SUCCEEDED(ranges->GetEnd(i, &end)))
+            out.emplace_back(start, end);
+    }
+    return out;
+}
+
+#if WEBKIT_WITH_MEDIA_SOURCE
+/// The callbacks of a MediaSource run on threads of Media Foundation: one task of the main thread for all of them.
+struct SourceSignal : std::enable_shared_from_this<SourceSignal>
+{
+    SourceSignal(RunLoop& l, std::function<void()> c) : loop(l), changed(std::move(c)) {}
+    void send()
+    {
+        if (!waiting.exchange(true))
+            loop.post([self = shared_from_this()] {
+                self->waiting = false;
+                if (self->changed)
+                    self->changed();
+            });
+    }
+    RunLoop& loop;
+    std::function<void()> changed;  ///< of the main thread; empty when the source is gone
+    std::atomic<bool> waiting{false};
+};
+
+class SourceNotify final : public Object<IMFMediaSourceExtensionNotify>
+{
+public:
+    explicit SourceNotify(std::shared_ptr<SourceSignal> signal) : signal_(std::move(signal)) {}
+    STDMETHODIMP_(void) OnSourceOpen() override { signal_->send(); }
+    STDMETHODIMP_(void) OnSourceEnded() override { signal_->send(); }
+    STDMETHODIMP_(void) OnSourceClose() override { signal_->send(); }
+
+private:
+    std::shared_ptr<SourceSignal> signal_;
+};
+
+class ListNotify final : public Object<IMFBufferListNotify>
+{
+public:
+    STDMETHODIMP_(void) OnAddSourceBuffer() override {}
+    STDMETHODIMP_(void) OnRemoveSourceBuffer() override {}
+};
+
+class BufferNotify final : public Object<IMFSourceBufferNotify>
+{
+public:
+    explicit BufferNotify(std::shared_ptr<SourceSignal> signal) : signal_(std::move(signal)) {}
+    STDMETHODIMP_(void) OnUpdateStart() override {}
+    STDMETHODIMP_(void) OnAbort() override {}
+    STDMETHODIMP_(void) OnError(HRESULT) override { failed = true; }
+    STDMETHODIMP_(void) OnUpdate() override {}
+    STDMETHODIMP_(void) OnUpdateEnd() override { signal_->send(); }
+    std::atomic<bool> failed{false};
+
+private:
+    std::shared_ptr<SourceSignal> signal_;
+};
+
+ComPtr<IMFMediaSourceExtension> createSourceExtension(MediaFoundation& mf, const std::shared_ptr<SourceSignal>& signal)
+{
+    ComPtr<IMFMediaEngineClassFactoryEx> factory;
+    ComPtr<IMFAttributes> attributes;
+    if (FAILED(mf.factory.As(&factory)) || FAILED(mf.createAttributes(attributes.GetAddressOf(), 3)))
+        return nullptr;
+    ComPtr<SourceNotify> notify;
+    notify.Attach(new SourceNotify(signal));
+    ComPtr<ListNotify> list;
+    list.Attach(new ListNotify());
+    attributes->SetUnknown(MF_MSE_CALLBACK, notify.Get());
+    attributes->SetUnknown(MF_MSE_BUFFERLIST_CALLBACK, list.Get());
+    attributes->SetUnknown(MF_MSE_ACTIVELIST_CALLBACK, list.Get());
+    ComPtr<IMFMediaSourceExtension> source;
+    if (FAILED(factory->CreateMediaSourceExtension(0, attributes.Get(), source.GetAddressOf())))
+        return nullptr;
+    return source;
+}
+
+struct Bstr
+{
+    explicit Bstr(std::string_view text)
+    {
+        const std::wstring wide = widen(text);
+        value = SysAllocStringLen(wide.data(), UINT(wide.size()));
+    }
+    ~Bstr() { SysFreeString(value); }
+    Bstr(const Bstr&) = delete;
+    Bstr& operator=(const Bstr&) = delete;
+    BSTR value;
+};
+
+class WinMediaSource final : public MediaSource
+{
+public:
+    WinMediaSource(std::shared_ptr<SourceSignal> signal, ComPtr<IMFMediaSourceExtension> source) : signal_(std::move(signal)), source_(std::move(source)) {}
+    ~WinMediaSource() override { signal_->changed = nullptr; }
+    IMFMediaSourceExtension* extension() const { return source_.Get(); }
+
+    int readyState() override { return int(source_->GetReadyState()) - int(MF_MSE_READY_CLOSED); }
+    double duration() override { return source_->GetDuration(); }
+    bool setDuration(double seconds) override { return SUCCEEDED(source_->SetDuration(seconds)); }
+    bool endOfStream(int error) override { return SUCCEEDED(source_->SetEndOfStream(MF_MSE_ERROR(error))); }
+    int addBuffer(const std::string& type) override
+    {
+        Entry e;
+        e.notify.Attach(new BufferNotify(signal_));
+        const Bstr text(type);
+        if (FAILED(source_->AddSourceBuffer(text.value, e.notify.Get(), e.buffer.GetAddressOf())))
+            return -1;
+        buffers_.push_back(std::move(e));
+        return int(buffers_.size()) - 1;
+    }
+    void removeBuffer(int buffer) override
+    {
+        if (Entry* e = at(buffer)) {
+            source_->RemoveSourceBuffer(e->buffer.Get());
+            e->buffer.Reset();
+        }
+    }
+    bool append(int buffer, std::string bytes) override
+    {
+        Entry* e = at(buffer);
+        if (!e)
+            return false;
+        e->notify->failed = false;
+        e->bytes = std::move(bytes);  // (until the next append: the parser reads them on its thread)
+        if (e->bytes.empty()) {
+            signal_->send();
+            return true;
+        }
+        return SUCCEEDED(e->buffer->Append(reinterpret_cast<const BYTE*>(e->bytes.data()), DWORD(e->bytes.size())));
+    }
+    bool remove(int buffer, double start, double end) override
+    {
+        Entry* e = at(buffer);
+        if (!e)
+            return false;
+        e->notify->failed = false;
+        return SUCCEEDED(e->buffer->Remove(start, end));
+    }
+    void abort(int buffer) override
+    {
+        if (Entry* e = at(buffer))
+            e->buffer->Abort();
+    }
+    void place(int buffer, double offset, double windowStart, double windowEnd, bool sequence) override
+    {
+        Entry* e = at(buffer);
+        if (!e)
+            return;
+        // (Only what changed: each call is a step of the parser.)
+        if (e->buffer->GetTimeStampOffset() != offset)
+            e->buffer->SetTimeStampOffset(offset);
+        if (e->buffer->GetAppendWindowStart() != windowStart)
+            e->buffer->SetAppendWindowStart(windowStart);
+        if (e->buffer->GetAppendWindowEnd() != windowEnd)
+            e->buffer->SetAppendWindowEnd(windowEnd);
+        ComPtr<IMFSourceBufferAppendMode> mode;
+        if (SUCCEEDED(e->buffer.As(&mode)))
+            mode->SetAppendMode(sequence ? MF_MSE_APPEND_MODE_SEQUENCE : MF_MSE_APPEND_MODE_SEGMENTS);
+    }
+    Buffer buffer(int buffer) override
+    {
+        Buffer out;
+        if (Entry* e = at(buffer)) {
+            out.updating = e->buffer->GetUpdating();
+            out.failed = e->notify->failed;
+            ComPtr<IMFMediaTimeRange> ranges;
+            if (SUCCEEDED(e->buffer->GetBuffered(ranges.GetAddressOf())))
+                out.ranges = rangesOf(ranges.Get());
+        }
+        return out;
+    }
+
+private:
+    struct Entry
+    {
+        ComPtr<IMFSourceBuffer> buffer;  ///< null: removed
+        ComPtr<BufferNotify> notify;
+        std::string bytes;
+    };
+    Entry* at(int buffer) { return buffer >= 0 && std::size_t(buffer) < buffers_.size() && buffers_[std::size_t(buffer)].buffer ? &buffers_[std::size_t(buffer)] : nullptr; }
+
+    std::shared_ptr<SourceSignal> signal_;
+    ComPtr<IMFMediaSourceExtension> source_;
+    std::vector<Entry> buffers_;
+};
+
+/// Gives the media engine the MediaSource in place of a file.
+class SourceLoader final : public Object<IMFMediaEngineExtension>
+{
+public:
+    SourceLoader(MediaFoundation& mf, ComPtr<IUnknown> source) : mf_(mf), source_(std::move(source)) {}
+    STDMETHODIMP CanPlayType(BOOL, BSTR, MF_MEDIA_ENGINE_CANPLAY* answer) override
+    {
+        *answer = MF_MEDIA_ENGINE_CANPLAY_NOT_SUPPORTED;
+        return S_OK;
+    }
+    STDMETHODIMP BeginCreateObject(BSTR, IMFByteStream*, MF_OBJECT_TYPE type, IUnknown** cookie, IMFAsyncCallback* callback, IUnknown* state) override
+    {
+        if (cookie)
+            *cookie = nullptr;
+        if (type != MF_OBJECT_MEDIASOURCE)
+            return MF_E_UNEXPECTED;  // (the engine asks for a byte stream first)
+        ComPtr<IMFAsyncResult> result;
+        const HRESULT hr = mf_.createAsyncResult(source_.Get(), callback, state, result.GetAddressOf());
+        return FAILED(hr) ? hr : mf_.invokeCallback(result.Get());
+    }
+    STDMETHODIMP CancelObjectCreation(IUnknown*) override { return S_OK; }
+    STDMETHODIMP EndCreateObject(IMFAsyncResult* result, IUnknown** object) override { return result->GetObject(object); }
+
+private:
+    MediaFoundation& mf_;
+    ComPtr<IUnknown> source_;
+};
+#endif
 
 /// Media Foundation decodes on the device from its own threads: the device then takes one thread at a time.
 void protect(ID3D11Device* device)
@@ -362,7 +586,22 @@ void protect(ID3D11Device* device)
 class WinMediaPlayer final : public MediaPlayer
 {
 public:
-    bool open(MediaFoundation& mf, RunLoop& loop, const std::string& url, MediaFetch fetch)
+#if WEBKIT_WITH_MEDIA_SOURCE
+    bool open(MediaFoundation& mf, std::shared_ptr<WinMediaSource> source)
+    {
+        ComPtr<IUnknown> object;
+        if (FAILED(source->extension()->QueryInterface(IID_PPV_ARGS(object.GetAddressOf()))))
+            return false;
+        ComPtr<SourceLoader> loader;
+        loader.Attach(new SourceLoader(mf, std::move(object)));
+        if (!openEngine(mf, loader.Get()))
+            return false;
+        source_ = std::move(source);
+        return setSource("mse:source");
+    }
+#endif
+
+    bool openEngine(MediaFoundation& mf, IUnknown* extension)
     {
         Graphics& g = graphics();
         if (!g.d3d || FAILED(mf.createDeviceManager(&token_, manager_.GetAddressOf())))
@@ -371,10 +610,17 @@ public:
         if (FAILED(manager_->ResetDevice(g.d3d.Get(), token_)))
             return false;
         generation_ = g.generation;
-        engine_ = createEngine(mf, manager_.Get());
+        engine_ = createEngine(mf, manager_.Get(), extension);
         if (!engine_)
             return false;
         engine_->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
+        return true;
+    }
+
+    bool open(MediaFoundation& mf, RunLoop& loop, const std::string& url, MediaFetch fetch)
+    {
+        if (!openEngine(mf, nullptr))
+            return false;
         if (!fetch)
             return setSource(url);
         // The first part gives the size of the file and its kind. The calls until then keep their effect.
@@ -430,12 +676,17 @@ public:
             }
         }
         ComPtr<IMFMediaTimeRange> ranges;
-        if (SUCCEEDED(engine_->GetBuffered(ranges.GetAddressOf())) && ranges)
-            for (DWORD i = 0, n = ranges->GetLength(); i < n; ++i) {
-                double start = 0, end = 0;
-                if (SUCCEEDED(ranges->GetStart(i, &start)) && SUCCEEDED(ranges->GetEnd(i, &end)) && start <= s.time && s.time <= end)
+        if (SUCCEEDED(engine_->GetBuffered(ranges.GetAddressOf())))
+            for (const auto& [start, end] : rangesOf(ranges.Get()))
+                if (start <= s.time && s.time <= end)
                     s.buffered = end;
-            }
+#if WEBKIT_WITH_MEDIA_SOURCE
+        if (source_) {
+            s.readyState = ready;
+            s.seeking = engine_->IsSeeking();
+            s.ranges = rangesOf(ranges.Get());
+        }
+#endif
         return s;
     }
 
@@ -545,6 +796,9 @@ private:
     }
 
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+#if WEBKIT_WITH_MEDIA_SOURCE
+    std::shared_ptr<WinMediaSource> source_;
+#endif
     ComPtr<FetchStream> stream_;
     bool opening_ = false, failed_ = false, playing_ = false;
     double rate_ = 1;
@@ -571,6 +825,37 @@ std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url, MediaFetc
         return nullptr;
     return player;
 }
+
+#if WEBKIT_WITH_MEDIA_SOURCE
+std::shared_ptr<MediaSource> createMediaSource(std::function<void()> changed, RunLoop& loop)
+{
+    MediaFoundation* mf = mediaFoundation();
+    if (!mf)
+        return nullptr;
+    auto signal = std::make_shared<SourceSignal>(loop, std::move(changed));
+    ComPtr<IMFMediaSourceExtension> source = createSourceExtension(*mf, signal);
+    return source ? std::make_shared<WinMediaSource>(std::move(signal), std::move(source)) : nullptr;
+}
+
+std::unique_ptr<MediaPlayer> createMediaPlayer(const std::shared_ptr<MediaSource>& source)
+{
+    MediaFoundation* mf = mediaFoundation();
+    auto player = std::make_unique<WinMediaPlayer>();
+    if (!mf || !player->open(*mf, std::static_pointer_cast<WinMediaSource>(source)))
+        return nullptr;
+    return player;
+}
+
+bool canPlayMediaSource(const std::string& type)
+{
+    MediaFoundation* mf = mediaFoundation();
+    // (A source that no player has answers the questions; it stays for the next ones.)
+    static IMFMediaSourceExtension* probe =
+        mf ? createSourceExtension(*mf, std::make_shared<SourceSignal>(defaultPlatform().runLoop(), nullptr)).Detach() : nullptr;
+    const Bstr text(type);
+    return probe && probe->IsTypeSupported(text.value);
+}
+#endif
 
 std::string canPlayMedia(std::string_view type)
 {

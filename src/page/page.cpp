@@ -233,8 +233,12 @@ Page::Page(WebView& view, const WebViewConfiguration& configuration, Page* paren
         std::function<std::shared_ptr<const Blocklist>()> trackers;
         if (config_.blockTrackers)
             trackers = [this, alive = alive_] { return *alive && trackerBlockingOn() ? trackers_ : nullptr; };
-        loader_.setFetcher(std::make_shared<NetworkFetcher>(platform_.runLoop(), store_->cookieJar(), &store_->hstsList(),
-                                                            config_.dnsOverHttps.url, config_.dnsOverHttps.address, std::move(trackers)));
+        auto fetcher = std::make_shared<NetworkFetcher>(platform_.runLoop(), store_->cookieJar(), &store_->hstsList(),
+                                                        config_.dnsOverHttps.url, config_.dnsOverHttps.address, std::move(trackers));
+#if WEBKIT_WITH_HTTP_AUTH
+        fetcher->setAuthenticate(config_.authenticate);
+#endif
+        loader_.setFetcher(std::move(fetcher));
     }
     if (config_.blockTrackers) {
         // The frames use the list of the top page; the bundled list lives as long as the program.
@@ -661,6 +665,10 @@ void Page::tearDown()
     pressed_.reset();
     capture_.reset();
     dragOver_.reset();
+#if WEBKIT_WITH_SELECTION
+    selectionAnchor_ = selectionFocus_ = selectStart_ = selectEnd_ = SelectionPoint();
+    selecting_ = false;
+#endif
     // The loads the scripts started (a fetch of the unload handlers too): their callbacks hold values of the context.
     loader_.cancelAll(provisional_);
     // The bindings go before the document: their wrappers hold its nodes.
@@ -681,6 +689,9 @@ void Page::tearDown()
         doc_->baseUrlAllowed = nullptr;
     }
     players_.clear();
+#if WEBKIT_WITH_MEDIA_SOURCE
+    mediaSources_.clear();
+#endif
     resolver_.reset();
     resolverSheets_.clear();
     animations_.clear();
@@ -1760,6 +1771,9 @@ void Page::nodeInserted(Node& node)
         ++outsideChanges_;
     else if (node.parent())
         treeChanged(node, *node.parent());
+#if WEBKIT_WITH_SELECTION
+    selectionNodeInserted(node);
+#endif
     const std::uint64_t gen = generation_;
     if (bindings_)
         bindings_->nodeInserted(node);
@@ -1797,6 +1811,9 @@ void Page::nodeRemoved(Node& node, Node& oldParent)
         treeChanged(node, oldParent);
     }
     pictureChanged(node, oldParent);
+#if WEBKIT_WITH_SELECTION
+    selectionNodeRemoved(node, oldParent, node.document().removedNext);
+#endif
     if (focused_ && (focused_.get() == &node || node.contains(focused_.get())))
         focused_.reset();
     if (hover_ && (hover_.get() == &node || node.contains(hover_.get())))
@@ -1890,6 +1907,9 @@ void Page::characterDataChanged(CharacterData& node, const std::string& oldValue
         else
             restyleBelow(parent);
     }
+#if WEBKIT_WITH_SELECTION
+    selectionTextChanged(node);
+#endif
     const std::uint64_t gen = generation_;
     if (bindings_)
         bindings_->characterDataChanged(node, oldValue);
@@ -3077,6 +3097,15 @@ const DisplayList& Page::paint()
     if (options.scrollbarsAlways || barViewport_ || barOwner)
         options.viewportThumbs = &thumbs;
     options.viewportBarParts = barOwner ? barOwner->rareIfExists() : nullptr;
+#if WEBKIT_WITH_SELECTION
+    const SelectedText selected = selectedNodes();
+    Rect caret;
+    if (!selected.empty())
+        options.selected = &selected;
+    options.selectionActive = viewFocused_;
+    if (selectionCaret(caret))
+        options.caret = &caret;
+#endif
     paintDocument(layoutResult.root, platform_, options, displayList_);
     for (const bool styles : {false, true}) {
         // For tests. After an update that kept the boxes: the same paint from new boxes must give the same list.

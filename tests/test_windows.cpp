@@ -468,6 +468,54 @@ int main()
         // A gradient mask that fades to nothing: about half of the background shows in its middle.
         CHECK(channel(180, 28, 2) == 255 && channel(180, 28, 0) > 100 && channel(180, 28, 0) < 160);
     }
+#if WEBKIT_WITH_FILTERS
+    // CSS filters on HTML: colors, a blur past the box, a shadow, a backdrop; a transition goes through the middle.
+    {
+        WebView filterView(cfg);
+        Done filterDone;
+        filterView.navigationDelegate = &filterDone;
+        filterView.setFrame(200, 100);
+        filterView.loadHTMLString(
+            "<!doctype html><style>body { margin: 0; background: white } div { position: absolute; width: 20px; height: 20px }</style>"
+            "<div style='left: 0; top: 0; background: rgb(255,0,0); filter: invert(1)'></div>"
+            "<div style='left: 30px; top: 0; background: rgb(100,100,100); filter: brightness(200%)'></div>"
+            "<div style='left: 60px; top: 0; background: rgb(255,0,0); filter: grayscale(1)'></div>"
+            "<div style='left: 100px; top: 10px; background: black; filter: blur(4px)'></div>"
+            "<div style='left: 140px; top: 0; background: rgb(0,0,255); filter: drop-shadow(30px 0 0 rgb(0,128,0))'></div>"
+            "<div style='left: 0; top: 50px; width: 50px; background: black'></div>"
+            "<div style='left: 50px; top: 50px; width: 50px; background: white'></div>"
+            "<div id=glass style='left: 20px; top: 50px; width: 60px; backdrop-filter: blur(5px)'></div>"
+            "<div style='left: 120px; top: 50px; background: rgb(255,0,0)'></div>"
+            "<div style='left: 120px; top: 50px; backdrop-filter: invert(1); border-radius: 10px'></div>",
+            "about:blank");
+        runUntil(win.runLoop(), [&] { return filterDone.finished; });
+        platform::Bitmap shot;
+        filterView.takeSnapshot(one, [&](const platform::Bitmap* bitmap, const Error*) {
+            if (bitmap)
+                shot = *bitmap;
+        });
+        CHECK(shot.width == 200);
+        if (shot.width == 200) {
+            const auto red = [&](int x, int y) { return int(shot.pixels[(std::size_t(y) * 200 + std::size_t(x)) * 4]); };
+            CHECK_EQ(pixel(shot, 10, 10), "0,255,255");
+            CHECK_EQ(pixel(shot, 40, 10), "200,200,200");
+            CHECK_EQ(pixel(shot, 70, 10), "54,54,54");
+            CHECK(red(97, 20) > 60 && red(97, 20) < 250);   // the blur goes out of the box
+            CHECK(red(110, 20) < 60);
+            CHECK_EQ(pixel(shot, 150, 10), "0,0,255");
+            CHECK_EQ(pixel(shot, 180, 10), "0,128,0");
+            CHECK(red(10, 60) == 0 && red(90, 60) == 255);  // beside the glass: as it was
+            CHECK(red(47, 60) > 30 && red(47, 60) < 128 && red(53, 60) > 128 && red(53, 60) < 225);  // in it: the edge is soft
+            CHECK_EQ(pixel(shot, 130, 60), "0,255,255");
+            CHECK_EQ(pixel(shot, 121, 51), "255,0,0");      // (outside its round corner)
+        }
+        std::string text;
+        filterView.evaluateJavaScript("getComputedStyle(glass).backdropFilter + ' ' + CSS.supports('backdrop-filter', 'blur(2px)') + ' ' + CSS.supports('filter', 'blur(red)')",
+                                      [&](const std::string& json, const Error*) { text = json; });
+        runUntil(win.runLoop(), [&] { return !text.empty(); });
+        CHECK_EQ(text, "\"blur(5px) true false\"");
+    }
+#endif
     // SVG text (its anchor and baseline), a dashed stroke, and the shape at a point.
     WebView textView(cfg);
     Done textDone;
@@ -617,6 +665,74 @@ int main()
         CHECK_EQ(pixel(canvasShot, 280, 152), "255,255,255");
     }
 
+#if WEBKIT_WITH_MEDIA_SOURCE
+    // Media Source Extensions: red-blue-fragments.mp4 is red-blue.mp4 as an init segment (673 bytes) and a media segment.
+    // And a video from the blob: URL of a Blob.
+    {
+        WebView sourceView(cfg);
+        Done sourceDone;
+        sourceView.navigationDelegate = &sourceDone;
+        sourceView.setFrame(200, 150);
+        std::ifstream in(WEBKIT_TEST_DATA "/red-blue-fragments.mp4", std::ios::binary);
+        std::string hex;
+        for (std::istreambuf_iterator<char> i(in), end; i != end; ++i) {
+            hex += "0123456789abcdef"[std::uint8_t(*i) >> 4];
+            hex += "0123456789abcdef"[std::uint8_t(*i) & 15];
+        }
+        sourceView.loadHTMLString(
+            "<body style='margin:0'><video id=v muted></video><script>const v = document.getElementById('v'); window.log = [];"
+            "const bytes = Uint8Array.from('" + hex + "'.match(/../g), (x) => parseInt(x, 16));"
+            "const ms = new MediaSource(), type = 'video/mp4; codecs=\"avc1.42E01E\"';"
+            "for (const t of ['loadedmetadata', 'loadeddata', 'canplay', 'play', 'playing', 'seeked', 'ended', 'error']) v.addEventListener(t, () => log.push(t));"
+            "for (const t of ['sourceopen', 'sourceended', 'sourceclose']) ms.addEventListener(t, () => log.push(t));"
+            "const next = (target, t) => new Promise((done) => target.addEventListener(t, done, { once: true }));"
+            "const run = async () => { const url = URL.createObjectURL(ms); v.src = url; await next(ms, 'sourceopen'); URL.revokeObjectURL(url);"
+            "  window.sb = ms.addSourceBuffer(type); sb.appendBuffer(bytes.subarray(0, 673)); let again = 0;"
+            "  try { sb.appendBuffer(bytes); } catch (e) { again = e.name; } window.facts = [again, sb.updating];"
+            "  await next(sb, 'updateend'); facts.push(sb.updating, sb.buffered.length); sb.appendBuffer(bytes.subarray(673)); await next(sb, 'updateend');"
+            "  facts.push(sb.buffered.length, sb.buffered.end(0), ms.sourceBuffers.length, ms.sourceBuffers[0] === sb); ms.endOfStream(); window.ready = true; };"
+            "run().catch((e) => { window.ready = String(e); });</script>",
+            "about:blank");
+        runUntil(win.runLoop(), [&] { return sourceDone.finished; });
+        auto eval = [&](const std::string& js) {
+            std::string out;
+            sourceView.evaluateJavaScript(js, [&](const std::string& result, const Error* error) { out = error ? "error: " + error->description : result; });
+            runUntil(win.runLoop(), [&] { return !out.empty(); });
+            return out;
+        };
+        CHECK_EQ(eval("[MediaSource.isTypeSupported(type), MediaSource.isTypeSupported('video/x-none')].join()"), "\"true,false\"");
+        runUntil(win.runLoop(), [&] { return eval("window.ready || ''") != "\"\"" && eval("v.readyState") == "4"; });
+        // (Media Foundation knows the size of the video with its first frame.)
+        runUntil(win.runLoop(), [&] { return eval("v.videoWidth") == "160"; });
+        CHECK_EQ(eval("ready"), "true");
+        CHECK_EQ(eval("facts.join()"), "\"InvalidStateError,true,false,0,1,2,1,true\"");
+        CHECK_EQ(eval("[v.readyState, v.duration, ms.duration, ms.readyState, v.videoWidth, v.videoHeight, v.buffered.length, v.buffered.end(0), v.seekable.end(0)].join()"),
+                 "\"4,2,2,ended,160,120,1,2,2\"");
+        eval("v.currentTime = 1.5; 0");
+        runUntil(win.runLoop(), [&] { return eval("log.includes('seeked')") == "true"; });
+        auto blue = [&] {
+            platform::Bitmap bitmap;
+            sourceView.takeSnapshot(whole, [&](const platform::Bitmap* b, const Error*) { if (b) bitmap = *b; });
+            if (bitmap.width != 400)
+                return false;
+            const std::uint8_t* p = &bitmap.pixels[(std::size_t(100) * 400 + 100) * 4];
+            return p[2] > 180 && p[0] < 80;
+        };
+        runUntil(win.runLoop(), blue);
+        CHECK(blue());
+        eval("v.currentTime = 1; v.play(); 0");
+        runUntil(win.runLoop(), [&] { return eval("v.ended") == "true"; });
+        // (The source and the element send their events on their own.)
+        CHECK_EQ(eval("[...new Set(log)].filter((t) => !t.startsWith('source')).join()"), "\"loadedmetadata,loadeddata,canplay,seeked,play,playing,ended\"");
+        CHECK_EQ(eval("log.filter((t) => t.startsWith('source')).join()"), "\"sourceopen,sourceended\"");
+        // Another source closes the first one. (The Blob has no media fragments: a plain file.)
+        eval("fetch('data:,x'); v.src = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' })); 0");
+        runUntil(win.runLoop(), [&] { return eval("ms.readyState") == "\"closed\"" && eval("v.readyState") == "4"; });
+        CHECK_EQ(eval("[ms.readyState, ms.sourceBuffers.length, log.includes('sourceclose'), log.includes('error'), v.readyState, v.videoWidth].join()"),
+                 "\"closed,0,true,false,4,160\"");
+    }
+#endif
+
     // A video: Media Foundation loads the file (2 s, 160 x 120: red for 1 s, then blue). The element takes the size and
     // the duration, plays to the end with its events, and the snapshot shows the frame of the time.
     {
@@ -663,10 +779,12 @@ int main()
         runUntil(win.runLoop(), [&] { return shot(100, 100) == "blue"; });
         CHECK_EQ(shot(100, 100), "blue");
         CHECK_EQ(eval("[v.currentTime, v.paused, v.seeking].join()"), "\"1.5,true,false\"");
+        eval("v.setAttribute('onplay', 'window.handlers = [1]'); v.onended = () => handlers.push(2); 0");
         eval("v.currentTime = 0; v.play().then(() => log.push('promise')); 0");
         runUntil(win.runLoop(), [&] { return eval("v.ended") == "true"; });
         CHECK_EQ(eval("[v.ended, v.paused, v.currentTime].join()"), "\"true,true,2\"");
         CHECK_EQ(eval("log.join()"), "\"loadedmetadata,canplay,seeked,promise,play,playing,seeked,pause,ended\"");
+        CHECK_EQ(eval("handlers.join()"), "\"1,2\"");  // (onplay, onended)
         CHECK_EQ(shot(100, 100), "blue");  // the last frame
         // A canvas draws the frame of a video.
         CHECK_EQ(eval("const c = document.createElement('canvas'); c.width = c.height = 10; const x = c.getContext('2d');"

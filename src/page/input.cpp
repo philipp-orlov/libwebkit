@@ -223,7 +223,14 @@ Element* Page::editableField() const
     return e && isTextField(*e) ? e : nullptr;
 }
 
-bool Page::editableFocus() const { return editableField() != nullptr; }
+bool Page::editableFocus() const
+{
+#if WEBKIT_WITH_EDITING
+    if (focused_ && const_cast<Page*>(this)->editingHostOf(focused_.get()))
+        return true;
+#endif
+    return editableField() != nullptr;
+}
 
 bool Page::dispatchMouse(Element* target, const char* type, float x, float y, int button, int buttons, int detail,
                          int modifiers, Element* related, bool trusted)
@@ -386,6 +393,21 @@ void Page::setFocus(Element* element, bool fromUser, bool preventScroll)
                     caretTick();
             });
         }
+#if WEBKIT_WITH_SELECTION
+        if (isTextField(*element)) {
+            setSelection({}, {});  // (the selection is that of the field now)
+        } else if (editingHostOf(element) == element) {
+            if (!selectionFocus_.node || !element->contains(selectionFocus_.node.get())) {
+                selectionAnchor_ = selectionFocus_ = moveCaret(SelectionPoint{element, 0}, CaretUnit::All, false);
+                selectionChanged();
+            }
+            caretOn_ = true;
+            caretTimer_ = platform_.runLoop().addTimer(530, [this, alive = alive_] {
+                if (*alive)
+                    caretTick();
+            });
+        }
+#endif
         Ref<Event> focus(new Event(names::focus, EventInterface::FocusEvent));
         focus->isTrusted = true;
         focus->relatedTarget = old.get();
@@ -574,6 +596,11 @@ void Page::mouseMove(float x, float y, int modifiers)
             }
     }
 
+#if WEBKIT_WITH_SELECTION
+    if (pressed_)
+        selectionMouseMove(cx, cy);
+#endif
+
     // The cursor and the link under the pointer.
     if (!view_.host)
         return;
@@ -704,11 +731,21 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
             focusTarget = p;
             break;
         }
+#if WEBKIT_WITH_SELECTION
+    // (In an editing host, the host has the focus, not a link in it.)
+    if (Element* host = editingHostOf(e.get()); host && !(focusTarget && (isTextField(*focusTarget) || focusTarget->hasTag(names::button) ||
+                                                                          focusTarget->hasTag(names::select) || focusTarget->hasTag(names::input))))
+        focusTarget = host;
+#endif
     setFocus(focusTarget, true);
     if (gen != generation_) {
         userGesture_ = false;
         return;
     }
+#if WEBKIT_WITH_SELECTION
+    if (!editableField())
+        selectionMouseDown(e.get(), cx, cy, clickCount, modifiers);
+#endif
     if (Element* field = editableField(); field && field == focusTarget && field->box && field->style) {
         // The caret where the pointer is; two clicks select a word, three all.
         ElementRare& r = field->rare();
@@ -836,6 +873,9 @@ void Page::mouseUp(float x, float y, MouseButton button, int clickCount, int mod
     }
     Ref<Element> pressed = pressed_;
     pressed_.reset();
+#if WEBKIT_WITH_SELECTION
+    selecting_ = false;
+#endif
     if (pressed)
         setActive(pressed.get(), false);
     if (pressed && button == MouseButton::Left && isRange(*pressed) && rangeState(*pressed).value != rangeAtPress_) {
@@ -969,6 +1009,10 @@ void Page::activate(Element& element, int modifiers)
         if (!e->isHtml())
             continue;
         if ((e->hasTag(names::a) || e->hasTag(names::area)) && e->hasAttribute(names::href)) {
+#if WEBKIT_WITH_EDITING
+            if (editingHostOf(e))
+                return;  // (a click in an editing host places the caret)
+#endif
             const Url url = doc_->completeUrl(e->attribute(names::href));
             if (e->hasAttribute(names::download) && (url.origin() == doc_->url.origin() || url.scheme == "data" || url.scheme == "blob")) {
                 // The download attribute: same origin only (for another origin the link navigates, as without it).
@@ -1583,6 +1627,10 @@ bool Page::keyDown(const KeyEventInfo& key)
             handled = true;
         } else if (field && editKey(*field, key)) {
             handled = true;
+#if WEBKIT_WITH_EDITING
+        } else if (!field && focused_ && editingHostOf(focused_.get()) && editHostKey(key)) {
+            handled = true;
+#endif
         } else if (k == "Enter") {
             if (field) {
                 // Implicit submission: the form's first submit button, else the form.
@@ -1701,6 +1749,10 @@ void Page::insertText(const std::string& text)
         return frame->insertText(text);
     if (Element* field = editableField())
         insertIntoField(*field, text, "insertText");
+#if WEBKIT_WITH_EDITING
+    else if (focused_ && editingHostOf(focused_.get()) && bindings_)
+        bindings_->edit("insertText", text);
+#endif
 }
 
 void Page::setViewFocused(bool focusedNow)
@@ -1730,8 +1782,39 @@ std::string Page::selectedText() const
     return value.substr(from, to - from);
 }
 
+#if WEBKIT_WITH_CLIPBOARD
+bool Page::writeClipboard(const std::string& text)
+{
+    if (!view_.host || monotonicMilliseconds() - gestureTime_ > 5000)
+        return false;
+    view_.host->writeClipboard(text);
+    return true;
+}
+
+bool Page::copyCommand(bool cut)
+{
+    if (!view_.host || monotonicMilliseconds() - gestureTime_ > 5000)
+        return false;
+    Element* field = editableField();
+#if WEBKIT_WITH_SELECTION
+    return clipboardCommand(cut ? "cut" : "copy", field);
+#else
+    if (!field || selectedText().empty() || equalsIgnoringCase(field->attribute(names::type), "password"))
+        return false;
+    cut ? this->cut() : copy();
+    return true;
+#endif
+}
+#endif
+
 void Page::copy()
 {
+#if WEBKIT_WITH_SELECTION
+    if (Page* frame = focusedFrame())
+        return frame->copy();
+    clipboardCommand("copy", editableField());
+    return;
+#endif
     const std::string text = selectedText();
     if (Element* field = editableField(); field && equalsIgnoringCase(field->attribute(names::type), "password"))
         return;
@@ -1741,6 +1824,12 @@ void Page::copy()
 
 void Page::cut()
 {
+#if WEBKIT_WITH_SELECTION
+    if (Page* frame = focusedFrame())
+        return frame->cut();
+    clipboardCommand("cut", editableField());
+    return;
+#endif
     copy();
     if (Element* field = editableField(); field && !selectedText().empty())
         insertIntoField(*field, std::string(), "deleteByCut");
@@ -1748,6 +1837,12 @@ void Page::cut()
 
 void Page::paste()
 {
+#if WEBKIT_WITH_SELECTION
+    if (Page* frame = focusedFrame())
+        return frame->paste();
+    clipboardCommand("paste", editableField());
+    return;
+#endif
     if (Element* field = editableField(); field && view_.host) {
         const std::string text = view_.host->readClipboard();
         if (!text.empty())
@@ -1757,6 +1852,12 @@ void Page::paste()
 
 void Page::selectAll()
 {
+#if WEBKIT_WITH_SELECTION
+    if (Page* frame = focusedFrame())
+        return frame->selectAll();
+    if (doc_ && !editableField())
+        return selectAllText();
+#endif
     if (Element* field = editableField()) {
         ElementRare& r = field->rare();
         r.selectionStart = 0;

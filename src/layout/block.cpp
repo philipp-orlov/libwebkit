@@ -110,9 +110,22 @@ void layoutBlock(LayoutContext& ctx, LayoutBox* b, const Space& space)
     b->baseline = b->lastBaseline = -1;
 
     float contentHeight = 0;
-    if (b->childrenInline) {
+#if WEBKIT_WITH_EDITING
+    // An empty editing host has the height of a line, where the caret is.
+    const bool emptyHost = !b->first && b->element && !b->anonymous && b->element->hasAttribute(names::contenteditable) &&
+                           !equalsIgnoringCase(b->element->attribute(names::contenteditable), "false");
+#else
+    const bool emptyHost = false;
+#endif
+    if (b->childrenInline || emptyHost) {
         layoutInlineContent(ctx, b, inner, contentHeight);
         const ComputedStyle& s = *b->style;
+#if WEBKIT_WITH_EDITING
+        if (emptyHost) {
+            platform::Font* font = fontFor(s, ctx.platform);
+            contentHeight = s.usedLineHeight(font ? font->metrics.lineSpacing() : s.fontSize * 1.2f);
+        }
+#endif
         if (b->lineCount == 0 && contentHeight == 0 && !bfc && verticalExtras(b) == 0 && fixedHeight < 0 && ratioHeight < 0 &&
             !(s.minHeight.isSpecified() && s.minHeight.resolve(0, 0) > 0)) {
             // No lines: the margins collapse through the box.

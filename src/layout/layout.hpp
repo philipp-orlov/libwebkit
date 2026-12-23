@@ -45,6 +45,11 @@ void placeSticky(LayoutBox* root, float scrollX, float scrollY, float viewportWi
 LayoutResult layoutDocument(Document& doc, mem::Arena& arena, platform::Platform& platform, float width, float height,
                             bool barsOnlyAdd = false, int scrollbarsAlways = -1);
 
+#if WEBKIT_WITH_SELECTION
+/// Where each byte of the text of a text box comes from: its byte in `data`, the text of the node.
+std::vector<std::uint32_t> textOffsets(std::string_view data, const ComputedStyle& style);
+#endif
+
 /// The font of a style (made once and kept in the style).
 platform::Font* fontFor(const ComputedStyle& style, platform::Platform& platform);
 /// The width of text in a font, with the letter and word spacing of the style. Words are cached.
