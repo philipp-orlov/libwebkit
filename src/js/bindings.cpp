@@ -152,6 +152,21 @@ Value Bindings::Impl::wrap(Event* event)
     return w;
 }
 
+void Bindings::hold(Element& element)
+{
+    Impl::Here here(*impl_);
+    auto& entry = impl_->held[&element];
+    if (++entry.second == 1)
+        entry.first = impl_->wrap(&element);
+}
+
+void Bindings::release(Element& element)
+{
+    const auto it = impl_->held.find(&element);
+    if (it != impl_->held.end() && --it->second.second == 0)
+        impl_->held.erase(it);
+}
+
 // A new wrapper of a node that is not a root: the root's wrapper holds it.
 Value Bindings::Impl::liveList(Node& node, bool elements)
 {
@@ -939,6 +954,25 @@ Bindings::~Bindings()
 {
     Impl& d = *impl_;
     *d.alive = false;
+#if WEBKIT_WITH_WEB_AUDIO
+    d.stopSounds();
+    d.decodes.clear();
+#endif
+#if WEBKIT_WITH_MEDIA_CAPTURE
+    d.streamCalls.clear();
+#endif
+#if WEBKIT_WITH_GEOLOCATION
+    d.stopWatches();
+#endif
+#if WEBKIT_WITH_GEOLOCATION || WEBKIT_WITH_NOTIFICATIONS
+    d.serviceCalls.clear();
+#endif
+#if WEBKIT_WITH_SHARED_WORKERS
+    d.leaveSharedWorkers();
+#endif
+#if WEBKIT_WITH_WEBRTC
+    d.closePeers();
+#endif
     // The workers hold values of this context.
     d.workers.clear();
     ScriptTarget* window = d.windowTarget;
@@ -1214,6 +1248,9 @@ void Bindings::Impl::loadGraph(Module* root, std::function<void(bool ok)> done)
         rq.blocked = host.checkRequest(rq.url, "script");
         rq.firstParty = host.firstParty();
         rq.headers.emplace_back("Accept", m->json ? "application/json" : "*/*");
+#if WEBKIT_WITH_SERVICE_WORKERS
+        rq.moduleScript = true;
+#endif
         host.loader().load(std::move(rq), [this, alive, m, graph, readied, finishOne](ResourceResponse&& r) {
             if (!*alive)
                 return;

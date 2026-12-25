@@ -230,6 +230,8 @@ class PathBuilder
 public:
     std::vector<Vertex>* vertices = nullptr;  ///< takes the vertices when it is set
 
+    /// A path that is in `out`, to ask about it.
+    PathBuilder(DisplayList& out, const DisplayPath& path) : out_(out), path_(path) {}
     PathBuilder(DisplayList& out, const Matrix& m) : out_(out), m_(m)
     {
         path_.verbBegin = std::uint32_t(out.pathVerbs.size());
@@ -664,6 +666,19 @@ public:
     }
 
     const std::function<std::shared_ptr<platform::Image>(const char* url)>* images = nullptr;  ///< for <image>
+
+#if WEBKIT_WITH_CLIP_PATH
+    /// The shapes of the <clipPath> `c` for a box of HTML.
+    void clipBox(const Element& c, const float box[4])
+    {
+        viewportW_ = box[2];
+        viewportH_ = box[3];
+        State state;
+        state.svg = SvgStyle::initial();
+        const bool unit = trimSpace(attr(c, "clipPathUnits")) == "objectBoundingBox";
+        clipTo(c, nullptr, unit ? translate(box[0], box[1]) * scaling(box[2], box[3]) : translate(box[0], box[1]), state, 0);
+    }
+#endif
 
     void paintRoot(float x, float y, float w, float h)
     {
@@ -1263,13 +1278,21 @@ private:
         const Element* c = referenced(e, "clip-path", "clipPath");
         if (!c)
             return false;
+        clipTo(*c, &e, m, state, depth);
+        return true;
+    }
+
+    /// A ClipPath item with the shapes of `clip`, for `e` (null: `m` has the box already).
+    void clipTo(const Element& clip, const Element* e, const Matrix& m, const State& state, int depth)
+    {
+        const Element* c = &clip;
         Matrix cm = m;
         bool empty = false;
-        if (trimSpace(attr(*c, "clipPathUnits")) == "objectBoundingBox") {
+        if (e && trimSpace(attr(*c, "clipPathUnits")) == "objectBoundingBox") {
             // The unit square is the bounding box of the element.
             DisplayList scratch;
             float b[4];
-            if (Painter(root_, scratch, nullptr, platform_).measureRoot(0, 0, 100, 100, e, true, b))
+            if (Painter(root_, scratch, nullptr, platform_).measureRoot(0, 0, 100, 100, *e, true, b))
                 cm = cm * translate(b[0], b[1]) * scaling(b[2], b[3]);
             else
                 empty = true;
@@ -1295,7 +1318,6 @@ private:
         item.kind = DisplayItem::Kind::ClipPath;
         item.index = std::uint32_t(out_.paths.size() - 1);
         out_.items.push_back(item);
-        return true;
     }
 
     /// A nested <svg> or a <symbol> that a <use> shows: a new viewport.
@@ -2286,6 +2308,7 @@ public:
     mem::Arena arena;
     std::vector<std::shared_ptr<css::StyleSheet>> sheets;
     const Element* root = nullptr;
+    mutable std::shared_ptr<platform::Image> pixels;  ///< see raster()
 };
 
 }  // namespace
@@ -2311,6 +2334,98 @@ bool bounds(const Element& root, float x, float y, float w, float h, const Eleme
     DisplayList scratch;
     return Painter(root, scratch, nullptr, &platform).measureRoot(x, y, w, h, element, local, out);
 }
+
+#if WEBKIT_WITH_CLIP_PATH
+bool clipPath(const ClipShape& shape, const Element* element, const float box[4], const float area[4], DisplayList& out)
+{
+    const float x = area[0], y = area[1], w = area[2], h = area[3];
+    const Length* v = shape.lengths;
+    if (shape.type == ClipShape::Url) {
+        const Element* c = element ? element->document().getElementById(shape.text) : nullptr;
+        if (!c || !isSvg(*c, "clipPath"))
+            return false;
+        Painter(*c, out, nullptr, nullptr).clipBox(*c, box);
+        return true;
+    }
+    PathBuilder p(out, translate(x, y));
+    // An ellipse with a corner of each curve at the sides.
+    const auto rounded = [&](float l, float t, float r, float b, const float (&rx)[4], const float (&ry)[4]) {
+        p.move(l + rx[0], t);
+        p.line(r - rx[1], t);
+        p.arc(rx[1], ry[1], 0, false, true, r, t + ry[1]);
+        p.line(r, b - ry[2]);
+        p.arc(rx[2], ry[2], 0, false, true, r - rx[2], b);
+        p.line(l + rx[3], b);
+        p.arc(rx[3], ry[3], 0, false, true, l, b - ry[3]);
+        p.line(l, t + ry[0]);
+        p.arc(rx[0], ry[0], 0, false, true, l + rx[0], t);
+        p.close();
+    };
+    switch (shape.type) {
+    case ClipShape::Circle:
+    case ClipShape::Ellipse: {
+        const bool circle = shape.type == ClipShape::Circle;
+        const float cx = v[circle ? 1 : 2].resolve(w), cy = v[circle ? 2 : 3].resolve(h);
+        const float nearX = std::min(std::abs(cx), std::abs(w - cx)), nearY = std::min(std::abs(cy), std::abs(h - cy));
+        const float farX = std::max(std::abs(cx), std::abs(w - cx)), farY = std::max(std::abs(cy), std::abs(h - cy));
+        float rx, ry;
+        if (circle)
+            rx = ry = v[0].kind == Length::Auto ? std::min(nearX, nearY) : v[0].kind == Length::None ? std::max(farX, farY) : v[0].resolve(std::sqrt((w * w + h * h) / 2));
+        else
+            rx = v[0].kind == Length::Auto ? nearX : v[0].kind == Length::None ? farX : v[0].resolve(w), ry = v[1].kind == Length::Auto ? nearY : v[1].kind == Length::None ? farY : v[1].resolve(h);
+        if (rx > 0 && ry > 0)
+            rounded(cx - rx, cy - ry, cx + rx, cy + ry, {rx, rx, rx, rx}, {ry, ry, ry, ry});
+        break;
+    }
+    case ClipShape::Polygon:
+        for (int i = 0; i + 1 < shape.count; i += 2) {
+            const float px = v[i].resolve(w), py = v[i + 1].resolve(h);
+            i ? p.line(px, py) : p.move(px, py);
+        }
+        p.close();
+        break;
+    case ClipShape::Path: parsePathData(shape.text, p); break;
+    default: {
+        // inset(), or only a box: that one has the corners of the element.
+        float side[4] = {0, 0, 0, 0}, rx[4] = {0, 0, 0, 0}, ry[4] = {0, 0, 0, 0};
+        if (shape.type == ClipShape::Inset) {
+            for (int i = 0; i < 4; ++i)
+                side[i] = v[i].resolve(i % 2 ? w : h);
+            // Insets that meet: the area is empty, at a place between them.
+            for (int i = 0; i < 2; ++i)
+                if (const float sum = side[i] + side[i + 2], room = i ? w : h; sum > room && sum > 0)
+                    side[i] *= room / sum, side[i + 2] *= room / sum;
+            for (int i = 0; i < 4; ++i)
+                rx[i] = std::max(0.f, v[4 + i].resolve(w)), ry[i] = std::max(0.f, v[8 + i].resolve(h));
+        } else if (element && element->style) {
+            const float grow[4] = {box[0] - x, box[1] - y, x + w - box[0] - box[2], y + h - box[1] - box[3]};
+            for (int i = 0; i < 4; ++i) {
+                const float r = std::max(0.f, element->style->radius[i].resolve(std::min(box[2], box[3])));
+                rx[i] = r > 0 ? std::max(0.f, r + grow[i == 1 || i == 2 ? 2 : 0]) : 0;
+                ry[i] = r > 0 ? std::max(0.f, r + grow[i >= 2 ? 3 : 1]) : 0;
+            }
+        }
+        const float l = side[3], t = side[0], r = w - side[1], b = h - side[2];
+        float f = 1;
+        const auto fit = [&](float sum, float room) { f = sum > room && sum > 0 ? std::min(f, std::max(0.f, room) / sum) : f; };
+        fit(rx[0] + rx[1], r - l), fit(rx[2] + rx[3], r - l), fit(ry[0] + ry[3], b - t), fit(ry[1] + ry[2], b - t);
+        for (int i = 0; i < 4; ++i)
+            rx[i] *= f, ry[i] *= f;
+        if (r > l && b > t)
+            rounded(l, t, r, b, rx, ry);
+    }
+    }
+    p.item(DisplayPath(), DisplayItem::Kind::ClipPath);
+    out.paths.back().evenOdd = shape.evenOdd;
+    return true;
+}
+
+bool clipPathHas(const DisplayList& list, float x, float y)
+{
+    const DisplayPath& path = list.paths.back();
+    return PathBuilder(const_cast<DisplayList&>(list), path).contains(x, y, path.evenOdd);
+}
+#endif
 
 std::shared_ptr<platform::Image> decodeImage(const std::string& data, const Url& base)
 {
@@ -2374,6 +2489,33 @@ const Element* imageRoot(const platform::Image& image)
 {
     const auto* svg = dynamic_cast<const SvgImage*>(&image);
     return svg ? svg->root : nullptr;
+}
+
+std::shared_ptr<platform::Image> raster(const platform::Image& image, platform::Platform& platform)
+{
+    const auto* svg = dynamic_cast<const SvgImage*>(&image);
+    if (!svg || svg->pixels)
+        return svg ? svg->pixels : nullptr;
+    const int w = svg->width, h = svg->height;
+    const std::unique_ptr<platform::Canvas> canvas = w <= 8192 && h <= 8192 ? platform.createCanvas(w, h) : nullptr;
+    if (!canvas)
+        return nullptr;
+    DisplayList list;
+    list.width = float(w), list.height = float(h);
+    paint(*svg->root, 0, 0, float(w), float(h), list, nullptr, &platform);
+    std::vector<std::uint8_t> pixels(std::size_t(w) * std::size_t(h) * 4);
+    if (!platform.renderInto(list, pixels.data(), w, h, std::size_t(w) * 4, 1, {}))
+        return nullptr;
+    // (The canvas takes R, G, B, A without the alpha in the colors.)
+    for (std::size_t i = 0; i < pixels.size(); i += 4) {
+        std::uint8_t* p = &pixels[i];
+        std::swap(p[0], p[2]);
+        if (p[3] && p[3] != 255)
+            for (int k = 0; k < 3; ++k)
+                p[k] = std::uint8_t(std::min(255, (p[k] * 255 + p[3] / 2) / p[3]));
+    }
+    canvas->write(0, 0, w, h, pixels.data());
+    return svg->pixels = canvas->snapshot();
 }
 
 void pathData(std::string_view d, std::vector<std::uint8_t>& verbs, std::vector<float>& points)

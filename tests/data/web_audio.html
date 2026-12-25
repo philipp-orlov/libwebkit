@@ -1,0 +1,76 @@
+<!doctype html>
+<!-- The page of test_web_audio.cpp: contexts that render to a buffer, with the values that the specification gives. -->
+<title>Web Audio</title>
+<script>
+window.failures = []; window.done = false; const parts = [];
+const part = (name, f) => parts.push([name, f]);
+let current = '';
+const is = (what, got, want) => { if (String(got) !== String(want)) failures.push(`${current}: ${what}: ${got} instead of ${want}`); };
+const near = (what, got, want, limit = 1e-4) => {
+  got = Array.from(got.length === undefined ? [got] : got); want = Array.from(want.length === undefined ? [want] : want);
+  if (got.length !== want.length || got.some((v, i) => !(Math.abs(v - want[i]) <= limit))) failures.push(`${current}: ${what}: ${got.slice(0, 16)} instead of ${want.slice(0, 16)}`);
+};
+const throws = (what, name, f) => { try { f(); } catch (e) { return is(what, e.name, name); } failures.push(`${current}: ${what}: no ${name}`); };
+const R = 8000;
+/// Renders the graph that `f` makes; the samples of each channel.
+const render = async (f, frames = 1024, channels = 1, rate = R) => {
+  const c = new OfflineAudioContext(channels, frames, rate); await f(c, c.destination); const b = await c.startRendering();
+  return Array.from({ length: channels }, (_, i) => b.getChannelData(i));
+};
+const buffer = (c, ...lists) => { const b = c.createBuffer(lists.length, lists[0].length, c.sampleRate); lists.forEach((l, i) => b.copyToChannel(Float32Array.from(l), i)); return b; };
+const play = (c, b, to, when = 0, ...rest) => { const s = c.createBufferSource(); s.buffer = b; s.connect(to); s.start(when, ...rest); return s; };
+const constant = (c, to, value = 1) => { const s = new ConstantSourceNode(c, { offset: value }); s.connect(to); s.start(); return s; };
+const at = (list, ...places) => places.map((i) => list[i]);
+
+part('automation', async () => {
+  const [a] = await render((c, out) => { const g = constant(c, out).offset; g.setValueAtTime(0, 0); g.linearRampToValueAtTime(1, 400 / R); g.setValueAtTime(2, 600 / R); g.exponentialRampToValueAtTime(8, 800 / R); g.setValueCurveAtTime([1, 0, 1], 900 / R, 100 / R); });
+  near('values', at(a, 0, 100, 400, 599, 600, 700, 800, 899, 900, 925, 950, 975, 1010), [0, 0.25, 1, 1, 2, 4, 8, 8, 1, 0.5, 0, 0.5, 1]);
+  const [b] = await render((c, out) => { const g = constant(c, out).offset; g.setTargetAtTime(0, 128 / R, 100 / R); g.setValueAtTime(5, 600 / R); g.linearRampToValueAtTime(0, 800 / R); g.cancelAndHoldAtTime(700 / R); });
+  near('target and hold', at(b, 0, 128, 228, 328, 600, 650, 700, 1000), [1, 1, Math.exp(-1), Math.exp(-2), 5, 3.75, 2.5, 2.5]);
+  const [d] = await render((c, out) => { const g = c.createGain(); g.gain.value = 0; constant(c, g.gain, 0.25); constant(c, g, 2); g.connect(out); }); near('a node into a param', at(d, 0, 500), [0.5, 0.5]);
+  const p = new OfflineAudioContext(1, 1, R).createGain().gain; is('param', [p.value, p.defaultValue, p.automationRate, p.minValue < -3e38], [1, 1, 'a-rate', true]); throws('exponential to 0', 'RangeError', () => p.exponentialRampToValueAtTime(0, 1)); throws('not finite', 'TypeError', () => { p.value = NaN; });
+});
+part('sources', async () => {
+  const [a] = await render((c, out) => { play(c, buffer(c, [1, 2, 3, 4]), out, 10 / R); const s = play(c, buffer(c, [5, 6, 7, 8]), out, 200 / R); s.loop = true; s.loopStart = 1 / R; s.loopEnd = 3 / R; s.stop(207 / R); play(c, buffer(c, [0, 1, 2, 3, 4]), out, 300 / R).playbackRate.value = 0.5; play(c, buffer(c, [1, 2, 3, 4, 5]), out, 400 / R, 1 / R, 2 / R); });
+  near('once', a.slice(9, 15), [0, 1, 2, 3, 4, 0]); near('loop', a.slice(200, 208), [5, 6, 7, 6, 7, 6, 7, 0]); near('half rate', a.slice(300, 306), [0, 0.5, 1, 1.5, 2, 2.5]); near('offset and duration', a.slice(400, 404), [2, 3, 0, 0]);
+  const [o] = await render((c, out) => { const s = new OscillatorNode(c, { frequency: 1000 }); s.connect(out); s.start(); s.stop(160 / R); });
+  near('sine', o.slice(0, 9), [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => Math.sin(i * Math.PI / 4)), 1e-3); is('stopped', o[160], 0);
+  const [q] = await render((c, out) => { const s = new OscillatorNode(c, { type: 'square', frequency: 50 }); s.connect(out); s.start(); }); near('square', at(q, 40, 120), [0.85, -0.85], 0.06);
+  const c = new OfflineAudioContext(1, 512, R), s = c.createConstantSource(); let ended = 0; s.onended = () => ++ended; throws('stop before start', 'InvalidStateError', () => s.stop()); s.start(); throws('start twice', 'InvalidStateError', () => s.start()); s.stop(100 / R); await c.startRendering(); await new Promise((r) => setTimeout(r, 30)); is('ended', ended, 1);
+});
+part('nodes', async () => {
+  const [d] = await render((c, out) => { const n = c.createDelay(1); n.delayTime.value = 200 / R; n.connect(out); play(c, buffer(c, [1, 2]), n); }); near('delay', at(d, 0, 199, 200, 201, 202), [0, 0, 1, 2, 0]);
+  const [e] = await render((c, out) => { const n = new DelayNode(c, { delayTime: 256 / R }), g = new GainNode(c, { gain: 0.5 }); n.connect(g).connect(n); n.connect(out); play(c, buffer(c, [1]), n); }); near('echo', at(e, 256, 512, 768, 300), [1, 0.5, 0.25, 0]);
+  const [m] = await render((c, out) => { const a = c.createGain(), b = c.createGain(); a.connect(b).connect(a); constant(c, a); a.connect(out); constant(c, out, 0.5); }); near('a cycle without a delay', at(m, 500), [0.5]);
+  const ir = Array.from({ length: 1500 }, (_, i) => Math.sin(i * i) / (1 + i / 100)), x = Array.from({ length: 700 }, (_, i) => Math.cos(i * 1.7) * (i % 3)), want = [0, 5, 700, 1023, 1024, 1300, 2100].map((n) => x.reduce((s, v, k) => s + v * (ir[n - k] ?? 0), 0));
+  const [v] = await render((c, out) => { const n = new ConvolverNode(c, { disableNormalization: true, buffer: buffer(c, ir) }); n.connect(out); play(c, buffer(c, x), n); }, 2400); near('convolver', at(v, 0, 5, 700, 1023, 1024, 1300, 2100), want, 1e-3);
+  const [w] = await render((c, out) => { const n = new WaveShaperNode(c, { curve: [-1, 0, 4] }); n.connect(out); play(c, buffer(c, [-2, -0.5, 0, 0.5, 1]), n); }); near('shaper', w.slice(0, 5), [-1, -0.5, 0, 2, 4]);
+  const [i] = await render((c, out) => { const n = c.createIIRFilter([1], [1, -0.5]); n.connect(out); play(c, buffer(c, [1]), n); }); near('IIR', i.slice(0, 4), [1, 0.5, 0.25, 0.125]);
+  const [f] = await render((c, out) => { const n = new BiquadFilterNode(c, { type: 'highpass', frequency: 1000 }); n.connect(out); constant(c, n); }); near('highpass of a constant', f[1000], 0);
+  const c = new OfflineAudioContext(1, 1, R), low = new BiquadFilterNode(c, { frequency: 1000, Q: 0 }), mag = new Float32Array(3), phase = new Float32Array(3); low.getFrequencyResponse(new Float32Array([0, 1000, 5000]), mag, phase); near('response', mag.slice(0, 2), [1, 1], 0.01); is('above', mag[2], NaN);
+  const [k] = await render((c, out) => { const n = c.createDynamicsCompressor(); n.connect(out); constant(c, n, 1); }, 8000); is('compressor', k[7999] < 0.75 && k[7999] > 0.3, true);
+});
+part('channels', async () => {
+  const [l, r] = await render((c, out) => { const n = new StereoPannerNode(c, { pan: 1 }); n.connect(out); constant(c, n); }, 256, 2); near('pan', [l[9], r[9]], [0, 1]);
+  const [a, b] = await render((c, out) => { const s = c.createChannelSplitter(2), m = c.createChannelMerger(2); s.connect(m, 0, 1); s.connect(m, 1, 0); m.connect(out); play(c, buffer(c, [1, 2], [3, 4]), s); }, 256, 2); near('swap', [a[0], a[1], b[0], b[1]], [3, 4, 1, 2]);
+  const [mono] = await render((c, out) => { play(c, buffer(c, [1], [0.5]), out); }); near('to mono', mono[0], 0.75);
+  const [p, q] = await render((c, out) => { const n = new PannerNode(c, { positionX: 2, refDistance: 1 }); n.connect(out); constant(c, n); }, 256, 2); near('panner', [p[200], q[200]], [0, 0.5]);
+  const c = new OfflineAudioContext(1, 1, R); throws('other context', 'InvalidAccessError', () => c.createGain().connect(new OfflineAudioContext(1, 1, R).createGain())); throws('no connection', 'InvalidAccessError', () => c.createGain().disconnect(c.createGain())); throws('no output', 'IndexSizeError', () => c.createGain().connect(c.destination, 1)); throws('merger', 'InvalidStateError', () => { c.createChannelMerger().channelCount = 2; });
+});
+part('analyser', async () => {
+  let n; await render((c, out) => { n = new AnalyserNode(c, { fftSize: 256, smoothingTimeConstant: 0 }); n.connect(out); const s = new OscillatorNode(c, { frequency: 1000 }); s.connect(n); s.start(); });
+  const f = new Float32Array(128), b = new Uint8Array(128), t = new Float32Array(256); n.getFloatFrequencyData(f); n.getByteFrequencyData(b); n.getFloatTimeDomainData(t); is('peak', f.indexOf(Math.max(...f)), 32); near('level', f[32], 20 * Math.log10(0.42 / 2), 0.1); is('far', f[90] < -90, true); is('bytes', [b[32], b[90]], '255,0'); near('wave', Math.max(...t), 1, 1e-3);
+});
+part('contexts', async () => {
+  const log = [], c = new OfflineAudioContext(1, 1024, R); c.oncomplete = (e) => log.push('complete ' + e.renderedBuffer.length); c.onstatechange = () => log.push(c.state); const s = constant(c, c.destination); c.suspend(256 / R).then(() => { log.push(c.currentTime * R); s.offset.value = 3; c.resume(); });
+  const b = await c.startRendering(); near('suspend', at(b.getChannelData(0), 255, 256), [1, 3]); await 0; is('log', log, 'running,suspended,256,running,complete 1024,closed'); let e = ''; await c.startRendering().catch((x) => e = x.name); is('twice', e, 'InvalidStateError');
+  const [p] = await render((c, out) => { const n = c.createScriptProcessor(256, 1, 1); n.onaudioprocess = (e) => { const x = e.inputBuffer.getChannelData(0), y = e.outputBuffer.getChannelData(0); for (let i = 0; i < x.length; ++i) y[i] = x[i] * 2; }; n.connect(out); constant(c, n, 0.25); }); near('script node', [p[0], p[256], p[1000]], [0, 0.5, 0.5]);
+});
+part('decode', async () => {
+  const v = new DataView(new ArrayBuffer(44 + 8)), text = (at, s) => [...s].forEach((ch, i) => v.setUint8(at + i, ch.charCodeAt(0))); text(0, 'RIFF'); v.setUint32(4, 44, true); text(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true); v.setUint32(24, R, true); v.setUint32(28, R * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true); text(36, 'data'); v.setUint32(40, 8, true); [16384, -16384, 8192, -32768].forEach((n, i) => v.setInt16(44 + 2 * i, n, true)); window.wav = v.buffer;
+  const c = new OfflineAudioContext(1, 1, R), b = await c.decodeAudioData(v.buffer); is('buffer', [b.numberOfChannels, b.length, b.sampleRate], '2,2,8000'); near('samples', [...b.getChannelData(0), ...b.getChannelData(1)], [0.5, 0.25, -0.5, -1]);
+  let e = ''; await c.decodeAudioData(new ArrayBuffer(100), null, (x) => e = 'call ' + x.name).catch(() => {}); is('bad data', e, 'call EncodingError');
+  const twice = new OfflineAudioContext(1, 1, 2 * R); is('other rate', (await twice.decodeAudioData(v.buffer)).length, 4);
+});
+(async () => { for (const [name, f] of parts) { current = name; try { await f(); } catch (e) { failures.push(`${name}: ${e.stack || e}`); } } done = true; })();
+</script>

@@ -322,7 +322,9 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
     }, 1));
     g.defineProperty("%module", classic, script::PropertyFlags::Hidden);
     accessor(g, "isSecureContext", [this](CallInfo&) {
-        const Url& u = host.document().url;
+        // (The text of a blob: URL has the origin of its page.)
+        const Url& own = originUrl();
+        const Url u = own.scheme == "blob" ? Url::parse(own.origin()) : own;
         return Value(u.scheme == "https" || u.scheme == "file" || u.host == "localhost" || u.host == "127.0.0.1");
     });
     accessor(g, "origin", [this](CallInfo&) { return str(originUrl().origin()); });
@@ -400,6 +402,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             ev->filename = DomString(origin);
             Value w = wrap(ev.get());
             setPayload(*ev, clone);
+            w.defineProperty("source", global, script::PropertyFlags::Enumerable);
             dispatchEvent(*windowTarget, *ev, &self);
             return Value::undefined();
         });
@@ -1358,6 +1361,12 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                 return failed;
             };
             const bool noCors = mode == "no-cors";
+#if WEBKIT_WITH_SERVICE_WORKERS
+            // A service worker asks for a document: the browser follows a redirect to another origin itself.
+            const bool navigate = mode == "navigate" && host.serviceWorker();
+            if (navigate)
+                rq.sameOriginRedirects = true;
+#endif
 #if WEBKIT_WITH_EVENT_STREAMS
             // Argument 7: onPiece(bytes, end, error), after the callback had the head with `streamed`. It can take a long
             // time, so the request has no time limit.
@@ -1378,9 +1387,9 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             }
 #endif
 #if WEBKIT_WITH_EVENT_STREAMS
-            std::function<void(ResourceResponse&&)> deliver = [this, aliveFlag, callback, origin, credentials, noCors, refuse, refused](ResourceResponse&& r) {
+            std::function<void(ResourceResponse&&)> deliver = [=, this](ResourceResponse&& r) {
 #else
-            std::function<void(ResourceResponse&&)> deliver = [this, aliveFlag, callback, origin, credentials, noCors, refuse](ResourceResponse&& r) {
+            std::function<void(ResourceResponse&&)> deliver = [=, this](ResourceResponse&& r) {
 #endif
                 if (!*aliveFlag)
                     return;
@@ -1388,8 +1397,33 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                 const bool streamed = r.streamed;
 #endif
                 bool opaque = false;
+#if WEBKIT_WITH_SERVICE_WORKERS
+                Value hiddenResponse = Value::undefined();  // (for the caches, and for the answer of a service worker)
+                const auto hide = [&] {
+                    if (r.status != 0 && host.serviceWorkers())
+                        hiddenResponse = opaqueResponse(std::make_shared<ResourceResponse>(std::move(r)));
+                };
+                if (navigate && r.status == 0 && r.error == "a redirect to another origin") {
+                    r = ResourceResponse();
+                    opaque = true;
+                    hiddenResponse = str("redirect");
+                } else if (r.fromWorker == ResourceResponse::FromWorker::Readable) {
+                    // (The page can read it.)
+                } else if (r.fromWorker == ResourceResponse::FromWorker::Opaque) {
+                    if (noCors) {
+                        hide();
+                        r = ResourceResponse();
+                        opaque = true;
+                    } else {
+                        r = refuse(r.url, "the service worker gave a response that the page cannot read");
+                    }
+                } else
+#endif
                 if (r.status != 0 && r.url.isHttp() && r.url.origin() != origin) {  // (the URL after the redirects)
                     if (noCors) {
+#if WEBKIT_WITH_SERVICE_WORKERS
+                        hide();
+#endif
                         r = ResourceResponse();
                         opaque = true;
                     } else if (const std::string error = cors::checkResponse(r, origin, credentials); !error.empty()) {
@@ -1413,13 +1447,17 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                     std::memcpy(bytes.bytes().data, r.body.data(), r.body.size());
                 enter();
                 guarded([&] {
-                    callback.call({Value(r.status), str(r.statusText), headersOut, bytes, str(opaque ? std::string() : r.url.href()),
-                                   Value(r.redirected),
+                    std::vector<Value> args{Value(r.status), str(r.statusText), headersOut, bytes, str(opaque ? std::string() : r.url.href()),
+                                            Value(r.redirected), r.status == 0 && !opaque ? str(r.error.empty() ? "Network error" : r.error) : Value::null()};
 #if WEBKIT_WITH_EVENT_STREAMS
-                                   r.status == 0 && !opaque ? str(r.error.empty() ? "Network error" : r.error) : Value::null(), Value(r.streamed)});
+                    args.push_back(Value(r.streamed));
 #else
-                                   r.status == 0 && !opaque ? str(r.error.empty() ? "Network error" : r.error) : Value::null()});
+                    args.push_back(Value(false));
 #endif
+#if WEBKIT_WITH_SERVICE_WORKERS
+                    args.push_back(hiddenResponse);
+#endif
+                    callback.call(args);
                 });
                 leave();
                 microtaskCheckpoint();
@@ -1449,30 +1487,40 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             ask.headers.emplace_back("Sec-Fetch-Mode", "cors");
             ask.headers.emplace_back("Sec-Fetch-Site", "cross-site");
             auto actual = std::make_shared<ResourceRequest>(std::move(rq));
-#if WEBKIT_WITH_EVENT_STREAMS
-            auto preflightId = std::make_shared<std::uint64_t>(0);
-            const std::uint64_t id = host.loader().load(
-                std::move(ask), [this, aliveFlag, actual, deliver, refuse, origin, credentials, unsafeHeaders, preflightId](ResourceResponse&& answer) {
-#else
-            const std::uint64_t id = host.loader().load(
-                std::move(ask), [this, aliveFlag, actual, deliver, refuse, origin, credentials, unsafeHeaders](ResourceResponse&& answer) {
-#endif
+            const auto askServer = [=, this](ResourceRequest question) {
+                auto preflightId = std::make_shared<std::uint64_t>(0);
+                *preflightId = host.loader().load(std::move(question), [=, this](ResourceResponse&& answer) {
                     if (!*aliveFlag)
                         return;
                     const std::string error = cors::checkPreflight(answer, origin, credentials, actual->method, unsafeHeaders);
-                    if (!error.empty())
+                    if (!error.empty()) {
                         deliver(refuse(actual->url, error));
-                    else
-#if WEBKIT_WITH_EVENT_STREAMS
-                        followingLoads[*preflightId] = host.loader().load(std::move(*actual), deliver);
+                        return;
+                    }
+                    const std::uint64_t id = host.loader().load(std::move(*actual), deliver);
+#if WEBKIT_WITH_EVENT_STREAMS || WEBKIT_WITH_SERVICE_WORKERS
+                    followingLoads[*preflightId] = id;
 #else
-                        host.loader().load(std::move(*actual), deliver);
+                    (void)id;
 #endif
                 });
-#if WEBKIT_WITH_EVENT_STREAMS
-            *preflightId = id;
+                return *preflightId;
+            };
+#if WEBKIT_WITH_SERVICE_WORKERS
+            // A service worker sees the request before its preflight.
+            if (host.serviceWorkers() && !host.serviceWorker() && actual->url.isHttp()) {
+                auto offerId = std::make_shared<std::uint64_t>(0);
+                ResourceRequest offer = *actual;
+                actual->skipServiceWorker = ask.skipServiceWorker = true;
+                offer.declined = [=, this] {
+                    if (*aliveFlag)
+                        followingLoads[*offerId] = askServer(ask);
+                };
+                *offerId = host.loader().load(std::move(offer), deliver);
+                return Value(double(*offerId));
+            }
 #endif
-            return Value(double(id));
+            return Value(double(askServer(std::move(ask))));
         }, 7);
         // WebSockets (the prelude's WebSocket): __wsOpen(url, [protocol, ...], events) → id, __wsSend(id, data),
         // __wsClose(id, code, reason). events(type, ...): ('open', protocol, extensions), ('message', a string or an
@@ -1508,6 +1556,7 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
                     run({str("message"), str(data)});
                     return;
                 }
+                const Here here(*this);
                 Value buffer = ctx.newArrayBuffer(data.size());
                 if (!data.empty())
                     std::memcpy(buffer.bytes().data, data.data(), data.size());
@@ -1556,11 +1605,11 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             return Value::undefined();
         }, 2);
         method(g, "__abort", [this](CallInfo& c) {
-            const std::uint64_t id = std::uint64_t(c.arg(0).toDouble());
+            std::uint64_t id = std::uint64_t(c.arg(0).toDouble());
             host.loader().cancel(id);
-#if WEBKIT_WITH_EVENT_STREAMS
-            if (auto it = followingLoads.find(id); it != followingLoads.end())
-                host.loader().cancel(it->second);
+#if WEBKIT_WITH_EVENT_STREAMS || WEBKIT_WITH_SERVICE_WORKERS
+            for (auto it = followingLoads.find(id); it != followingLoads.end(); it = followingLoads.find(id))
+                host.loader().cancel(id = it->second);
 #endif
             return Value::undefined();
         }, 1);
@@ -1715,6 +1764,12 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
         g.defineProperty("webkit", webkit, script::PropertyFlags::Hidden);
     }
 
+#if WEBKIT_WITH_SERVICE_WORKERS
+    nativesOfServiceWorkers();
+#endif
+#if WEBKIT_WITH_SHARED_WORKERS
+    nativesOfSharedWorkers();
+#endif
     // The prelude: what is plainer in JavaScript.
     static EmbeddedScript prelude;
     runEmbedded(prelude, std::string_view(kScriptPrelude, kScriptPreludeSize), "webkit:prelude");
@@ -1725,6 +1780,32 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
 #if WEBKIT_WITH_MEDIA_SOURCE && defined(_WIN32)  // (the platform of macOS has no source for the player yet)
     if (!host.isWorker())
         installMediaSource();
+#endif
+#if WEBKIT_WITH_MEDIA_CAPTURE && defined(_WIN32)  // (the platform of macOS has no devices for it yet)
+    if (!host.isWorker())
+        installMediaStream();
+#endif
+#if WEBKIT_WITH_WEBRTC && defined(_WIN32)  // (the platform of macOS has no codecs for it yet)
+    if (!host.isWorker())
+        installWebRtc();
+#endif
+#if WEBKIT_WITH_WEB_AUDIO && defined(_WIN32)  // (the platform of macOS has no output for it yet)
+    if (!host.isWorker())
+        installWebAudio();
+#endif
+#if WEBKIT_WITH_GEOLOCATION && defined(_WIN32)  // (the platform of macOS has no places for it yet)
+    if (!host.isWorker())
+        installGeolocation();
+#endif
+#if WEBKIT_WITH_NOTIFICATIONS
+    installNotifications();
+#endif
+#if WEBKIT_WITH_SHARED_WORKERS
+    if (!host.isWorker())  // (a worker runs it when its global is that of a worker)
+        installSharedWorkers();
+#endif
+#if WEBKIT_WITH_SERVICE_WORKERS
+    installServiceWorkers();
 #endif
 #if WEBKIT_WITH_EVENT_STREAMS
     static EmbeddedScript eventSource;

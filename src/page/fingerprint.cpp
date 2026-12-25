@@ -64,10 +64,19 @@ public:
     explicit StrictPlatform(platform::Platform& base) : base_(base), fonts_(base.fonts()) { dateFormat = base.dateFormat; }
     platform::RunLoop& runLoop() override { return base_.runLoop(); }
     platform::FontBackend& fonts() override { return fonts_; }
+#if WEBKIT_WITH_WEB_AUDIO
+    std::unique_ptr<platform::AudioDevice> openAudio(double rate) override { return base_.openAudio(rate); }
+    std::shared_ptr<platform::AudioSamples> decodeAudio(const std::string& bytes) override { return base_.decodeAudio(bytes); }
+#endif
     std::shared_ptr<platform::Image> decodeImage(const std::string& data) override { return base_.decodeImage(data); }
     bool render(const DisplayList& list, int width, int height, float scale, platform::Bitmap& out) override
     {
         return base_.render(list, width, height, scale, out);
+    }
+    bool renderInto(const DisplayList& list, std::uint8_t* pixels, int width, int height, std::size_t stride, float scale,
+                    const std::vector<platform::PixelRect>& rects) override
+    {
+        return base_.renderInto(list, pixels, width, height, stride, scale, rects);
     }
     std::string genericFamily(std::string_view generic) override { return base_.genericFamily(generic); }
     bool scrollbarsAlwaysShow() override { return base_.scrollbarsAlwaysShow(); }
@@ -81,7 +90,30 @@ public:
     std::unique_ptr<platform::MediaPlayer> createMediaPlayer(const std::shared_ptr<platform::MediaSource>& source) override { return base_.createMediaPlayer(source); }
     bool canPlayMediaSource(const std::string& type) override { return base_.canPlayMediaSource(type); }
 #endif
+#if WEBKIT_WITH_GEOLOCATION
+    std::unique_ptr<platform::Location> openLocation(bool precise, platform::LocationSink sink) override { return base_.openLocation(precise, std::move(sink)); }
+#endif
+#if WEBKIT_WITH_MEDIA_CAPTURE
+    std::vector<platform::CaptureDevice> captureDevices() override { return base_.captureDevices(); }
+    std::unique_ptr<platform::Capture> openCamera(const std::string& id, int width, int height, double rate, platform::VideoSink sink) override
+    {
+        return base_.openCamera(id, width, height, rate, std::move(sink));
+    }
+    std::unique_ptr<platform::Capture> openMicrophone(const std::string& id, platform::SoundSink sink) override { return base_.openMicrophone(id, std::move(sink)); }
+    std::shared_ptr<platform::Image> createImage(const platform::VideoFrame& frame) override { return base_.createImage(frame); }
+#endif
+#if WEBKIT_WITH_WEBRTC
+    std::unique_ptr<platform::VideoEncoder> createVideoEncoder(int width, int height, int bitsPerSecond) override
+    {
+        return base_.createVideoEncoder(width, height, bitsPerSecond);
+    }
+    std::unique_ptr<platform::VideoDecoder> createVideoDecoder() override { return base_.createVideoDecoder(); }
+    std::unique_ptr<platform::SoundDecoder> createSoundDecoder() override { return base_.createSoundDecoder(); }
+#endif
     std::unique_ptr<platform::Canvas> createCanvas(int width, int height) override { return base_.createCanvas(width, height); }
+#if WEBKIT_WITH_WEBGL
+    std::shared_ptr<webgl::Renderer> createWebGL() override { return base_.createWebGL(); }
+#endif
 
 private:
     platform::Platform& base_;

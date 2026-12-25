@@ -2122,7 +2122,6 @@ void Bindings::Impl::installNodes()
                 const ElementRare* r = elementThis(c).rareIfExists();
                 return r && r->image ? Value(str(r->image->url)) : c.thisValue().get("src");
             });
-            method(img, "decode", [this](CallInfo&) { return ctx.resolvedPromise(Value::undefined()); });
         }
 
         // input, textarea, select, option, button, form, label

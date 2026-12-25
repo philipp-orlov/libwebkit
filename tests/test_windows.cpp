@@ -516,6 +516,140 @@ int main()
         CHECK_EQ(text, "\"blur(5px) true false\"");
     }
 #endif
+#if WEBKIT_WITH_CLIP_PATH
+    // clip-path: what shows, the hit test, the values and an animation.
+    {
+        WebView view(cfg);
+        Done done;
+        view.navigationDelegate = &done;
+        view.setFrame(400, 200);
+        SnapshotConfiguration whole;
+        whole.snapshotWidth = 400;
+        view.loadHTMLString(
+            "<!doctype html><style>body { margin: 0; background: white } div { position: absolute; width: 80px; height: 80px; top: 0; background: rgb(255,0,0) }"
+            " @keyframes grow { from { clip-path: inset(0 100% 0 0) } to { clip-path: inset(0) } }</style>"
+            "<svg width=0 height=0 style='position:absolute'><clipPath id=half clipPathUnits=objectBoundingBox><rect width=.5 height=1 /></clipPath></svg>"
+            "<div id=circle style='left: 0; clip-path: circle(closest-side)'><div id=in style='left: 60px; background: rgb(0,0,255)'></div></div>"
+            "<div id=star style='left: 100px; clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 25% 25%, 75% 25%, 75% 75%, 25% 75%, 25% 25%)'></div>"
+            "<div id=url style='left: 200px; clip-path: url(#half)'></div><div id=none style='left: 300px; clip-path: url(#nothing)'></div>"
+            "<div id=path style='left: 0; top: 100px; clip-path: path(\"M0 0H40V40H0Z\")'></div>"
+            "<div id=move style='left: 100px; top: 100px; animation: grow 10s linear -5s paused'></div>"
+            "<div id=box style='left: 200px; top: 100px; width: 40px; height: 40px; padding: 20px; clip-path: content-box'></div>"
+            "<div id=inset style='left: 300px; top: 100px; clip-path: inset(10px round 20px / 30px)'></div>",
+            "about:blank");
+        runUntil(win.runLoop(), [&] { return done.finished; });
+        const auto ask = [&](const std::string& code) {
+            std::string text;
+            view.evaluateJavaScript(code, [&](const std::string& json, const Error* error) { text = error ? "error" : json; });
+            runUntil(win.runLoop(), [&] { return !text.empty(); });
+            return text;
+        };
+        std::string shown;
+        view.takeSnapshot(whole, [&](const platform::Bitmap* bitmap, const Error*) {
+            for (const auto& [x, y] : {std::pair{40, 40}, {3, 3}, {72, 40}, {105, 40}, {140, 40}, {230, 40}, {250, 40}, {340, 5}, {20, 120}, {60, 120}, {120, 140}, {160, 140}, {240, 140}, {210, 140}, {340, 140}, {313, 113}, {305, 140}})
+                shown += bitmap ? pixel(*bitmap, x, y) == "255,255,255" ? "." : pixel(*bitmap, x, y) == "0,0,255" ? "b" : "r" : "";
+        });
+        CHECK_EQ(shown, "r.br.r.rr.r.r.r..");
+        CHECK_EQ(ask("[[40, 40], [3, 3], [72, 40], [105, 40], [140, 40], [230, 40], [250, 40], [340, 5], [20, 120], [60, 120], [120, 140], [160, 140], [240, 140], [210, 140], [340, 140], [313, 113]]"
+                     ".map((p) => (document.elementFromPoint(...p) || {}).id || '-').join()"),
+                 "\"circle,-,in,star,-,url,-,none,path,-,move,-,box,-,inset,-\"");
+        CHECK_EQ(ask("(() => { const s = document.getElementById('none').style; return ['circle(10px)', 'inset(1px 2px 1px 2px round 3px)', 'rect(10px auto 20px 5px)', 'xywh(1px 2px 30px 40%)', 'ellipse(farthest-side 10% at right top)',"
+                     " 'polygon(0 0, 1px)', 'circle(-1px)', 'padding-box circle()', 'path(\"M0 0\")', 'none'].map((v) => { s.cssText = 'clip-path: margin-box; clip-path: ' + v; return getComputedStyle(document.getElementById('none')).clipPath; }).join('|'); })()"),
+                 "\"circle(10px at 50% 50%)|inset(1px 2px round 3px)|inset(10px 0% calc(100% - 20px) 5px)|inset(2px calc(100% - 31px) calc(60% - 2px) 1px)|ellipse(farthest-side 10% at 100% 0%)|"
+                 "margin-box|margin-box|circle(at 50% 50%) padding-box|path(\\\"M0 0\\\")|none\"");
+        CHECK_EQ(ask("getComputedStyle(move).clipPath + (CSS.supports('clip-path', 'circle()') ? 1 : 0) + (CSS.supports('clip-path', 'shape(from 0 0, close)') ? 1 : 0)"), "\"inset(0px 50% 0px 0px)10\"");
+    }
+#endif
+#if WEBKIT_WITH_TRANSFORMS_3D
+    // Transforms in space: a perspective, the two sides of a card, a cube in any order of its elements, the hit test, the
+    // rectangles, the computed values and a transition.
+    {
+        WebView view(cfg);
+        Done done;
+        view.navigationDelegate = &done;
+        view.setFrame(400, 200);
+        SnapshotConfiguration whole;
+        whole.snapshotWidth = 400;
+        view.loadHTMLString(
+            "<!doctype html><style>body { margin: 0; background: white } div { position: absolute; width: 100px; height: 100px }"
+            " .eye { perspective: 200px } .space { transform-style: preserve-3d } .side { backface-visibility: hidden }"
+            " #cube div { width: 40px; height: 40px }</style>"
+            "<div class=eye style='left: 0; top: 0'><div id=slant style='background: rgb(255,0,0); transform: rotateY(60deg)'></div></div>"
+            "<div id=card class=space style='left: 120px; top: 0; transform: rotateY(180deg)'>"
+            "<div id=back class=side style='background: rgb(0,128,0); transform: rotateY(180deg)'></div><div id=front class=side style='background: rgb(0,0,255)'></div></div>"
+            "<div class=eye style='left: 240px; top: 0; width: 40px; height: 40px'><div id=cube class=space style='transform: rotateX(-30deg) rotateY(30deg); width: 40px; height: 40px'>"
+            "<div id=near style='background: rgb(255,0,0); transform: translateZ(20px)'></div>"
+            "<div id=up style='background: rgb(0,0,255); transform: rotateX(90deg) translateZ(20px)'></div>"
+            "<div id=left style='background: rgb(0,128,0); transform: rotateY(-90deg) translateZ(20px)'></div>"
+            "<div id=down style='background: rgb(9,9,9); transform: rotateX(-90deg) translateZ(20px)'></div>"
+            "<div id=right style='background: rgb(8,8,8); transform: rotateY(90deg) translateZ(20px)'></div>"
+            "<div id=far style='background: rgb(7,7,7); transform: rotateY(180deg) translateZ(20px)'></div></div></div>"
+            "<div style='left: 0; top: 120px; width: 60px; height: 60px; perspective: 100px'><div id=behind style='background: black; width: 60px; height: 60px; transform: translateZ(150px)'></div></div>"
+            "<div style='left: 100px; top: 120px; width: 60px; height: 60px; perspective: 100px; overflow: hidden'><div id=floor style='background: rgb(255,0,0); left: -100px; width: 260px; height: 600px; top: 30px; transform-origin: 50% 0; transform: rotateX(80deg)'></div></div>"
+            "<div id=move style='left: 200px; top: 120px; width: 40px; height: 40px; background: rgb(0,128,0); transform: rotateX(0deg)'></div>",
+            "about:blank");
+        runUntil(win.runLoop(), [&] { return done.finished; });
+        platform::Bitmap shot;
+        const auto draw = [&] {
+            shot = {};
+            view.takeSnapshot(whole, [&](const platform::Bitmap* bitmap, const Error*) {
+                if (bitmap)
+                    shot = *bitmap;
+            });
+        };
+        const auto ask = [&](const std::string& code) {
+            std::string text;
+            view.evaluateJavaScript(code, [&](const std::string& json, const Error* error) { text = error ? "error" : json; });
+            runUntil(win.runLoop(), [&] { return !text.empty(); });
+            return text;
+        };
+        draw();
+        CHECK(shot.width == 400);
+        if (shot.width == 400) {
+            // rotateY(60deg) from 200 px: the left side is nearer (43 px, 1.28 times as large), the right one farther.
+            CHECK_EQ(pixel(shot, 50, 50), "255,0,0");
+            CHECK_EQ(pixel(shot, 16, 50), "255,255,255");
+            CHECK_EQ(pixel(shot, 74, 50), "255,255,255");
+            CHECK_EQ(pixel(shot, 68, 5), "255,255,255");
+            CHECK_EQ(pixel(shot, 68, 18), "255,0,0");
+            CHECK_EQ(pixel(shot, 21, 2), "255,0,0");
+            CHECK_EQ(pixel(shot, 170, 50), "0,128,0");       // the back of the card
+            CHECK_EQ(pixel(shot, 30, 150), "255,255,255");   // (it is behind the eye)
+            CHECK_EQ(pixel(shot, 130, 175), "255,0,0");      // a floor that goes on behind the eye
+            CHECK_EQ(pixel(shot, 130, 145), "255,255,255");
+        }
+        CHECK_EQ(ask("[[50, 50], [17, 50], [170, 50], [30, 150], [130, 175]].map((p) => (document.elementFromPoint(...p) || {}).id || '-').join()"), "\"slant,-,back,-,floor\"");
+        // The three sides of the cube that show, by the hit test and by the pixels.
+        CHECK_EQ(ask("(() => { const seen = new Set(); for (let y = -10; y < 55; y += 3) for (let x = 225; x < 295; x += 3) seen.add((document.elementFromPoint(x, y) || {}).id); return [...seen].filter((i) => /near|up|left|down|right|far/.test(i)).sort().join(); })()"),
+                 "\"left,near,up\"");
+        if (shot.width == 400) {
+            int wrong = 0, seen[3] = {};
+            for (int y = 0; y < 60; ++y)
+                for (int x = 225; x < 300; ++x) {
+                    const std::string c = pixel(shot, x, y);
+                    wrong += c == "9,9,9" || c == "8,8,8" || c == "7,7,7";
+                    seen[0] += c == "255,0,0", seen[1] += c == "0,0,255", seen[2] += c == "0,128,0";
+                }
+            CHECK(wrong == 0);
+            CHECK(seen[0] > 500 && seen[1] > 150 && seen[2] > 250);
+        }
+        CHECK_EQ(ask("(() => { const r = slant.getBoundingClientRect(); return [r.left, r.right, r.top, r.bottom].map((v) => Math.round(v)).join(); })()"), "\"18,71,-14,114\"");
+        CHECK_EQ(ask("[getComputedStyle(slant.parentNode).perspective, getComputedStyle(card).transformStyle, getComputedStyle(front).webkitBackfaceVisibility, getComputedStyle(near).transform,"
+                     " getComputedStyle(move).transform, CSS.supports('transform-style', 'preserve-3d'), CSS.supports('perspective', '-1px')].join('|')"),
+                 "\"200px|preserve-3d|hidden|matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 20, 1)|matrix(1, 0, 0, 1, 0, 0)|true|false\"");
+        // A turn that runs: at its middle the box is half as high (cos 60).
+        ask("document.head.insertAdjacentHTML('beforeend', '<style>@keyframes turn { from { transform: rotateX(0deg) } to { transform: rotateX(120deg) } }</style>'); move.style.animation = 'turn 1s linear -0.5s paused'; 0");
+        CHECK_EQ(ask("Math.round(move.getBoundingClientRect().height)"), "20");
+        // The other side of the card; the damage of a change in a perspective.
+        ask("card.style.transform = 'none'; slant.style.background = 'rgb(0,0,255)'; 0");
+        draw();
+        if (shot.width == 400) {
+            CHECK_EQ(pixel(shot, 170, 50), "0,0,255");
+            CHECK_EQ(pixel(shot, 50, 50), "0,0,255");
+        }
+        CHECK_EQ(ask("document.elementFromPoint(170, 50).id"), "\"front\"");
+    }
+#endif
     // SVG text (its anchor and baseline), a dashed stroke, and the shape at a point.
     WebView textView(cfg);
     Done textDone;
@@ -786,10 +920,12 @@ int main()
         CHECK_EQ(eval("log.join()"), "\"loadedmetadata,canplay,seeked,promise,play,playing,seeked,pause,ended\"");
         CHECK_EQ(eval("handlers.join()"), "\"1,2\"");  // (onplay, onended)
         CHECK_EQ(shot(100, 100), "blue");  // the last frame
-        // A canvas draws the frame of a video.
-        CHECK_EQ(eval("const c = document.createElement('canvas'); c.width = c.height = 10; const x = c.getContext('2d');"
-                      " x.drawImage(v, 0, 0, 10, 10); const d = x.getImageData(5, 5, 1, 1).data; d[2] > 180 && d[0] < 80"),
-                 "true");
+        // A canvas draws the frame of a video. (Script cannot read it: the page is of no origin.)
+        CHECK_EQ(eval("const c = document.createElement('canvas'); c.width = c.height = 40; c.style.cssText = 'position:fixed;left:160px;top:30px';"
+                      " document.body.append(c); const x = c.getContext('2d'); x.drawImage(v, 0, 0, 40, 40);"
+                      " try { x.getImageData(5, 5, 1, 1); 'read' } catch (e) { e.name }"),
+                 "\"SecurityError\"");
+        CHECK_EQ(shot(360, 100), "blue");
         // A file that is no video: the error event, and play() fails.
         CHECK_EQ(eval("window.bad = ''; const a = new Audio('file:///C:/Windows/win.ini');"
                       " a.onerror = () => { bad += 'error' + a.error.code; }; a.play().then(() => { bad += ' played'; }, e => { bad += ' ' + e.name; }); 0"),
@@ -964,6 +1100,72 @@ int main()
         std::filesystem::remove(path, bad);
         DestroyWindow(parent);
         OleUninitialize();
+    }
+
+    // Images for script, from a server with two names (two origins): the orientation of EXIF, an image that no script
+    // holds, pixels of another origin, an SVG image and an ImageBitmap. And a typed array from a worker to a frame.
+    {
+        // (A TIFF of 2 x 1 pixels, red and blue, with the orientation 6: it is 1 x 2, red at the top.)
+        auto two = [](unsigned v) { return std::string{char(v & 255), char(v >> 8)}; };
+        auto entry = [&](unsigned tag, unsigned type, unsigned count, unsigned value) { return two(tag) + two(type) + two(count) + two(0) + two(value) + two(0); };
+        std::string tiff = "II*" + std::string(1, '\0') + two(8) + two(0) + two(10);
+        tiff += entry(256, 4, 1, 2) + entry(257, 4, 1, 1) + entry(258, 3, 3, 134) + entry(259, 3, 1, 1) + entry(262, 3, 1, 2) + entry(273, 4, 1, 140) +
+                entry(274, 3, 1, 6) + entry(277, 3, 1, 3) + entry(278, 4, 1, 1) + entry(279, 4, 1, 6) + two(0) + two(0);
+        tiff += two(8) + two(8) + two(8) + std::string("\xFF\0\0\0\0\xFF", 6);
+        const auto turned = win.decodeImage(tiff);
+        CHECK(turned && turned->width == 1 && turned->height == 2);
+        std::vector<std::uint8_t> straight;
+        CHECK(turned && turned->straightPixels(straight) && straight.size() == 8 && straight[0] == 255 && straight[2] == 0 && straight[4] == 0 && straight[6] == 255);
+
+        const std::string png(reinterpret_cast<const char*>(kPng), sizeof(kPng));
+        http::ServerConfig config;
+        config.host = "127.0.0.1";
+        config.port = 0;
+        config.ioThreads = 1;
+        http::Server server(config);
+        std::atomic<int> origins{0};
+        server.onGet("/plain.png", [&](http::HttpContext& c) { c.text(png, "image/png"); });
+        server.onGet("/cors.png", [&](http::HttpContext& c) {
+            if (!c.request().headers.get("Origin").empty())
+                ++origins;
+            c.header("Access-Control-Allow-Origin", "*").text(png, "image/png");
+        });
+        server.onGet("/w.js", [](http::HttpContext& c) { c.text("onmessage = (e) => postMessage(e.data);", "text/javascript"); });
+        server.onGet("/frame", [](http::HttpContext& c) {
+            c.text("<script>const w = new Worker('/w.js'); w.onmessage = (e) => parent.got(e.data instanceof Float32Array ? e.data.join() : 'other realm');"
+                   " w.postMessage(new Float32Array([1.5, 2]));</script>", "text/html");
+        });
+        std::thread serverThread([&] { server.run(); });
+        for (int i = 0; i < 500 && server.boundPort() == 0; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const std::string port = std::to_string(server.boundPort());
+        WebView images(cfg);
+        Done loaded;
+        images.navigationDelegate = &loaded;
+        images.setFrame(100, 100);
+        images.loadHTMLString(
+            "<script>window.log = {}; window.got = (v) => log.worker = v; const other = 'http://localhost:" + port + "';"
+            "const pixel = (i, w = 1, h = 1) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.drawImage(i, 0, 0); try { return x.getImageData(0, 0, 1, 1).data.join(); } catch (e) { return e.name; } };"
+            "const get = (name, url, cors) => { const i = new Image(); if (cors) i.crossOrigin = cors; i.onload = () => log[name] = pixel(i); i.onerror = () => log[name] = 'error'; i.src = url; };"
+            "get('same', '/plain.png'); get('other', other + '/plain.png'); get('cors', other + '/cors.png', 'anonymous'); get('refused', other + '/plain.png', 'anonymous');"
+            "get('svg', 'data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"><rect width=\"4\" height=\"4\" fill=\"%2300ff00\"/></svg>');"
+            "createImageBitmap(new ImageData(new Uint8ClampedArray([1, 2, 3, 255]), 1, 1)).then((b) => log.bitmap = b.width + ':' + pixel(b));</script><iframe src=/frame></iframe>",
+            "http://127.0.0.1:" + port + "/page");
+        std::string result;
+        const auto evaluate = [&](const std::string& js) {
+            result.clear();
+            images.evaluateJavaScript(js, [&](const std::string& r, const Error* error) { result = error ? "error: " + error->description : r; });
+            runUntil(win.runLoop(), [&] { return !result.empty(); });
+            return result;
+        };
+        runUntil(win.runLoop(), [&] { return evaluate("Object.keys(log).length") == "7"; });
+        const std::string color = evaluate("log.same");
+        CHECK(color.size() > 8 && color.find("255") != std::string::npos);
+        CHECK_EQ(evaluate("log.cors"), color);
+        CHECK(origins == 1);
+        CHECK_EQ(evaluate("[log.other, log.refused, log.svg, log.bitmap, log.worker].join(' ')"), "\"SecurityError error 0,255,0,255 1:1,2,3,255 1.5,2\"");
+        server.stop();
+        serverThread.join();
     }
     return check::finish("windows");
 }

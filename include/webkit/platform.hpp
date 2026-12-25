@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -16,7 +17,27 @@
 
 namespace webkit {
 struct DisplayList;
+#if WEBKIT_WITH_WEBGL
+namespace webgl {
+class Renderer;
 }
+#endif
+}  // namespace webkit
+
+#if WEBKIT_WITH_GEOLOCATION
+namespace webkit {
+/// A place on the earth. NaN: not known.
+struct GeoPosition
+{
+    double latitude = 0, longitude = 0;  ///< in degrees
+    double accuracy = 0;                 ///< in meters, as all below
+    double altitude = std::numeric_limits<double>::quiet_NaN(), altitudeAccuracy = std::numeric_limits<double>::quiet_NaN();
+    double heading = std::numeric_limits<double>::quiet_NaN();  ///< degrees from north, clockwise
+    double speed = std::numeric_limits<double>::quiet_NaN();    ///< meters in a second
+    double time = 0;                                            ///< milliseconds since 1970
+};
+}  // namespace webkit
+#endif
 
 namespace webkit::platform {
 
@@ -106,6 +127,13 @@ public:
     int frames = 1;
     /// A frame of a video: the next paint has another image (do not keep a scaled copy).
     bool transient = false;
+    /// The pixels of the file as R, G, B, A without the alpha in the colors, rows from the top. False: the image has no
+    /// file, or it cannot say (draw it into a canvas then, where colors with an alpha of 0 are lost).
+    virtual bool straightPixels(std::vector<std::uint8_t>& rgba) const
+    {
+        (void)rgba;
+        return false;
+    }
 };
 
 // --------------------------------------------------------------------------------------------------- media ---
@@ -187,6 +215,85 @@ public:
     /// first frame.
     virtual std::shared_ptr<Image> frame() = 0;
 };
+
+#if WEBKIT_WITH_WEB_AUDIO
+/// Sound in the memory: one list of samples from -1 to 1 for each channel.
+struct AudioSamples
+{
+    double rate = 48000;
+    std::vector<std::vector<float>> channels;
+    std::size_t frames() const { return channels.empty() ? 0 : channels[0].size(); }
+};
+
+/// The output of the system for sound. One thread uses it.
+class AudioDevice
+{
+public:
+    virtual ~AudioDevice() = default;
+    /// Waits until the device takes more frames, for at most 100 ms. Their number, or -1 when the device is gone.
+    virtual int wait() = 0;
+    virtual void write(const float* stereo, int frames) = 0;
+};
+#endif
+
+#if WEBKIT_WITH_MEDIA_CAPTURE
+/// A picture of a camera or of a peer, as NV12: `height` rows of Y, then half as many rows of U and V pairs (BT.601, Y from
+/// 16 to 235). The width and the height are even.
+struct VideoFrame
+{
+    int width = 0, height = 0;
+    std::vector<std::uint8_t> data;
+};
+struct CaptureDevice
+{
+    bool video = false;  ///< false: a microphone
+    std::string id, name;
+};
+/// A camera or a microphone that runs, until the object goes. It calls its functions on a thread of its own.
+class Capture
+{
+public:
+    virtual ~Capture() = default;
+};
+using VideoSink = std::function<void(std::shared_ptr<const VideoFrame>)>;  ///< null: the device is gone
+using SoundSink = std::function<void(const float* stereo, int frames)>;    ///< 48000 frames in a second; null: the device is gone
+#endif
+
+#if WEBKIT_WITH_GEOLOCATION
+/// The places of the computer, until the object goes.
+class Location
+{
+public:
+    virtual ~Location() = default;
+};
+using LocationSink = std::function<void(const GeoPosition*)>;  ///< on any thread; null: the place is not known now
+#endif
+
+#if WEBKIT_WITH_WEBRTC
+// The codecs of peer connections. One thread uses each.
+/// H.264, constrained baseline, one picture at a time: `out` gets the units with start codes (empty: this picture has none).
+class VideoEncoder
+{
+public:
+    virtual ~VideoEncoder() = default;
+    virtual void setBitrate(int bitsPerSecond) = 0;
+    virtual bool encode(const VideoFrame& frame, bool key, double seconds, std::string& out) = 0;
+};
+class VideoDecoder
+{
+public:
+    virtual ~VideoDecoder() = default;
+    /// One picture of H.264 with start codes. False: the decoder needs a key picture.
+    virtual bool decode(const std::string& picture, double seconds, const VideoSink& sink) = 0;
+};
+/// Opus: the samples of a packet, stereo with 48000 frames in a second.
+class SoundDecoder
+{
+public:
+    virtual ~SoundDecoder() = default;
+    virtual bool decode(const std::string& packet, std::vector<float>& stereo) = 0;
+};
+#endif
 
 // ------------------------------------------------------------------------------------------------- drawing ---
 
@@ -376,6 +483,34 @@ public:
         (void)height;
         return nullptr;
     }
+#if WEBKIT_WITH_WEB_AUDIO
+    /// The output for sound at `rate` frames in a second; null when there is none. Any thread calls it.
+    virtual std::unique_ptr<AudioDevice> openAudio(double rate) { return nullptr; }
+    /// The sound of a file (MP3, AAC, ...); null when the system cannot read it. Any thread calls it.
+    virtual std::shared_ptr<AudioSamples> decodeAudio(const std::string& bytes) { return nullptr; }
+#endif
+#if WEBKIT_WITH_GEOLOCATION
+    /// Tells the places of the computer until the object goes; null: there is none.
+    virtual std::unique_ptr<Location> openLocation(bool precise, LocationSink sink) { return nullptr; }
+#endif
+#if WEBKIT_WITH_MEDIA_CAPTURE
+    // Cameras and microphones. Any thread calls these. An empty id: the device that the user prefers. Null: it does not open.
+    virtual std::vector<CaptureDevice> captureDevices() { return {}; }
+    /// The camera gives the size that is the nearest to the wish.
+    virtual std::unique_ptr<Capture> openCamera(const std::string& id, int width, int height, double rate, VideoSink sink) { return nullptr; }
+    virtual std::unique_ptr<Capture> openMicrophone(const std::string& id, SoundSink sink) { return nullptr; }
+    virtual std::shared_ptr<Image> createImage(const VideoFrame& frame) { return nullptr; }
+#endif
+#if WEBKIT_WITH_WEBRTC
+    // The codecs; null: the system has none. Any thread calls these.
+    virtual std::unique_ptr<VideoEncoder> createVideoEncoder(int width, int height, int bitsPerSecond) { return nullptr; }
+    virtual std::unique_ptr<VideoDecoder> createVideoDecoder() { return nullptr; }
+    virtual std::unique_ptr<SoundDecoder> createSoundDecoder() { return nullptr; }
+#endif
+#if WEBKIT_WITH_WEBGL
+    /// What draws for a WebGL context (webgl/renderer.hpp). Null: the platform has none, and pages get no context.
+    virtual std::shared_ptr<webgl::Renderer> createWebGL() { return nullptr; }
+#endif
 };
 
 /// The platform of this build (macOS: CoreText, ImageIO, CoreGraphics; elsewhere the headless one for now).

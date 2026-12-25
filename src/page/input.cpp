@@ -194,10 +194,11 @@ bool Page::framePoint(const Page& frame, float cx, float cy, float& fx, float& f
 {
     const LayoutBox* box = frame.owner_ ? frame.owner_->box : nullptr;
     Rect r;
-    if (!box || !elementRect(*frame.owner_, r))
+    float px = cx + pageScrollX, py = cy + pageScrollY;
+    if (!box || !elementRect(*frame.owner_, r) || !localPoint(box, px, py))
         return false;
-    fx = cx + pageScrollX - r.x - box->contentX();
-    fy = cy + pageScrollY - r.y - box->contentY();
+    fx = px - r.x - box->contentX();
+    fy = py - r.y - box->contentY();
     return true;
 }
 
@@ -270,9 +271,9 @@ Ref<Event> Page::mouseEvent(Element& target, const char* type, float x, float y,
     ev->movementX = lastX_ < 0 ? 0 : x - lastX_;
     ev->movementY = lastY_ < 0 ? 0 : y - lastY_;
     Rect r;
-    if (elementRect(target, r)) {
-        ev->offsetX = x + pageScrollX - r.x;
-        ev->offsetY = y + pageScrollY - r.y;
+    if (float px = x + pageScrollX, py = y + pageScrollY; elementRect(target, r) && localPoint(target.box, px, py)) {
+        ev->offsetX = px - r.x;
+        ev->offsetY = py - r.y;
     }
     ev->button = button;
     ev->buttons = buttons;
@@ -458,7 +459,7 @@ void Page::scrollIntoView(Element& element, bool ifNeeded)
         if (e->box && e->box->style && e->box->style->position == Position::Fixed)
             return;
     Rect r;
-    if (!elementRect(element, r))
+    if (!elementRect(element, r, true))
         return;
     float y = r.y;
     if (ifNeeded) {
@@ -573,7 +574,7 @@ void Page::mouseMove(float x, float y, int modifiers)
     // A drag on a range input moves its thumb.
     if (pressed_ && isRange(*pressed_)) {
         Ref<Element> range = pressed_;
-        dragRange(*range, cx);
+        dragRange(*range, cx, cy);
         if (gen != generation_)
             return;
     }
@@ -583,9 +584,10 @@ void Page::mouseMove(float x, float y, int modifiers)
         ElementRare& r = field->rare();
         const std::string value = r.value.str();
         Rect rect;
-        if (elementRect(*field, rect))
+        float px = cx + pageScrollX, py = cy + pageScrollY;
+        if (elementRect(*field, rect) && localPoint(field->box, px, py))
             if (platform::Font* font = fontFor(*field->style, platform_)) {
-                const float local = cx + pageScrollX - rect.x - field->box->contentX();
+                const float local = px - rect.x - field->box->contentX();
                 const std::uint32_t at = std::uint32_t(font->offsetForX(value, std::max(0.f, local)));
                 const std::uint32_t anchor = r.caret == r.selectionStart ? r.selectionEnd : r.selectionStart;
                 r.caret = at;
@@ -689,7 +691,7 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         return;
     const std::uint64_t gen = generation_;
     userGesture_ = true;
-    gestureTime_ = monotonicMilliseconds();
+    noteGesture();
     pressed_ = e;
     const int b = int(button);
     const bool go = dispatchMouse(e.get(), "pointerdown", cx, cy, b, 1 << b, 0, modifiers) &&
@@ -707,7 +709,8 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         const bool video = e->hasTag(names::video);
         const MediaControlsLayout c = mediaControlsLayout(rect.x + mb->contentX(), rect.y + mb->contentY(), mb->contentWidth(),
                                                           mb->contentHeight(), video);
-        const float px = cx + pageScrollX, py = cy + pageScrollY;
+        float px = cx + pageScrollX, py = cy + pageScrollY;
+        localPoint(mb, px, py);
         auto in = [&](const Rect& r) { return px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h; };
         const MediaInfo info = mediaInfo(*e);
         if (in(c.fullscreen)) {
@@ -751,11 +754,13 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         ElementRare& r = field->rare();
         const std::string value = r.value.str();
         Rect rect;
+        float px = cx + pageScrollX, py = cy + pageScrollY;
+        localPoint(field->box, px, py);
         std::uint32_t at = std::uint32_t(value.size());
         if (field->hasTag(names::input) && field->style->fieldParts && elementRect(*field, rect)) {
             // The parts: the clear button of a search field, the arrows of a number field.
             const LayoutBox* fb = field->box;
-            const float fromRight = rect.x + rect.w - (cx + pageScrollX) - fb->border[1];
+            const float fromRight = rect.x + rect.w - px - fb->border[1];
             const float fontSize = field->style->fontSize;
             const bool clear = (field->style->fieldParts & FieldClear) && !value.empty() && fromRight >= 0 &&
                                fromRight <= fb->padding[1] + searchIconSize(fontSize);
@@ -771,7 +776,7 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
                         step = 1;
                     parseHtmlFloat(field->attribute(names::min_attr), min);
                     parseHtmlFloat(field->attribute(names::max_attr), max);
-                    v = std::min(std::max(v + (cy + pageScrollY < rect.y + rect.h / 2 ? step : -step), min), max);
+                    v = std::min(std::max(v + (py < rect.y + rect.h / 2 ? step : -step), min), max);
                     next = formatNumber(v);
                     if (next == value) {
                         userGesture_ = false;
@@ -792,7 +797,7 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         }
         if (elementRect(*field, rect))
             if (platform::Font* font = fontFor(*field->style, platform_)) {
-                const float local = cx + pageScrollX - rect.x - field->box->contentX();
+                const float local = px - rect.x - field->box->contentX();
                 at = std::uint32_t(font->offsetForX(value, std::max(0.f, local)));
             }
         if (clickCount >= 3) {
@@ -814,7 +819,9 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
         const LayoutBox* list = focusTarget->box;
         if (list->first && list->first->h > 0 && elementRect(*focusTarget, rect)) {
             const ElementRare* scrolled = focusTarget->rareIfExists();
-            const int row = int(std::floor((cy + pageScrollY - rect.y - list->border[0] + (scrolled ? scrolled->scrollTop : 0)) / list->first->h));
+            float px = cx + pageScrollX, py = cy + pageScrollY;
+            localPoint(list, px, py);
+            const int row = int(std::floor((py - rect.y - list->border[0] + (scrolled ? scrolled->scrollTop : 0)) / list->first->h));
             int at = 0, index = 0;
             for (Node* n = focusTarget->firstChild(); n; n = n->traverseNext(focusTarget)) {
                 const Element* o = toElement(n);
@@ -834,7 +841,7 @@ void Page::mouseDown(float x, float y, MouseButton button, int clickCount, int m
     }
     if (e && isRange(*e)) {
         rangeAtPress_ = rangeState(*e).value;
-        dragRange(*e, cx);
+        dragRange(*e, cx, cy);
     }
     userGesture_ = false;
 }
@@ -859,7 +866,7 @@ void Page::mouseUp(float x, float y, MouseButton button, int clickCount, int mod
     Ref<Element> e = elementAt(cx, cy);
     const std::uint64_t gen = generation_;
     userGesture_ = true;
-    gestureTime_ = monotonicMilliseconds();
+    noteGesture();
     const int b = int(button);
     // The release goes to the element with the pointer capture, and ends the capture.
     Ref<Element> released(capture_ && capture_->isConnected() ? capture_.get() : e.get());
@@ -1123,7 +1130,7 @@ void Page::chooseOption(Element& select)
     const int selected = selectedIndexOf(select);
     Rect r;
     float x = 0, y = 0;
-    if (elementRect(select, r)) {
+    if (elementRect(select, r, true)) {
         x = (r.x - pageScrollX) * zoom;
         y = (r.y + r.h - pageScrollY) * zoom;
     }
@@ -1273,7 +1280,7 @@ void Page::dropFiles(float x, float y, int modifiers, std::vector<WebFile> files
         return;
     const std::uint64_t gen = generation_;
     userGesture_ = true;
-    gestureTime_ = monotonicMilliseconds();
+    noteGesture();
     const bool taken = dispatchDrag(*target, "drop", cx, cy, modifiers, types, &files, nullptr);
     if (gen == generation_ && !taken && takesFiles(*target))
         setFiles(*target, std::move(files));
@@ -1394,14 +1401,15 @@ void Page::setRange(Element& input, double value)
     fireInput(input, "", std::string());
 }
 
-void Page::dragRange(Element& input, float cx)
+void Page::dragRange(Element& input, float cx, float cy)
 {
     Rect rect;
-    if (!input.box || !elementRect(input, rect))
+    float px = cx + pageScrollX, py = cy + pageScrollY;
+    if (!input.box || !elementRect(input, rect) || !localPoint(input.box, px, py))
         return;
     const RangeState s = rangeState(input);
     const float span = input.box->contentWidth() - kRangeThumb;
-    const float at = cx + pageScrollX - rect.x - input.box->contentX() - kRangeThumb / 2;
+    const float at = px - rect.x - input.box->contentX() - kRangeThumb / 2;
     setRange(input, s.min + (s.max - s.min) * (span > 0 ? std::clamp(at / span, 0.f, 1.f) : 0));
 }
 
@@ -1585,7 +1593,7 @@ bool Page::keyDown(const KeyEventInfo& key)
     Ref<Element> keep(target);
     const std::uint64_t gen = generation_;
     userGesture_ = true;
-    gestureTime_ = monotonicMilliseconds();
+    noteGesture();
     auto make = [&](Atom type) {
         Ref<Event> ev(new Event(type, EventInterface::KeyboardEvent));
         ev->bubbles = ev->cancelable = ev->composed = ev->isTrusted = true;

@@ -102,6 +102,83 @@ bool Page::mediaSourceTick(Media& m, const platform::MediaState& s)
 }
 #endif
 
+#if WEBKIT_WITH_PERMISSIONS
+bool Page::featureAllowed(std::string_view name) const
+{
+    for (const Page* p = this; p->parent_; p = p->parent_) {
+        if (p->doc_ && p->parent_->doc_ && p->doc_->url.origin() == p->parent_->doc_->url.origin() && p->doc_->url.origin() != "null")
+            continue;
+        // (`allow="camera; microphone 'self'"`: the name; the list of origins after it does not count.)
+        const std::string_view allow = p->owner_ ? p->owner_->attribute(p->owner_->document().atoms().intern("allow")) : std::string_view();
+        bool found = false;
+        for (std::size_t at = 0; at < allow.size() && !found;) {
+            const std::size_t end = std::min(allow.find(';', at), allow.size());
+            const std::string_view item = trimSpace(allow.substr(at, end - at));
+            found = item.substr(0, item.find(' ')) == name && item.find("'none'") == std::string_view::npos;
+            at = end + 1;
+        }
+        if (!found)
+            return false;
+    }
+    return true;
+}
+
+#endif
+
+#if WEBKIT_WITH_GEOLOCATION
+std::shared_ptr<Geolocation> Page::geolocation()
+{
+    if (!featureAllowed("geolocation"))
+        return nullptr;
+    Page& top = topPage();
+    if (!top.config_.geolocation)
+        top.config_.geolocation = makeGeolocation(top.config_);
+    return top.config_.geolocation;
+}
+#endif
+
+#if WEBKIT_WITH_NOTIFICATIONS
+std::shared_ptr<Notifications> Page::notifications()
+{
+    // (No `allow` gives them to a frame of another origin.)
+    const Page& top = topPage();
+    return doc_ && top.doc_ && doc_->url.origin() == top.doc_->url.origin() ? top.config_.notifications : nullptr;
+}
+#endif
+
+#if WEBKIT_WITH_MEDIA_CAPTURE
+std::shared_ptr<MediaCapture> Page::mediaCapture(bool camera, bool microphone)
+{
+    if ((camera && !featureAllowed("camera")) || (microphone && !featureAllowed("microphone")))
+        return nullptr;
+    Page& top = topPage();
+    if (!top.config_.mediaCapture)
+        top.config_.mediaCapture = makeMediaCapture(top.config_);
+    return top.config_.mediaCapture;
+}
+
+void Page::mediaSetStream(Element& element, std::optional<media::Tracks> tracks)
+{
+    mediaOf(element, true)->tracks = std::move(tracks);
+    mediaLoad(element);
+}
+#endif
+
+#if WEBKIT_WITH_WEBRTC
+std::shared_ptr<DatagramNetwork> Page::datagramNetwork()
+{
+    Page& top = topPage();
+    if (!top.config_.datagramNetwork) {
+        // (One for all pages: a name of an address is good in each of them.)
+        static std::weak_ptr<DatagramNetwork> shared;
+        top.config_.datagramNetwork = shared.lock();
+        if (!top.config_.datagramNetwork)
+            shared = top.config_.datagramNetwork = makeDatagramNetwork();
+    }
+    return top.config_.datagramNetwork;
+}
+#endif
+
 void Page::mediaLoad(Element& element)
 {
     Media& m = *mediaOf(element, true);
@@ -129,6 +206,16 @@ void Page::mediaLoad(Element& element)
         ++layoutEpoch_;
         invalidate();
     }
+#if WEBKIT_WITH_MEDIA_CAPTURE
+    if (m.tracks) {
+        m.player = media::makePlayer(platform_, *m.tracks);
+        m.networkState = 2;
+        m.player->setVolume(float(m.volume), m.muted);
+        mediaEvent(element, "loadstart");
+        scheduleMediaTick(4);
+        return;
+    }
+#endif
     // The source: the src attribute, else the first <source> child of a type that the platform plays.
     bool has = element.hasAttribute(names::src);
     std::string src(trimSpace(element.attribute(names::src)));
@@ -234,9 +321,18 @@ bool Page::mediaPlay(Element& element)
         m.player->play();
         invalidate();  // (its controls)
     }
+    holdMedia(m);
     scheduleMediaTick(16);
     updatePlayingAudio();
     return true;
+}
+
+void Page::holdMedia(Media& m)
+{
+    // (new Audio(url).play() has no other owner.)
+    const bool on = m.player && (!m.paused || m.seeking || m.readyState == 0);
+    if (on != m.held)
+        holdElement(*m.element, m.held = on);
 }
 
 void Page::mediaPause(Element& element)
@@ -293,8 +389,23 @@ bool Page::playingAudio() const
     for (const auto& m : players_)
         if (m->player && !m->paused && !m->muted && m->volume > 0)
             return true;
-    return false;
+    return scriptSound_;
 }
+
+void Page::noteGesture()
+{
+    gestureTime_ = monotonicMilliseconds();
+    for (Page* page = this; page; page = page->parent_)
+        page->userActive_ = true;
+}
+
+#if WEBKIT_WITH_WEB_AUDIO
+void Page::scriptSound(bool on)
+{
+    scriptSound_ = on;
+    updatePlayingAudio();
+}
+#endif
 
 void Page::updatePlayingAudio()
 {
@@ -381,6 +492,16 @@ void Page::mediaTick()
         } else
 #endif
         if (m.readyState == 0) {
+            // (The page can draw the first picture when it hears of the data.)
+            if (video && s.width > 0 && !e.rare().videoFrame && !e.hasAttribute(names::poster)) {
+                if (!m.framesUntil)
+                    m.framesUntil = now + 1000;
+                e.rare().videoFrame = m.player->frame();
+                if (!e.rare().videoFrame && now < m.framesUntil) {
+                    fast = true;
+                    continue;
+                }
+            }
             m.readyState = 4;
             m.networkState = 1;
             m.duration = s.duration;
@@ -398,9 +519,23 @@ void Page::mediaTick()
             invalidate();  // (its controls)
             if (!m.paused)
                 mediaEvent(e, "playing");
+#if WEBKIT_WITH_MEDIA_CAPTURE
+            else if (m.tracks && e.hasAttribute(names::autoplay) &&
+                     (userActive_ || std::none_of(m.tracks->begin(), m.tracks->end(), [](const auto& t) { return !t->video; })))
+                mediaPlay(e);  // (a call: its sound starts by itself after a click in the page)
+#endif
             else if (e.hasAttribute(names::autoplay) && m.muted && m.connected)
                 mediaPlay(e);  // (as Safari: a video with sound does not start by itself)
         }
+#if WEBKIT_WITH_MEDIA_CAPTURE
+        if (ElementRare* r = m.tracks && video && s.width > 0 ? &e.rare() : nullptr; r && (r->videoWidth != s.width || r->videoHeight != s.height)) {
+            r->videoWidth = s.width;
+            r->videoHeight = s.height;
+            ++layoutEpoch_;
+            invalidate();
+            mediaEvent(e, "resize");
+        }
+#endif
         if (m.seeking) {
             bool there = std::abs(s.time - m.seekTarget) < 0.3 || now - m.seekStart > 1000;
 #if WEBKIT_WITH_MEDIA_SOURCE
@@ -447,6 +582,8 @@ void Page::mediaTick()
             fast = true;
         }
     }
+    for (const auto& m : players_)
+        holdMedia(*m);
     if (fast || slow)
         scheduleMediaTick(fast ? 16 : 50);
     updatePlayingAudio();  // (at the end, or after an error)

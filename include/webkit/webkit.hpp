@@ -322,7 +322,11 @@ public:
     enum class Area
     {
         LocalStorage,
-        IndexedDB
+        IndexedDB,
+#if WEBKIT_WITH_SERVICE_WORKERS
+        ServiceWorkers,  ///< the registrations, by scope
+        Caches,          ///< the Cache API: the caches and their responses
+#endif
     };
     using Items = std::vector<std::pair<std::string, std::string>>;
     virtual ~StorageBackend() = default;
@@ -369,6 +373,10 @@ public:
     StorageArea& localStorage(const std::string& key) { return area(StorageBackend::Area::LocalStorage, key); }
     /// The IndexedDB databases of an origin under a top page (the key as for localStorage): the name and the text of each.
     StorageArea& indexedDatabases(const std::string& key) { return area(StorageBackend::Area::IndexedDB, key); }
+#if WEBKIT_WITH_SERVICE_WORKERS
+    StorageArea& serviceWorkers(const std::string& key) { return area(StorageBackend::Area::ServiceWorkers, key); }
+    StorageArea& caches(const std::string& key) { return area(StorageBackend::Area::Caches, key); }
+#endif
     /// Keep the localStorage and the IndexedDB data in `backend`. An empty backend gets the items of the store first; else
     /// the items of the store go and the backend has the data. A persistent store then saves only the cookies and the
     /// HSTS list in its folder.
@@ -390,8 +398,7 @@ private:
     std::unique_ptr<CookieJar> jar_;
     std::unique_ptr<HstsList> hsts_;
     HTTPCookieStore cookieStore_;
-    std::map<std::string, StorageArea> local_;
-    std::map<std::string, StorageArea> databases_;
+    std::map<StorageBackend::Area, std::map<std::string, StorageArea>> areas_;
 };
 
 // ----------------------------------------------------------------------------------------------- fetcher ---
@@ -501,6 +508,123 @@ struct AuthenticationChallenge
 using AuthenticationReply = std::function<void(bool ok, const std::string& user, const std::string& password)>;
 #endif
 
+#if WEBKIT_WITH_PERMISSIONS
+/// What a page asks the user for (WebViewConfiguration::askPermission).
+struct PermissionRequest
+{
+    std::string origin;  ///< of the page or the frame that asks
+    bool camera = false, microphone = false;
+    bool location = false;
+};
+#endif
+
+#if WEBKIT_WITH_GEOLOCATION
+/// The place of the computer for the pages of a view. The engine has its own (makeGeolocation); a program that runs its
+/// pages in another process gives one that asks its main process. The callbacks can run on any thread.
+class Geolocation
+{
+public:
+    /// `what`: "allowed" (the user said yes: once, before the places), "" (a place), "denied" or "unavailable".
+    using Changed = std::function<void(const std::string& what, const GeoPosition& position)>;
+    virtual ~Geolocation() = default;
+    /// `id`: any number that the Geolocation does not have yet. `changed` runs for each place until stop().
+    virtual void watch(std::uint64_t id, const std::string& origin, bool precise, Changed changed) = 0;
+    virtual void stop(std::uint64_t id) = 0;
+};
+std::shared_ptr<Geolocation> makeGeolocation(const struct WebViewConfiguration& configuration);
+#endif
+
+#if WEBKIT_WITH_NOTIFICATIONS
+/// The notifications of pages. The program shows them, and keeps the answers of the user. The callbacks can run on any
+/// thread.
+class Notifications
+{
+public:
+    enum class Permission : std::uint8_t { Default, Granted, Denied };
+    struct Notice
+    {
+        std::string origin;
+        std::string title, body;  ///< plain text of the page
+        std::string tag;          ///< not empty: it takes the place of the notice of this origin with this tag
+    };
+    virtual ~Notifications() = default;
+    /// The answer that the user gave for the origin. (The main thread waits for it.)
+    virtual Permission permission(const std::string& origin) = 0;
+    /// Asks the user; permission() then has the answer.
+    virtual void request(const std::string& origin, std::function<void()> done) = 0;
+    /// `happened`: "show", "click", and at last "close" or "error". (Without the permission: "error".)
+    virtual void show(std::uint64_t id, const Notice& notice, std::function<void(const std::string& what)> happened) = 0;
+    virtual void close(std::uint64_t id) = 0;
+};
+#endif
+
+#if WEBKIT_WITH_MEDIA_CAPTURE
+
+/// The cameras and the microphones for the pages of a view. The engine has its own (makeMediaCapture); a program that runs
+/// its pages in another process gives one that asks its main process. The callbacks can run on any thread.
+class MediaCapture
+{
+public:
+    struct Device
+    {
+        bool video = false;
+        std::string id, name;  ///< empty until the origin had the permission; an id is of the origin only
+    };
+    struct Request
+    {
+        std::string origin;
+        bool audio = false, video = false;
+        std::string audioDevice, videoDevice;  ///< empty: any
+        int width = 640, height = 480;
+        double frameRate = 30;
+    };
+    struct Events
+    {
+        /// The first call. `error`: the name of a DOMException, or empty; the devices that opened.
+        std::function<void(const std::string& error, const Device& audio, const Device& video)> opened;
+        platform::VideoSink video;
+        platform::SoundSink sound;
+    };
+    virtual ~MediaCapture() = default;
+    virtual void devices(const std::string& origin, std::function<void(std::vector<Device>)> done) = 0;
+    /// `id`: any number that the MediaCapture does not have yet.
+    virtual void open(std::uint64_t id, const Request& request, Events events) = 0;
+    /// The camera or the microphone of an open request stops; the callbacks of it can still run for a short time.
+    virtual void stop(std::uint64_t id, bool video) = 0;
+};
+std::shared_ptr<MediaCapture> makeMediaCapture(const struct WebViewConfiguration& configuration);
+#endif
+
+#if WEBKIT_WITH_WEBRTC
+/// UDP for the peer connections of pages. The engine has its own (makeDatagramNetwork); a program that runs its pages in
+/// another process gives one that asks its main process. The callbacks run on any thread.
+class DatagramNetwork
+{
+public:
+    /// An address of this computer, and a name for it that the page can tell its peer in place of the address.
+    struct Local
+    {
+        std::string ip;
+        std::uint16_t port = 0;
+        std::string name;
+    };
+    struct Events
+    {
+        std::function<void(std::vector<Local>)> opened;  ///< the first call; empty: there is no network
+        std::function<void(const std::string& ip, std::uint16_t port, std::string datagram)> received;
+    };
+    virtual ~DatagramNetwork() = default;
+    /// A port of this computer (for IPv4 and for IPv6). `id`: any number that has no port yet.
+    virtual void open(std::uint64_t id, Events events) = 0;
+    /// Only STUN goes to an address that has sent no STUN itself: a page cannot send data to one that does not want it.
+    virtual void send(std::uint64_t id, const std::string& ip, std::uint16_t port, std::string datagram) = 0;
+    virtual void close(std::uint64_t id) = 0;
+    /// The addresses of a host, or of a name of this computer (Local::name).
+    virtual void resolve(const std::string& host, std::function<void(std::vector<std::string>)> done) = 0;
+};
+std::shared_ptr<DatagramNetwork> makeDatagramNetwork();
+#endif
+
 struct WebViewConfiguration
 {
     std::shared_ptr<UserContentController> userContentController = std::make_shared<UserContentController>();
@@ -541,6 +665,27 @@ struct WebViewConfiguration
     /// frame or for a request to the site of the page in the address field. Null: no login. The engine's own network calls
     /// it; it keeps the logins in memory, as long as the fetcher lives.
     std::function<void(const AuthenticationChallenge&, AuthenticationReply)> authenticate;
+#endif
+#if WEBKIT_WITH_PERMISSIONS
+    /// Asks the user, on the main thread, with one reply (later is fine). Null: always no. A page can ask many times: the
+    /// program keeps the answers.
+    std::function<void(const PermissionRequest&, std::function<void(bool)>)> askPermission;
+#endif
+#if WEBKIT_WITH_GEOLOCATION
+    /// Null: the engine's own, with the platform and askPermission.
+    std::shared_ptr<Geolocation> geolocation;
+#endif
+#if WEBKIT_WITH_NOTIFICATIONS
+    /// Null: no page can show a notification (its permission is "denied").
+    std::shared_ptr<Notifications> notifications;
+#endif
+#if WEBKIT_WITH_MEDIA_CAPTURE
+    /// Null: the engine's own, with the devices of the platform and askPermission.
+    std::shared_ptr<MediaCapture> mediaCapture;
+#endif
+#if WEBKIT_WITH_WEBRTC
+    /// Null: the engine's own.
+    std::shared_ptr<DatagramNetwork> datagramNetwork;
 #endif
     /// Strict fingerprint protection: a CSS font family of the system takes only a fixed list of fonts that every macOS
     /// has (web fonts still load); canvas pixels that script reads have a pattern of each site; performance.now() and

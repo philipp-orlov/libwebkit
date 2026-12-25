@@ -419,18 +419,7 @@ public:
                 break;
             }
             case DisplayItem::Kind::Filter: {
-                // The group to its Restore.
-                std::size_t close = at + 1;
-                for (std::size_t depth = 1; close < end; ++close) {
-                    const DisplayItem::Kind k = items[close].kind;
-                    if (k == DisplayItem::Kind::Restore) {
-                        if (--depth == 0)
-                            break;
-                    } else if (k == DisplayItem::Kind::Clip || k == DisplayItem::Kind::ClipPath || k == DisplayItem::Kind::Opacity ||
-                               k == DisplayItem::Kind::Transform || k == DisplayItem::Kind::Mask || k == DisplayItem::Kind::Filter) {
-                        ++depth;
-                    }
-                }
+                const std::size_t close = closeOf(items, at, end);
                 filter(it, items, at + 1, close);
                 at = close;
                 break;
@@ -448,6 +437,14 @@ public:
                 break;
             }
             case DisplayItem::Kind::Transform: {
+#if WEBKIT_WITH_TRANSFORMS_3D
+                if (it.hasPerspective()) {
+                    const std::size_t close = closeOf(items, at, end);
+                    perspective(it, items, at + 1, close);
+                    at = close;
+                    break;
+                }
+#endif
                 save();
                 D2D1_MATRIX_3X2_F now;
                 context_->GetTransform(&now);
@@ -466,6 +463,23 @@ public:
     }
 
 private:
+    /// The Restore of the group that starts at `at`.
+    static std::size_t closeOf(const DisplayItem* items, std::size_t at, std::size_t end)
+    {
+        std::size_t close = at + 1;
+        for (std::size_t depth = 1; close < end; ++close) {
+            const DisplayItem::Kind k = items[close].kind;
+            if (k == DisplayItem::Kind::Restore) {
+                if (--depth == 0)
+                    break;
+            } else if (k == DisplayItem::Kind::Clip || k == DisplayItem::Kind::ClipPath || k == DisplayItem::Kind::Opacity ||
+                       k == DisplayItem::Kind::Transform || k == DisplayItem::Kind::Mask || k == DisplayItem::Kind::Filter) {
+                ++depth;
+            }
+        }
+        return close;
+    }
+
     /// What a Restore undoes: the clips and layers that the item pushed (in order), and the transform before it.
     struct Saved
     {
@@ -1254,6 +1268,54 @@ private:
         }
         pushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, Matrix::Identity(), 1, opacity.Get()));
     }
+
+#if WEBKIT_WITH_TRANSFORMS_3D
+    /// A Transform with a perspective: the items draw into a flat picture, and Direct2D draws the picture with its slant.
+    void perspective(const DisplayItem& it, const DisplayItem* items, std::size_t begin, std::size_t end)
+    {
+        const D2D1_MATRIX_3X2_F now = transform();
+        PlaneBounds part, shown;
+        if (!perspectiveBounds(it, PlaneBounds{it.x, it.y, it.x + it.w, it.y + it.h}, part, shown))
+            return;
+        const D2D1_RECT_F device = intersect(clip_, transformedBounds(D2D1::RectF(shown.l, shown.t, shown.r, shown.b), now));
+        if (device.right <= device.left || device.bottom <= device.top)
+            return;
+        // The pixels of the picture for a px: as many as the largest place of it has.
+        float scale = 0;
+        for (const float x : {part.l, (part.l + part.r) / 2, part.r})
+            for (const float y : {part.t, (part.t + part.b) / 2, part.b}) {
+                const float w = it.p[0] * x + it.p[1] * y + it.p[2];
+                if (w > 1 / 64.f)
+                    scale = std::max(scale, std::sqrt(std::max(it.m[0] * it.m[0] + it.m[1] * it.m[1], it.m[2] * it.m[2] + it.m[3] * it.m[3])) / w);
+            }
+        scale = std::clamp(scale * scaleOf(now), 0.01f, 4 * std::max(1.f, scaleOf(now)));
+        // (With an empty edge of 1 pixel: the picture then has smooth sides.)
+        const float w = part.r - part.l, h = part.b - part.t;
+        while (scale * w > 4096 || scale * h > 4096 || scale * scale * w * h > 8e6f)
+            scale /= 2;
+        const D2D1_RECT_F area = D2D1::RectF(part.l - 1 / scale, part.t - 1 / scale, part.r + 1 / scale, part.b + 1 / scale);
+        const UINT32 pw = UINT32(std::ceil((area.right - area.left) * scale)), ph = UINT32(std::ceil((area.bottom - area.top) * scale));
+        ID2D1DeviceContext* scratch = scratchContext(depth_ + 1);
+        ComPtr<ID2D1Bitmap1> target = createTarget(scratch, pw, ph);
+        if (!target)
+            return;
+        scratch->SetTarget(target.Get());
+        scratch->BeginDraw();
+        scratch->Clear(D2D1::ColorF(0, 0, 0, 0));
+        scratch->SetTransform(Matrix::Translation(-area.left, -area.top) * Matrix::Scale(scale, scale));
+        DrawOptions inner;
+        inner.clip = D2D1::RectF(0, 0, float(pw), float(ph));
+        Renderer(scratch, list_, inner, depth_ + 1).draw(items, begin, end);
+        scratch->SetTransform(Matrix::Identity());
+        const HRESULT hr = scratch->EndDraw();
+        scratch->SetTarget(nullptr);
+        if (FAILED(hr))
+            return;
+        const D2D1_RECT_F to = D2D1::RectF(area.left, area.top, area.left + float(pw) / scale, area.top + float(ph) / scale);
+        const D2D1_MATRIX_4X4_F m = D2D1::Matrix4x4F(it.m[0], it.m[1], 0, it.p[0], it.m[2], it.m[3], 0, it.p[1], 0, 0, 1, 0, it.m[4], it.m[5], 0, it.p[2]);
+        context_->DrawBitmap(target.Get(), &to, 1, D2D1_INTERPOLATION_MODE_ANISOTROPIC, nullptr, &m);
+    }
+#endif
 
     /// A Filter group: the items begin ... end draw into a picture of the filter's area in device pixels (the part that
     /// can show, and what the filter can bring into it); the filter runs on the picture; the picture goes to the target.

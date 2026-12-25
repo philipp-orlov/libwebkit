@@ -171,7 +171,23 @@ struct DisplayItem
     /// (source-out), 2 only where something is under it (source-in), 3 where one of the two is but not both (xor).
     std::uint8_t composite = 0;
     float m[6] = {1, 0, 0, 1, 0, 0};
+#if WEBKIT_WITH_TRANSFORMS_3D
+    /// Transform: a perspective divides what `m` gives by p0 x + p1 y + p2. The cull pass then sets x, y, w, h to the
+    /// bounds of what the group draws. (Windows only: on macOS the engine gives no such item.)
+    float p[3] = {0, 0, 1};
+    bool hasPerspective() const { return p[0] != 0 || p[1] != 0; }
+#endif
 };
+
+#if WEBKIT_WITH_TRANSFORMS_3D
+struct PlaneBounds
+{
+    float l, t, r, b;
+};
+/// The part of a rectangle that is before the eye of a Transform with a perspective: its bounds in the rectangle, and
+/// where it shows. False: nothing.
+bool perspectiveBounds(const DisplayItem& transform, const PlaneBounds& rect, PlaneBounds& part, PlaneBounds& shown);
+#endif
 
 struct DisplayList
 {

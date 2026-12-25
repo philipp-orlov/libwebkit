@@ -42,6 +42,11 @@ std::string fieldValue(const Element& e);
 bool isDisabled(const Element& e);
 bool isFocusable(const Element& e);
 
+#if WEBKIT_WITH_SERVICE_WORKERS
+struct ServiceWorkerClient;
+struct ServiceWorkerRegistration;
+#endif
+
 class Page final : public ScriptHost, public DocumentClient
 {
 public:
@@ -187,6 +192,31 @@ public:
     bool hasMediaSource(const std::string& url) override { return mediaSources_.count(url) > 0; }
     platform::MediaSource* mediaSource(const std::string& url) override;
 #endif
+#if WEBKIT_WITH_GEOLOCATION
+    std::shared_ptr<Geolocation> geolocation() override;
+#endif
+#if WEBKIT_WITH_NOTIFICATIONS
+    std::shared_ptr<Notifications> notifications() override;
+    bool userGesture() override { return monotonicMilliseconds() - gestureTime_ < 5000; }
+#endif
+#if WEBKIT_WITH_SHARED_WORKERS
+    Bindings* topBindings() override { return topPage().bindings_.get(); }
+#endif
+#if WEBKIT_WITH_MEDIA_CAPTURE
+    std::shared_ptr<MediaCapture> mediaCapture(bool camera, bool microphone) override;
+    void mediaSetStream(Element& element, std::optional<media::Tracks> tracks) override;
+#endif
+#if WEBKIT_WITH_PERMISSIONS
+    /// The feature of the `allow` attribute of the frames ("camera"): the top page has it, and a frame of another origin only with it.
+    bool featureAllowed(std::string_view name) const;
+#endif
+#if WEBKIT_WITH_WEBRTC
+    std::shared_ptr<DatagramNetwork> datagramNetwork() override;
+#endif
+#if WEBKIT_WITH_WEB_AUDIO
+    bool userActive() override { return userActive_; }
+    void scriptSound(bool on) override;
+#endif
     bool requestFullscreen(Element& element) override;
     void exitFullscreen() override;
     Element* fullscreenElement() override { return fullscreen_.get(); }
@@ -207,6 +237,14 @@ public:
     /// `from`: the element that asks (its nonce can allow the request).
     std::string checkRequest(Url& url, const char* destination, const Element* from);
     bool runtimeCodeAllowed() override { return csp_.allowsEval(); }
+#if WEBKIT_WITH_SERVICE_WORKERS
+    std::vector<std::pair<std::string, std::string>>& caches(const std::string& origin) override;
+    void cacheChanged(const std::string& origin, const std::string& name, const std::string* value) override;
+    ServiceWorkers* serviceWorkers() override;
+    /// This document as the workers see it, and the registration that controls it (null: none).
+    ServiceWorkerClient serviceWorkerClient() const;
+    const std::shared_ptr<ServiceWorkerRegistration>& serviceWorkerController() const { return controller_; }
+#endif
     bool inlineHandlerAllowed() override
     {
         return scripts_.javaScript && inlineAllowed("script-src", nullptr, std::string_view(), "an event handler attribute");
@@ -267,6 +305,8 @@ private:
         bool ready = false;
         bool failed = false;
     };
+    /// See Bindings::hold.
+    void holdElement(Element& element, bool on);
     struct ImageWaiter
     {
         Ref<Element> element;
@@ -396,7 +436,7 @@ private:
     /// Gives a range input the value (on a step, in its limits) and sends `input` when it changed.
     void setRange(Element& input, double value);
     /// Gives a range input the value at the client x of the pointer.
-    void dragRange(Element& input, float cx);
+    void dragRange(Element& input, float cx, float cy);
     void caretTick();
     /// Scroll the page so that the element shows: at the top, or (ifNeeded) only as far as it must.
     void scrollIntoView(Element& element, bool ifNeeded = false);
@@ -456,6 +496,9 @@ private:
         int width = 0, height = 0;                      ///< of the video: a stream can change it
         bool loadedData = false;                        ///< the loadeddata event went
 #endif
+#if WEBKIT_WITH_MEDIA_CAPTURE
+        std::optional<media::Tracks> tracks;  ///< srcObject
+#endif
         std::unique_ptr<platform::MediaPlayer> player;
         std::string src;
         bool paused = true, ended = false, seeking = false, muted = false;
@@ -465,6 +508,7 @@ private:
         double duration = 0, volume = 1, rate = 1;
         double seekTarget = 0, seekStart = 0;  ///< the time asked for; when (ms)
         double lastTimeUpdate = 0;             ///< when the last timeupdate event went (ms)
+        bool held = false;       ///< see holdElement: it plays or loads
         double framesUntil = 0;                ///< look for a new frame until then (ms): after the load and after a seek
     };
     std::vector<std::unique_ptr<Media>> players_;
@@ -475,6 +519,7 @@ private:
     bool mediaSourceTick(Media& m, const platform::MediaState& s);
 #endif
     Media* mediaOf(Element& element, bool create);
+    void holdMedia(Media& m);
     /// Reads the players: new states, events, frames. Runs on a timer while a player loads, plays or seeks.
     void mediaTick();
     void scheduleMediaTick(double milliseconds);
@@ -520,6 +565,12 @@ private:
     std::string commitReferrer_;                              ///< what the next committed document gets: its referrer
     ReferrerPolicy commitReferrerPolicy_ = ReferrerPolicy::Default;  ///< and its Referrer-Policy header
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+#if WEBKIT_WITH_SERVICE_WORKERS
+    friend class ServiceWorkers;
+    friend class ServiceWorkerHost;
+    std::unique_ptr<ServiceWorkers> serviceWorkers_;         ///< of the tab (the top page), made at the first use
+    std::shared_ptr<ServiceWorkerRegistration> controller_;  ///< its worker answers the loads of the document
+#endif
 
     // The document's loads.
     std::vector<std::uint64_t> loads_;
@@ -636,6 +687,9 @@ private:
     bool caretOn_ = true;
     std::uint64_t caretTimer_ = 0;
     bool userGesture_ = false;
+    void noteGesture();
+    bool userActive_ = false;    ///< there was a click or a key, here or in a frame of this page
+    bool scriptSound_ = false;   ///< Web Audio plays
     double gestureTime_ = -1e9;  ///< the last click or key (monotonicMilliseconds); long ago: used
     float lastX_ = -1, lastY_ = -1;
     std::string hoverLink_;

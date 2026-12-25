@@ -151,6 +151,7 @@ public:
     /// image with good quality costs much more than to copy it. Null when the copy would be too large (draw the image
     /// itself then).
     ID2D1Bitmap1* scaled(UINT32 w, UINT32 h);
+    bool straightPixels(std::vector<std::uint8_t>& rgba) const override;
 
 private:
     static constexpr std::size_t kMaxScaledPixels = 4u * 1024 * 1024;
@@ -160,8 +161,9 @@ private:
     std::uint64_t generation_ = 0;
 };
 
-/// Decodes an image file with WIC into premultiplied BGRA. False when it is not an image WIC can read.
-bool decodePixels(const std::string& data, int& width, int& height, int& frames, std::vector<std::uint8_t>& pixels);
+/// Decodes an image file with WIC into premultiplied BGRA, or with `straight` into RGBA with the colors as they are.
+/// False when it is not an image WIC can read.
+bool decodePixels(const std::string& data, int& width, int& height, int& frames, std::vector<std::uint8_t>& pixels, bool straight = false);
 
 // --------------------------------------------------------------------------------------------- drawing ---
 
@@ -185,6 +187,35 @@ bool readPixels(ID2D1DeviceContext* context, ID2D1Bitmap1* bitmap, UINT32 x, UIN
 
 /// The Windows canvas (canvas_windows.cpp).
 std::unique_ptr<Canvas> createCanvas(int width, int height);
+#if WEBKIT_WITH_WEBGL
+/// WebGL (webgl_windows.cpp).
+std::shared_ptr<webgl::Renderer> createWebGL();
+#endif
+
+#if WEBKIT_WITH_GEOLOCATION
+/// The place of the computer (location_windows.cpp).
+std::unique_ptr<Location> openLocation(bool precise, LocationSink sink);
+#endif
+
+#if WEBKIT_WITH_MEDIA_CAPTURE
+/// Cameras and microphones (capture_windows.cpp): the functions of Platform with these names.
+std::vector<CaptureDevice> captureDevices();
+std::unique_ptr<Capture> openCamera(const std::string& id, int width, int height, double rate, VideoSink sink);
+std::unique_ptr<Capture> openMicrophone(const std::string& id, SoundSink sink);
+std::shared_ptr<Image> createImage(const VideoFrame& frame);
+#endif
+#if WEBKIT_WITH_WEBRTC
+/// The codecs of peer connections (codec_windows.cpp).
+std::unique_ptr<VideoEncoder> createVideoEncoder(int width, int height, int bitsPerSecond);
+std::unique_ptr<VideoDecoder> createVideoDecoder();
+std::unique_ptr<SoundDecoder> createSoundDecoder();
+#endif
+
+#if WEBKIT_WITH_WEB_AUDIO
+/// Sound for Web Audio (audio_windows.cpp): Platform::openAudio and Platform::decodeAudio.
+std::unique_ptr<AudioDevice> openAudio(double rate);
+std::shared_ptr<AudioSamples> decodeAudio(const std::string& bytes);
+#endif
 
 /// Video and audio (media_windows.cpp): Platform::createMediaPlayer and Platform::canPlayMedia.
 std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url, MediaFetch fetch, RunLoop& loop);

@@ -62,6 +62,10 @@ const std::unordered_map<std::string_view, PropertyId>& nameMap()
             {"border-block-start", PropertyId::BorderTop}, {"border-block-end", PropertyId::BorderBottom},
             {"-webkit-box-shadow", PropertyId::BoxShadow}, {"-webkit-transform", PropertyId::Transform},
             {"-webkit-transform-origin", PropertyId::TransformOrigin},
+#if WEBKIT_WITH_TRANSFORMS_3D
+            {"-webkit-perspective", PropertyId::Perspective}, {"-webkit-perspective-origin", PropertyId::PerspectiveOrigin},
+            {"-webkit-transform-style", PropertyId::TransformStyle}, {"-webkit-backface-visibility", PropertyId::BackfaceVisibility},
+#endif
             {"-webkit-appearance", PropertyId::Appearance}, {"-moz-appearance", PropertyId::Appearance},
             {"-webkit-flex", PropertyId::Flex}, {"-webkit-flex-direction", PropertyId::FlexDirection},
             {"-webkit-flex-wrap", PropertyId::FlexWrap}, {"-webkit-flex-grow", PropertyId::FlexGrow},

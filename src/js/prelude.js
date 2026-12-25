@@ -1072,6 +1072,20 @@ class ImageData {
 define('ImageData', ImageData);
 
 // The picture of a canvas as a PNG Blob, to the callback after the current task.
+hidden(HTMLImageElement.prototype, 'decode', function decode() {
+    return new Promise((resolve, reject) => {
+        const end = () => {
+            this.removeEventListener('load', end);
+            this.removeEventListener('error', end);
+            if (this.currentSrc && this.naturalWidth) resolve();
+            else reject(new DOMException('The source image cannot be decoded.', 'EncodingError'));
+        };
+        if (this.complete) return end();
+        this.addEventListener('load', end);
+        this.addEventListener('error', end);
+    });
+});
+
 hidden(HTMLCanvasElement.prototype, 'toBlob', function toBlob(callback, type, quality) {
     if (typeof callback !== 'function')
         throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': The callback provided as parameter 1 is not a function.");
@@ -1080,6 +1094,73 @@ hidden(HTMLCanvasElement.prototype, 'toBlob', function toBlob(callback, type, qu
         : new Blob([Uint8Array.from(atob(url.slice(comma + 1)), (ch) => ch.charCodeAt(0))], { type: 'image/png' });
     setTimeout(() => callback(blob), 0);
 });
+// createImageBitmap: the picture is an image of its own, or a canvas when the call cuts, turns or scales it.
+{
+    const key = {};
+    class ImageBitmap {
+        constructor(k, source, width, height, premultiplied, pixels) {
+            if (k !== key) throw new TypeError('Illegal constructor');
+            hidden(this, '__premultiplied', premultiplied);
+            hidden(this, '__pixels', pixels);
+            hidden(this, '__bitmap', source);
+            hidden(this, '__size', [width, height]);
+        }
+        get width() { return this.__size[0]; }
+        get height() { return this.__size[1]; }
+        close() { this.__bitmap = this.__pixels = null; this.__size = [0, 0]; }
+        get [Symbol.toStringTag]() { return 'ImageBitmap'; }
+    }
+    define('ImageBitmap', ImageBitmap);
+    define('createImageBitmap', async function createImageBitmap(source, ...rest) {
+        const part = typeof rest[0] === 'number', options = rest[part ? 4 : 0] || {};
+        let image = source;
+        if (source instanceof Blob) {
+            image = new Image();
+            const url = URL.createObjectURL(source);
+            image.src = url;
+            try { await image.decode(); } catch { throw new DOMException('The source image could not be decoded.', 'InvalidStateError'); }
+            finally { URL.revokeObjectURL(url); }
+        } else if (source instanceof HTMLImageElement) {
+            if (!source.complete || !source.naturalWidth) throw new DOMException('The image element contains no image.', 'InvalidStateError');
+        } else if (!(source instanceof HTMLCanvasElement || source instanceof HTMLVideoElement || source instanceof ImageData || source instanceof ImageBitmap))
+            throw new TypeError("Failed to execute 'createImageBitmap': The provided value is not of type '(Blob or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or ImageData)'.");
+        const width = image.naturalWidth || image.videoWidth || image.width, height = image.naturalHeight || image.videoHeight || image.height;
+        let [x, y, w, h] = part ? rest : [0, 0, width, height];
+        if (!w || !h) throw new RangeError("Failed to execute 'createImageBitmap': The crop rect width or height is 0.");
+        if (w < 0) { x += w; w = -w; }
+        if (h < 0) { y += h; h = -h; }
+        const premultiplied = options.premultiplyAlpha !== 'none';
+        const outW = options.resizeWidth || (options.resizeHeight ? Math.ceil(w * options.resizeHeight / h) : w);
+        const outH = options.resizeHeight || (options.resizeWidth ? Math.ceil(h * options.resizeWidth / w) : h);
+        if (source instanceof Blob && !part && outW === width && outH === height && options.imageOrientation !== 'flipY')
+            return new ImageBitmap(key, image, width, height, premultiplied);
+        // (A canvas loses the colors of the pixels with an alpha of 0: an ImageData keeps its own.)
+        let pixels = image instanceof ImageBitmap ? image.__pixels : image instanceof ImageData ? image : null;
+        if (pixels) {
+            const from = pixels, flip = options.imageOrientation === 'flipY';
+            pixels = outW === w && outH === h ? new ImageData(w, h) : null;
+            for (let row = 0; pixels && row < h; ++row) {
+                const line = y + row, left = Math.max(x, 0), right = Math.min(x + w, width);
+                if (line >= 0 && line < height && left < right)
+                    pixels.data.set(from.data.subarray((line * width + left) * 4, (line * width + right) * 4), ((flip ? h - 1 - row : row) * w + left - x) * 4);
+            }
+        }
+        if (image instanceof ImageData) {
+            const c = document.createElement('canvas');
+            [c.width, c.height] = [width, height];
+            c.getContext('2d').putImageData(image, 0, 0);
+            image = c;
+        }
+        const canvas = document.createElement('canvas'), context = canvas.getContext('2d');
+        [canvas.width, canvas.height] = [outW, outH];
+        context.imageSmoothingEnabled = options.resizeQuality !== 'pixelated';
+        if (options.imageOrientation === 'flipY') context.setTransform(1, 0, 0, -1, 0, outH);
+        // (What is outside the source stays transparent.)
+        context.scale(outW / w, outH / h);
+        context.drawImage(image, -x, -y, width, height);
+        return new ImageBitmap(key, canvas, outW, outH, premultiplied, pixels);
+    });
+}
 define('File', File);
 define('FileReader', FileReader);
 define('FormData', FormData);
@@ -1717,9 +1798,11 @@ class Request extends Body {
         hidden(this, '__headers', new Headers(init.headers || (from ? from.headers : undefined)));
         hidden(this, '__credentials', init.credentials || (from ? from.credentials : 'same-origin'));
         hidden(this, '__signal', init.signal || (from ? from.signal : null));
-        hidden(this, '__mode', init.mode || 'cors');
-        hidden(this, '__cache', init.cache || 'default');
-        hidden(this, '__redirect', init.redirect || 'follow');
+        hidden(this, '__mode', init.mode || (from ? from.mode : 'cors'));
+        hidden(this, '__cache', init.cache || (from ? from.cache : 'default'));
+        hidden(this, '__redirect', init.redirect || (from ? from.redirect : 'follow'));
+        hidden(this, '__destination', from ? from.destination : '');
+        hidden(this, '__referrer', from ? from.referrer : 'about:client');
         this.__init(init.body !== undefined ? init.body : null, this.__headers);
         if (init.body === undefined && from) this.__bytes = from.__bytes;
     }
@@ -1731,7 +1814,8 @@ class Request extends Body {
     get mode() { return this.__mode; }
     get cache() { return this.__cache; }
     get redirect() { return this.__redirect; }
-    get referrer() { return 'about:client'; }
+    get destination() { return this.__destination; }
+    get referrer() { return this.__referrer; }
     clone() { return new Request(this); }
 }
 class Response extends Body {
@@ -1755,6 +1839,7 @@ class Response extends Body {
     clone() {
         const r = new Response(null, { status: this.status, statusText: this.statusText, headers: this.headers });
         r.__bytes = this.__bytes; r.__url = this.__url; r.__redirected = this.__redirected; r.__type = this.__type;
+        if (this.__opaque) hidden(r, '__opaque', this.__opaque);
         if (!this.__bytes && this.__stream) [this.__stream, r.__stream] = this.__stream.tee();
         return r;
     }
@@ -1783,7 +1868,7 @@ function fetch(input, init) {
         let done = false, pieces = null;  // (pieces: the controller of a body that arrives piece by piece)
         // (The engine does the checks of CORS for the mode: see __load.)
         const id = global.__load(request.method, request.url, headers, request.__bytes, credentials,
-            (status, statusText, list, bytes, url, redirected, error, streamed) => {
+            (status, statusText, list, bytes, url, redirected, error, streamed, opaque) => {
                 if (done) return;
                 done = true;
                 if (error) { reject(new TypeError('Load failed: ' + error)); return; }
@@ -1796,6 +1881,8 @@ function fetch(input, init) {
                     r.__stream = new ReadableStream({ start: (c) => { pieces = c; }, cancel: () => { pieces = null; global.__abort(id); } });
                 }
                 r.__type = status === 0 ? 'opaque' : sameOrigin(url) ? 'basic' : 'cors';
+                // (WEBKIT_WITH_SERVICE_WORKERS: the response that script cannot read, for a cache or an answer.)
+                if (opaque === 'redirect') r.__type = 'opaqueredirect'; else if (opaque) hidden(r, '__opaque', opaque);
                 resolve(r);
             }, request.mode,
             (bytes, end, error) => {
@@ -2515,7 +2602,7 @@ navigator.share = () => Promise.reject(new DOMException('Sharing is not supporte
 navigator.canShare = () => false;
 navigator.getGamepads = () => [];
 navigator.registerProtocolHandler = () => {};
-// Service workers do not run: no page has a controller or a registration, and register() is refused. Pages take the
+// Service workers do not run without WEBKIT_WITH_SERVICE_WORKERS (service_worker.js replaces this): no page has a controller or a registration, and register() is refused. Pages take the
 // container as given in a secure context.
 class ServiceWorkerContainer extends EventTarget {
     constructor(key) {
@@ -2733,6 +2820,24 @@ hidden(Element.prototype, 'checkVisibility', function checkVisibility(options) {
             enumerable: true,
         });
     }
+    // requestVideoFrameCallback: at the next frame of the page after the video went on.
+    let frames = 0, shown = 0;
+    const waiting = new Map();
+    hidden(HTMLVideoElement.prototype, 'requestVideoFrameCallback', function requestVideoFrameCallback(callback) {
+        const id = ++frames, tick = (now) => {
+            if (this.readyState < 2 || this.currentTime === this.__shownTime) return void waiting.set(id, requestAnimationFrame(tick));
+            waiting.delete(id);
+            hidden(this, '__shownTime', this.currentTime);
+            callback.call(this, now, { presentationTime: now, expectedDisplayTime: now, width: this.videoWidth, height: this.videoHeight,
+                mediaTime: this.currentTime, presentedFrames: ++shown });
+        };
+        waiting.set(id, requestAnimationFrame(tick));
+        return id;
+    });
+    hidden(HTMLVideoElement.prototype, 'cancelVideoFrameCallback', function cancelVideoFrameCallback(id) {
+        cancelAnimationFrame(waiting.get(id));
+        waiting.delete(id);
+    });
     // One range from 0: to the end of what is loaded (buffered), to the duration (seekable). played is empty.
     class TimeRanges {
         #end;
@@ -3236,7 +3341,7 @@ define('Worker', Worker);
     }
 }
 // The global of a worker: no document and no window; postMessage, close and importScripts of a worker.
-hidden(global, '__setUpWorker', (name) => {
+hidden(global, '__setUpWorker', (name, scope = 'DedicatedWorkerGlobalScope') => {
     delete global.__setUpWorker;
     for (const n of ['document', 'window', 'parent', 'top', 'frames', 'opener', 'frameElement', 'alert', 'confirm', 'prompt',
         'print', 'open', 'localStorage', 'sessionStorage', 'customElements', 'history', 'visualViewport', 'getComputedStyle',
@@ -3247,12 +3352,12 @@ hidden(global, '__setUpWorker', (name) => {
     // No elements by name: the named properties object goes from under Window.prototype.
     Object.setPrototypeOf(Window.prototype, Object.getPrototypeOf(Object.getPrototypeOf(Window.prototype)));
     class WorkerGlobalScope extends EventTarget { constructor() { throw new TypeError('Illegal constructor'); } }
-    class DedicatedWorkerGlobalScope extends WorkerGlobalScope {}
-    for (const C of [WorkerGlobalScope, DedicatedWorkerGlobalScope]) {
+    const Scope = { [scope]: class extends WorkerGlobalScope {} }[scope];
+    for (const C of [WorkerGlobalScope, Scope]) {
         Object.defineProperty(C, Symbol.hasInstance, { value: (o) => o === global });
         define(C.name, C);
     }
-    Object.defineProperty(global, Symbol.toStringTag, { value: 'DedicatedWorkerGlobalScope', configurable: true });
+    Object.defineProperty(global, Symbol.toStringTag, { value: scope, configurable: true });
     define('name', String(name));
     define('postMessage', function postMessage(message, transfer) { workerNatives.toOwner(...encodeMessage(message, transfer, workerNatives.toOwner)); });
     define('close', function close() { workerNatives.close(); });
@@ -5090,6 +5195,12 @@ define('DOMStringList', DOMStringList);
     iface('Crypto', crypto);
     iface('VisualViewport', visualViewport, EventTarget);
 }
+
+// What service_worker.js and shared_worker.js take from here.
+if (global.__serviceWorkers)
+    global.__serviceWorkers.tools = { hidden, define, fireAt, encodeMessage, toPort, messageFrom, decodeMessage };
+if (global.__sharedWorkers)
+    global.__sharedWorkers.tools = { define, fireAt, encodeMessage, toPort, messageFrom };
 
 // Pages test for these before they use them; leave them out, so the test fails cleanly.
 delete global.__localStorage;

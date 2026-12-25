@@ -609,7 +609,7 @@ const char* absoluteUrl(Ctx& c, const std::string& text)
     return arenaString(c.arena, u.href());
 }
 
-bool transformOrigin(Ctx& c, const Token* t, std::size_t n, Length& x, Length& y);
+bool transformOrigin(Ctx& c, const Token* t, std::size_t n, Length& x, Length& y, float* depth = nullptr);
 
 // "linear-gradient(...)", "radial-gradient(...)" and the repeating forms.
 const Gradient* gradient(Ctx& c, const Token* t, std::size_t n)
@@ -862,8 +862,8 @@ bool position(Ctx& c, const Token* t, std::size_t n, Length& out, bool vertical)
 }
 
 // transform-origin: one or two of left, center, right, top, bottom and lengths (keywords in either order), then a z
-// that is ignored.
-bool transformOrigin(Ctx& c, const Token* t, std::size_t n, Length& x, Length& y)
+// (into `depth`).
+bool transformOrigin(Ctx& c, const Token* t, std::size_t n, Length& x, Length& y, float* depth)
 {
     Part parts[3];
     std::size_t count = splitValues(t, n, parts, 3);
@@ -872,6 +872,8 @@ bool transformOrigin(Ctx& c, const Token* t, std::size_t n, Length& x, Length& y
     Length z;
     if (count == 3 && !length(c, parts[2].t, parts[2].n, z))
         return false;
+    if (depth)
+        *depth = z.px;
     // Each part: 0 horizontal, 1 vertical, 2 either (center or a length).
     Length values[2];
     int axes[2];
@@ -955,6 +957,206 @@ bool shadow(Ctx& c, const Token* t, std::size_t n, const Shadow*& out, bool allo
     out = c.arena.create<Shadow>(s);
     return true;
 }
+
+#if WEBKIT_WITH_CLIP_PATH
+/// The radii of inset(), rect() and xywh(): one to four, then "/" and the vertical ones. `out` takes 8 lengths.
+bool cornerRadii(Ctx& c, const Token* t, std::size_t n, Length* out)
+{
+    std::size_t slash = 0;
+    while (slash < n && !(t[slash].type == TokenType::Delim && t[slash].delim == '/'))
+        ++slash;
+    for (int side = 0; side < 2; ++side) {
+        if (side == 1 && slash == n) {
+            std::copy(out, out + 4, out + 4);
+            break;
+        }
+        Part parts[4];
+        const std::size_t count = side ? splitValues(t + slash + 1, n - slash - 1, parts, 4) : splitValues(t, slash, parts, 4);
+        if (count == 0 || count > 4)
+            return false;
+        Length* r = out + 4 * side;
+        for (std::size_t i = 0; i < count; ++i)
+            if (!length(c, parts[i].t, parts[i].n, r[i], false) || !r[i].isSpecified())
+                return false;
+        for (std::size_t i = count; i < 4; ++i)
+            r[i] = r[i == 3 && count > 1 ? 1 : 0];
+    }
+    return true;
+}
+
+/// clip-path. A shape() is not known: the declaration does not count.
+bool clipPath(Ctx& c, const Token* t, std::size_t n, const ClipShape*& out)
+{
+    if (keyword(t, n, {"none"}) == 0) {
+        out = nullptr;
+        return true;
+    }
+    Part parts[2];
+    const std::size_t count = splitValues(t, n, parts, 2);
+    if (count == 0 || count > 2)
+        return false;
+    ClipShape shape;
+    const Part* function = nullptr;
+    bool area = false;
+    for (std::size_t i = 0; i < count; ++i) {
+        // (For a box of HTML, the boxes of SVG are these.)
+        const int k = keyword(parts[i].t, parts[i].n, {"border-box", "padding-box", "content-box", "margin-box", "stroke-box", "fill-box", "view-box"});
+        if (k >= 0 ? area : function != nullptr)
+            return false;
+        if (k >= 0) {
+            area = true;
+            shape.area = k < 4 ? ClipShape::Area(k) : k == 5 ? ClipShape::ContentBox : ClipShape::BorderBox;
+        } else {
+            function = &parts[i];
+        }
+    }
+    std::vector<Length> list;
+    if (function) {
+        const Part& p = *function;
+        if (isUrl(p.t, p.n)) {
+            const std::string url = urlText(p.t, p.n);
+            if (count > 1)
+                return false;
+            // (Another file: nothing clips.)
+            if (url.empty() || url[0] != '#') {
+                out = nullptr;
+                return true;
+            }
+            shape.type = ClipShape::Url;
+            shape.text = arenaString(c.arena, url.substr(1));
+        } else {
+            if (p.t->type != TokenType::Function)
+                return false;
+            const Token* a = p.t + 1;
+            std::size_t an = p.n - 1;
+            if (an && a[an - 1].type == TokenType::RightParen)
+                --an;
+            trimSpaces(a, an);
+            const std::string name = asciiLower(p.t->text);
+            // The part before a word of its own ("round", "at"), and the part after it.
+            const auto split = [&](const char* word, const Token*& rest, std::size_t& restCount) {
+                for (std::size_t k = 0, depth = 0; k < an; ++k) {
+                    if (a[k].type == TokenType::Function || a[k].type == TokenType::LeftParen)
+                        ++depth;
+                    else if (a[k].type == TokenType::RightParen)
+                        --depth;
+                    else if (depth == 0 && a[k].type == TokenType::Ident && equalsIgnoringCase(a[k].text, word)) {
+                        rest = a + k + 1, restCount = an - k - 1;
+                        an = k;
+                        trimSpaces(rest, restCount);
+                        trimSpaces(a, an);
+                        return true;
+                    }
+                }
+                return false;
+            };
+            // fill-rule and a comma, before a polygon and a path.
+            const auto rule = [&] {
+                const Part first = firstLayer(a, an);
+                const int k = keyword(first.t, first.n, {"nonzero", "evenodd"});
+                if (k < 0)
+                    return;
+                shape.evenOdd = k == 1;
+                const std::size_t used = std::min(an, std::size_t(first.t - a) + first.n);
+                a += used, an -= used;
+                trimSpaces(a, an);
+                if (an && a->type == TokenType::Comma)
+                    ++a, --an;
+                trimSpaces(a, an);
+            };
+            const Token* rest = nullptr;
+            std::size_t restCount = 0;
+            if (name == "inset" || name == "rect" || name == "xywh") {
+                shape.type = ClipShape::Inset;
+                list.assign(12, Length::fixed(0));
+                if (split("round", rest, restCount) && !cornerRadii(c, rest, restCount, &list[4]))
+                    return false;
+                Part v[4];
+                const std::size_t vn = splitValues(a, an, v, 4);
+                if (vn == 0 || vn > 4 || (name != "inset" && vn != 4))
+                    return false;
+                for (std::size_t i = 0; i < vn; ++i) {
+                    if (name == "rect" && keyword(v[i].t, v[i].n, {"auto"}) == 0)
+                        list[i] = i == 1 || i == 2 ? Length::pct(100) : Length::fixed(0);
+                    else if (!length(c, v[i].t, v[i].n, list[i]) || !list[i].isSpecified())
+                        return false;
+                }
+                // 100% less a + b.
+                const auto end = [](const Length& a, const Length& b) { return Length{Length::Calc, -a.px - b.px, 100 - a.percent - b.percent, nullptr}; };
+                if (name == "inset") {
+                    if (vn < 2)
+                        list[1] = list[0];
+                    if (vn < 3)
+                        list[2] = list[0];
+                    if (vn < 4)
+                        list[3] = list[1];
+                } else {
+                    if (std::any_of(list.begin(), list.begin() + 4, [](const Length& l) { return l.kind == Length::Expression; }))
+                        return false;
+                    const Length zero = Length::fixed(0), x = list[0], y = list[1], w = list[2], h = list[3];
+                    if (name == "rect")
+                        list[1] = end(list[1], zero), list[2] = end(list[2], zero);
+                    else
+                        list[0] = y, list[1] = end(x, w), list[2] = end(y, h), list[3] = x;
+                }
+            } else if (name == "circle" || name == "ellipse") {
+                const bool circle = name == "circle";
+                const std::size_t radii = circle ? 1 : 2;
+                shape.type = circle ? ClipShape::Circle : ClipShape::Ellipse;
+                list.assign(radii + 2, Length());
+                list[radii] = list[radii + 1] = Length::pct(50);
+                if (split("at", rest, restCount) && !transformOrigin(c, rest, restCount, list[radii], list[radii + 1]))
+                    return false;
+                Part v[2];
+                const std::size_t vn = splitValues(a, an, v, 2);
+                if (vn != 0 && vn != radii)
+                    return false;
+                for (std::size_t i = 0; i < vn; ++i) {
+                    const int k = keyword(v[i].t, v[i].n, {"closest-side", "farthest-side"});
+                    if (k == 1)
+                        list[i].kind = Length::None;
+                    else if (k < 0 && (!length(c, v[i].t, v[i].n, list[i], false) || !list[i].isSpecified()))
+                        return false;
+                }
+            } else if (name == "polygon") {
+                shape.type = ClipShape::Polygon;
+                rule();
+                while (an) {
+                    const Part point = firstLayer(a, an);
+                    Part v[2];
+                    Length x, y;
+                    if (splitValues(point.t, point.n, v, 2) != 2 || !length(c, v[0].t, v[0].n, x) || !length(c, v[1].t, v[1].n, y) || !x.isSpecified() || !y.isSpecified())
+                        return false;
+                    list.push_back(x), list.push_back(y);
+                    std::size_t used = std::size_t(point.t - a) + point.n;
+                    while (used < an && a[used].type != TokenType::Comma)
+                        ++used;
+                    used = std::min(an, used + 1);
+                    a += used, an -= used;
+                }
+                if (list.empty())
+                    return false;
+            } else if (name == "path") {
+                shape.type = ClipShape::Path;
+                rule();
+                if (an != 1 || a->type != TokenType::String)
+                    return false;
+                shape.text = arenaString(c.arena, a->text);
+            } else {
+                return false;
+            }
+        }
+    }
+    if (!list.empty()) {
+        auto* lengths = static_cast<Length*>(c.arena.allocate(sizeof(Length) * list.size(), alignof(Length)));
+        std::copy(list.begin(), list.end(), lengths);
+        shape.lengths = lengths;
+        shape.count = int(list.size());
+    }
+    out = c.arena.create<ClipShape>(shape);
+    return true;
+}
+#endif
 
 #if WEBKIT_WITH_FILTERS
 /// The value of filter and backdrop-filter. A url() is valid, and does nothing.
@@ -1085,8 +1287,12 @@ bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
             return false;
         };
         // Each function multiplies the matrix from the right.
-        auto translate = [&](const Length& x, const Length& y) {
-            tr.append(TransformOp{TransformOp::Translate, {x.px, x.percent / 100, y.px, y.percent / 100, 0, 0}});
+        auto translate = [&](const Length& x, const Length& y, [[maybe_unused]] float z = 0) {
+            tr.append(TransformOp{TransformOp::Translate, {x.px, x.percent / 100, y.px, y.percent / 100,
+#if WEBKIT_WITH_TRANSFORMS_3D
+                                                           z,
+#endif
+                                                           }});
         };
         auto angle = [&](std::size_t i, double& rad) {
             double deg;
@@ -1101,7 +1307,12 @@ bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
                 return false;
             if (args.size() > 1 && !len(1, y))
                 return false;
-            translate(x, y);
+            Length z = Length::fixed(0);
+#if WEBKIT_WITH_TRANSFORMS_3D
+            if (fn == "translate3d" && (args.size() != 3 || !len(2, z) || z.hasPercent()))
+                return false;
+#endif
+            translate(x, y, z.px);
         } else if (fn == "translatex") {
             Length x;
             if (!len(0, x))
@@ -1112,8 +1323,42 @@ bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
             if (!len(0, y))
                 return false;
             translate(Length::fixed(0), y);
+#if WEBKIT_WITH_TRANSFORMS_3D
+        } else if (fn == "translatez") {
+            Length z;
+            if (!len(0, z) || z.hasPercent())
+                return false;
+            translate(Length::fixed(0), Length::fixed(0), z.px);
+        } else if (fn == "perspective") {
+            Length d;
+            if (args.size() == 1 && keyword(args[0].t, args[0].n, {"none"}) == 0)
+                d = Length::fixed(HUGE_VALF);
+            else if (!len(0, d) || d.hasPercent() || d.px < 0)
+                return false;
+            tr.append(TransformOp{TransformOp::Perspective, {1 / std::max(1.f, d.px)}});
+        } else if (fn == "rotatex" || fn == "rotatey" || fn == "rotate3d") {
+            double r;
+            float axis[3] = {fn == "rotatex" ? 1.f : 0.f, fn == "rotatey" ? 1.f : 0.f, 0};
+            const bool vector = fn == "rotate3d";
+            for (std::size_t i = 0; vector && i < 3; ++i)
+                if (!num(i, axis[i]))
+                    return false;
+            if (args.size() != (vector ? 4u : 1u) || !angle(vector ? 3 : 0, r))
+                return false;
+            tr.append(TransformOp{TransformOp::Rotate, {float(r), axis[0], axis[1], axis[2]}});
+        } else if (fn == "scale3d" || fn == "scalez") {
+            float v[3] = {1, 1, 1};
+            const bool all = fn == "scale3d";
+            for (std::size_t i = 0; i < args.size() && i < 3; ++i)
+                if (!num(i, v[all ? i : 2]))
+                    return false;
+            if (args.size() != (all ? 3u : 1u))
+                return false;
+            tr.append(TransformOp{TransformOp::Scale, {v[0], v[1], v[2]}});
+#else
         } else if (fn == "translatez" || fn == "perspective" || fn == "rotatex" || fn == "rotatey") {
             // No 3D: ignored.
+#endif
         } else if (fn == "scale" || fn == "scale3d") {
             float sx, sy;
             if (!num(0, sx))
@@ -1121,22 +1366,22 @@ bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
             sy = sx;
             if (args.size() > 1 && !num(1, sy))
                 return false;
-            tr.append(TransformOp{TransformOp::Scale, {sx, sy, 0, 0, 0, 0}});
+            tr.append(TransformOp{TransformOp::Scale, {sx, sy, 1}});
         } else if (fn == "scalex") {
             float v;
             if (!num(0, v))
                 return false;
-            tr.append(TransformOp{TransformOp::Scale, {v, 1, 0, 0, 0, 0}});
+            tr.append(TransformOp{TransformOp::Scale, {v, 1, 1}});
         } else if (fn == "scaley") {
             float v;
             if (!num(0, v))
                 return false;
-            tr.append(TransformOp{TransformOp::Scale, {1, v, 0, 0, 0, 0}});
+            tr.append(TransformOp{TransformOp::Scale, {1, v, 1}});
         } else if (fn == "rotate" || fn == "rotatez") {
             double r;
             if (!angle(0, r))
                 return false;
-            tr.append(TransformOp{TransformOp::Rotate, {float(r), 0, 0, 0, 0, 0}});
+            tr.append(TransformOp{TransformOp::Rotate, {float(r), 0, 0, 1}});
         } else if (fn == "skew" || fn == "skewx" || fn == "skewy") {
             double x = 0, y = 0;
             if (!angle(0, fn == "skewy" ? y : x) || (fn == "skew" && args.size() > 1 && !angle(1, y)))
@@ -1149,12 +1394,19 @@ bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
                     return false;
             tr.append(TransformOp{TransformOp::Matrix, {m[0], m[1], m[2], m[3], m[4], m[5]}});
         } else if (fn == "matrix3d") {
-            // The 2D part.
             float m[16];
             for (int i = 0; i < 16; ++i)
                 if (!num(std::size_t(i), m[i]))
                     return false;
+#if WEBKIT_WITH_TRANSFORMS_3D
+            TransformOp op;
+            op.kind = TransformOp::Matrix3D;
+            std::copy(m, m + 16, op.v);
+            tr.append(op);
+#else
+            // The 2D part.
             tr.append(TransformOp{TransformOp::Matrix, {m[0], m[1], m[4], m[5], m[12], m[13]}});
+#endif
         } else {
             return false;
         }
@@ -1164,7 +1416,8 @@ bool transform(Ctx& c, const Token* t, std::size_t n, const Transform*& out)
     return true;
 }
 
-/// The translate, rotate or scale property: one matrix (no 3D: a z part, and turns about the x or y axis, are left out).
+/// The translate, rotate or scale property: one matrix. (Without WEBKIT_WITH_TRANSFORMS_3D, a z part and the turns about
+/// the x or y axis are left out.)
 bool individualTransform(Ctx& c, PropertyId id, const Token* t, std::size_t n, const Transform*& out)
 {
     if (keyword(t, n, {"none"}) == 0) {
@@ -1179,7 +1432,11 @@ bool individualTransform(Ctx& c, PropertyId id, const Token* t, std::size_t n, c
         if (count < 1 || count > 3 || !length(c, parts[0].t, parts[0].n, x) || (count > 1 && !length(c, parts[1].t, parts[1].n, y)) ||
             (count > 2 && !length(c, parts[2].t, parts[2].n, z)))
             return false;
-        tr.append(TransformOp{TransformOp::Translate, {x.px, x.percent / 100, y.px, y.percent / 100, 0, 0}});
+        TransformOp op{TransformOp::Translate, {x.px, x.percent / 100, y.px, y.percent / 100}};
+#if WEBKIT_WITH_TRANSFORMS_3D
+        op.v[4] = count > 2 ? z.px : 0;
+#endif
+        tr.append(op);
     } else if (id == PropertyId::Rotate) {
         double deg;
         if (count == 0 || !css::parseAngle(parts[count - 1].t, parts[count - 1].n, deg))
@@ -1189,10 +1446,23 @@ bool individualTransform(Ctx& c, PropertyId id, const Token* t, std::size_t n, c
         if (count != 1 && !(count == 2 && keyword(parts[0].t, parts[0].n, {"z"}) == 0)) {
             if (count != 2 && count != 4)
                 return false;
+#if WEBKIT_WITH_TRANSFORMS_3D
+            const int named = count == 2 ? keyword(parts[0].t, parts[0].n, {"x", "y"}) : -1;
+            TransformOp op{TransformOp::Rotate, {float(deg * M_PI / 180), named == 0 ? 1.f : 0.f, named == 1 ? 1.f : 0.f, 0}};
+            for (std::size_t i = 0; count == 4 && i < 3; ++i) {
+                double v;
+                if (!css::parseNumber(parts[i].t, parts[i].n, v))
+                    return false;
+                op.v[i + 1] = float(v);
+            }
+            tr.append(op);
+            out = c.arena.create<Transform>(tr);
+            return true;
+#endif
             out = nullptr;  // (about the x or y axis or a vector: 3D)
             return true;
         }
-        tr.append(TransformOp{TransformOp::Rotate, {float(deg * M_PI / 180), 0, 0, 0, 0, 0}});
+        tr.append(TransformOp{TransformOp::Rotate, {float(deg * M_PI / 180), 0, 0, 1}});
     } else {
         float v[3] = {1, 1, 1};
         if (count < 1 || count > 3)
@@ -1206,7 +1476,7 @@ bool individualTransform(Ctx& c, PropertyId id, const Token* t, std::size_t n, c
             else
                 return false;
         }
-        tr.append(TransformOp{TransformOp::Scale, {v[0], count > 1 ? v[1] : v[0], 0, 0, 0, 0}});
+        tr.append(TransformOp{TransformOp::Scale, {v[0], count > 1 ? v[1] : v[0], v[2]}});
     }
     out = c.arena.create<Transform>(tr);
     return true;
@@ -2272,7 +2542,34 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
     case P::Rotate: return individualTransform(c, id, t, n, s.rotate);
     case P::Scale: return individualTransform(c, id, t, n, s.scale);
     case P::TransformOrigin:
+#if WEBKIT_WITH_TRANSFORMS_3D
+        return transformOrigin(c, t, n, s.transformOriginX, s.transformOriginY, &s.transformOriginZ);
+    case P::Perspective: {
+        Length d;
+        if (keyword(t, n, {"none"}) == 0)
+            s.perspective = -1;
+        else if (length(c, t, n, d) && !d.hasPercent() && d.kind == Length::Fixed && d.px >= 0)
+            s.perspective = d.px;
+        else
+            return false;
+        return true;
+    }
+    case P::PerspectiveOrigin: return transformOrigin(c, t, n, s.perspectiveOriginX, s.perspectiveOriginY);
+    case P::TransformStyle:
+        k = keyword(t, n, {"flat", "preserve-3d"});
+        if (k < 0)
+            return false;
+        s.preserve3d = k == 1;
+        return true;
+    case P::BackfaceVisibility:
+        k = keyword(t, n, {"visible", "hidden"});
+        if (k < 0)
+            return false;
+        s.backfaceHidden = k == 1;
+        return true;
+#else
         return transformOrigin(c, t, n, s.transformOriginX, s.transformOriginY);
+#endif
     case P::BorderCollapse:
         k = keyword(t, n, {"separate", "collapse"});
         if (k < 0)
@@ -2644,6 +2941,9 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
         if (!filterList(c, t, n, s.filter))
             return false;
         s.hasFilterOrClip = keyword(t, n, {"none"}) != 0;
+#if WEBKIT_WITH_CLIP_PATH
+        s.hasFilterOrClip = s.hasFilterOrClip || s.clipPath;
+#endif
         return true;
 #if !defined(__APPLE__)
     case P::BackdropFilter:
@@ -2655,9 +2955,21 @@ bool apply(PropertyId id, const Token* t, std::size_t n, Ctx& c)
 #else
     case P::Filter:
 #endif
+#if WEBKIT_WITH_CLIP_PATH
+#if !WEBKIT_WITH_FILTERS
+        s.hasFilterOrClip = keyword(t, n, {"none"}) != 0 || s.clipPath;
+        return true;
+#endif
+    case P::ClipPath:
+        if (!clipPath(c, t, n, s.clipPath))
+            return false;
+        s.hasFilterOrClip = s.hasFilterOrClip || keyword(t, n, {"none"}) != 0;
+        return true;
+#else
     case P::ClipPath:
         s.hasFilterOrClip = keyword(t, n, {"none"}) != 0;
         return true;
+#endif
     case P::Clip: {
         // Only a rect() without an area counts (the usual way to hide a box from view but not from a screen reader).
         s.clipEmpty = false;
@@ -3042,7 +3354,17 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
     case P::Translate: d.translate = s.translate; break;
     case P::Rotate: d.rotate = s.rotate; break;
     case P::Scale: d.scale = s.scale; break;
-    case P::TransformOrigin: d.transformOriginX = s.transformOriginX, d.transformOriginY = s.transformOriginY; break;
+    case P::TransformOrigin:
+        d.transformOriginX = s.transformOriginX, d.transformOriginY = s.transformOriginY;
+#if WEBKIT_WITH_TRANSFORMS_3D
+        d.transformOriginZ = s.transformOriginZ;
+        break;
+    case P::Perspective: d.perspective = s.perspective; break;
+    case P::PerspectiveOrigin: d.perspectiveOriginX = s.perspectiveOriginX, d.perspectiveOriginY = s.perspectiveOriginY; break;
+    case P::TransformStyle: d.preserve3d = s.preserve3d; break;
+    case P::BackfaceVisibility: d.backfaceHidden = s.backfaceHidden;
+#endif
+        break;
     case P::BorderCollapse: d.borderCollapse = s.borderCollapse; break;
     case P::BorderSpacing: d.borderSpacingH = s.borderSpacingH, d.borderSpacingV = s.borderSpacingV; break;
     case P::TableLayout: d.tableLayoutFixed = s.tableLayoutFixed; break;
@@ -3092,7 +3414,16 @@ void copyProperty(PropertyId id, ComputedStyle& d, const ComputedStyle& s, mem::
 #else
     case P::Filter:
 #endif
+#if WEBKIT_WITH_CLIP_PATH
+        d.hasFilterOrClip = d.hasFilterOrClip || s.hasFilterOrClip;
+        break;
+    case P::ClipPath:
+        d.clipPath = s.clipPath;
+        d.hasFilterOrClip = d.hasFilterOrClip || s.clipPath;
+        break;
+#else
     case P::ClipPath: d.hasFilterOrClip = s.hasFilterOrClip; break;
+#endif
     case P::Clip: d.clipEmpty = s.clipEmpty; break;
     case P::Appearance:
         d.appearanceNone = s.appearanceNone;
@@ -5309,6 +5640,9 @@ bool sameLayout(const ComputedStyle& before, const ComputedStyle& now)
     t.svg = a.svg;
     t.vars = a.vars;
     t.opacity = a.opacity;
+#if WEBKIT_WITH_CLIP_PATH
+    t.clipPath = a.clipPath;
+#endif
 #if WEBKIT_WITH_FILTERS
     t.filter = a.filter;
     t.backdropFilter = a.backdropFilter;
@@ -5344,6 +5678,14 @@ bool sameLayout(const ComputedStyle& before, const ComputedStyle& now)
         t.scale = a.scale;
         t.transformOriginX = a.transformOriginX;
         t.transformOriginY = a.transformOriginY;
+#if WEBKIT_WITH_TRANSFORMS_3D
+        t.transformOriginZ = a.transformOriginZ;
+        t.perspective = a.perspective;
+        t.perspectiveOriginX = a.perspectiveOriginX;
+        t.perspectiveOriginY = a.perspectiveOriginY;
+        t.preserve3d = a.preserve3d;
+        t.backfaceHidden = a.backfaceHidden;
+#endif
     }
     t.animationName = a.animationName;
     t.animationFillMode = a.animationFillMode;
@@ -5487,6 +5829,20 @@ const char* alignText(Align a)
 
 std::string transformText(const Transform& t, float width, float height)
 {
+#if WEBKIT_WITH_TRANSFORMS_3D
+    // (1e-6: the rest of a cosine of 90 degrees.)
+    Matrix4 full = t.matrix4(width, height);
+    for (float& v : full.m)
+        v = float(std::round(v * 1e6) / 1e6);
+    Transform rounded;
+    rounded.full = full;
+    if (rounded.deep()) {
+        std::string text = "matrix3d(";
+        for (int i = 0; i < 16; ++i)
+            text += (i ? ", " : "") + formatNumber(full.m[i]);
+        return text + ")";
+    }
+#endif
     float m[6];
     t.matrix(width, height, 0, 0, m);
     std::string out = "matrix(";
@@ -5725,13 +6081,37 @@ std::string computedValue(const ComputedStyle& s, std::string_view property)
                                  : "calc(" + formatNumber(fraction * 100) + "% + " + px(fixed) + ")";
         };
         const Transform& t = *s.translate;
+#if WEBKIT_WITH_TRANSFORMS_3D
+        if (t.full.m[14] != 0)
+            return text(t.e, t.ew) + " " + text(t.f, t.fh) + " " + px(t.full.m[14]);
+#endif
         return text(t.e, t.ew) + (t.f != 0 || t.fh != 0 ? " " + text(t.f, t.fh) : std::string());
     }
     case P::Rotate:
+#if WEBKIT_WITH_TRANSFORMS_3D
+        if (s.rotate && s.rotate->opCount == 1 && (s.rotate->ops[0].v[1] != 0 || s.rotate->ops[0].v[2] != 0)) {
+            const float* v = s.rotate->ops[0].v;
+            const std::string turn = formatNumber(std::round(v[0] * 180 / M_PI * 1e4) / 1e4) + "deg";
+            return (v[2] == 0 && v[3] == 0 ? "x" : v[1] == 0 && v[3] == 0 ? "y" : formatNumber(v[1]) + " " + formatNumber(v[2]) + " " + formatNumber(v[3])) + " " + turn;
+        }
+#endif
         return s.rotate ? formatNumber(std::round(std::atan2(s.rotate->b, s.rotate->a) * 180 / M_PI * 1e4) / 1e4) + "deg" : "none";
     case P::Scale:
+#if WEBKIT_WITH_TRANSFORMS_3D
+        if (s.scale && s.scale->full.m[10] != 1)
+            return formatNumber(s.scale->a) + " " + formatNumber(s.scale->d) + " " + formatNumber(s.scale->full.m[10]);
+#endif
         return s.scale ? formatNumber(s.scale->a) + (s.scale->d != s.scale->a ? " " + formatNumber(s.scale->d) : std::string()) : "none";
+#if WEBKIT_WITH_TRANSFORMS_3D
+    case P::TransformOrigin:
+        return lengthText(s.transformOriginX) + " " + lengthText(s.transformOriginY) + (s.transformOriginZ != 0 ? " " + px(s.transformOriginZ) : std::string());
+    case P::Perspective: return s.perspective < 0 ? "none" : px(s.perspective);
+    case P::PerspectiveOrigin: return lengthText(s.perspectiveOriginX) + " " + lengthText(s.perspectiveOriginY);
+    case P::TransformStyle: return s.preserve3d ? "preserve-3d" : "flat";
+    case P::BackfaceVisibility: return s.backfaceHidden ? "hidden" : "visible";
+#else
     case P::TransformOrigin: return lengthText(s.transformOriginX) + " " + lengthText(s.transformOriginY);
+#endif
     case P::Direction: return s.rtl ? "rtl" : "ltr";
     case P::ListStyleType: {
         static const char* n[] = {"none", "disc", "circle", "square", "decimal", "decimal-leading-zero", "lower-alpha",
@@ -5807,6 +6187,53 @@ std::string shadowText(const Shadow* list)
     return out.empty() ? "none" : out;
 }
 
+#if WEBKIT_WITH_CLIP_PATH
+std::string clipText(const ClipShape* shape)
+{
+    if (!shape)
+        return "none";
+    static const char* const kAreas[] = {"border-box", "padding-box", "content-box", "margin-box"};
+    const Length* v = shape->lengths;
+    // The fewest of the four values of the sides or the corners.
+    const auto four = [](const Length* l) {
+        std::string t[4];
+        for (int i = 0; i < 4; ++i)
+            t[i] = lengthText(l[i]);
+        const int n = t[3] != t[1] ? 4 : t[2] != t[0] ? 3 : t[1] != t[0] ? 2 : 1;
+        std::string out = t[0];
+        for (int i = 1; i < n; ++i)
+            out += " " + t[i];
+        return out;
+    };
+    const auto radius = [](const Length& l) { return l.kind == Length::Auto ? std::string("closest-side") : l.kind == Length::None ? std::string("farthest-side") : lengthText(l); };
+    std::string out;
+    switch (shape->type) {
+    case ClipShape::Box: return kAreas[shape->area];
+    case ClipShape::Url: return "url(\"#" + std::string(shape->text) + "\")";
+    case ClipShape::Inset: {
+        out = "inset(" + four(v);
+        const std::string h = four(v + 4), vertical = four(v + 8);
+        if (h != "0px" || vertical != "0px")
+            out += " round " + h + (vertical != h ? " / " + vertical : "");
+        break;
+    }
+    case ClipShape::Circle:
+        out = "circle(" + (v[0].kind == Length::Auto ? "" : radius(v[0]) + " ") + "at " + lengthText(v[1]) + " " + lengthText(v[2]);
+        break;
+    case ClipShape::Ellipse:
+        out = "ellipse(" + (v[0].kind == Length::Auto && v[1].kind == Length::Auto ? "" : radius(v[0]) + " " + radius(v[1]) + " ") + "at " + lengthText(v[2]) + " " + lengthText(v[3]);
+        break;
+    case ClipShape::Polygon:
+        out = shape->evenOdd ? "polygon(evenodd" : "polygon(";
+        for (int i = 0; i + 1 < shape->count; i += 2)
+            out += (i || shape->evenOdd ? ", " : "") + lengthText(v[i]) + " " + lengthText(v[i + 1]);
+        break;
+    case ClipShape::Path: out = std::string(shape->evenOdd ? "path(evenodd, \"" : "path(\"") + shape->text + "\""; break;
+    }
+    return out + ")" + (shape->area == ClipShape::BorderBox ? "" : std::string(" ") + kAreas[shape->area]);
+}
+#endif
+
 #if WEBKIT_WITH_FILTERS
 std::string filterText(const FilterStyle* list)
 {
@@ -5853,7 +6280,10 @@ std::string tracksText(const GridTrackList* list)
 const std::vector<std::pair<std::string_view, std::string_view>>& unusedInitials()
 {
     static const std::vector<std::pair<std::string_view, std::string_view>> table = {
-        {"will-change", "auto"}, {"backface-visibility", "visible"}, {"perspective", "none"}, {"perspective-origin", "50% 50%"},
+        {"will-change", "auto"},
+#if !WEBKIT_WITH_TRANSFORMS_3D
+        {"backface-visibility", "visible"}, {"perspective", "none"}, {"perspective-origin", "50% 50%"}, {"transform-style", "flat"},
+#endif
 #if !WEBKIT_WITH_FILTERS || defined(__APPLE__)
         {"backdrop-filter", "none"},
 #endif
@@ -5862,7 +6292,7 @@ const std::vector<std::pair<std::string_view, std::string_view>>& unusedInitials
         {"touch-action", "auto"}, {"writing-mode", "horizontal-tb"},         {"font-variation-settings", "normal"}, {"font-variant-numeric", "normal"},
         {"font-variant-ligatures", "normal"}, {"font-variant-caps", "normal"}, {"font-stretch", "100%"},
         {"text-underline-offset", "auto"}, {"text-underline-position", "auto"},
-        {"text-decoration-thickness", "auto"}, {"text-decoration-skip-ink", "auto"}, {"zoom", "1"}, {"transform-style", "flat"},
+        {"text-decoration-thickness", "auto"}, {"text-decoration-skip-ink", "auto"}, {"zoom", "1"},
         {"transform-box", "view-box"}, {"empty-cells", "show"}, {"scrollbar-gutter", "auto"},
         {"scrollbar-color", "auto"}, {"scroll-margin-top", "0px"}, {"scroll-margin-right", "0px"}, {"scroll-margin-bottom", "0px"},
         {"scroll-margin-left", "0px"}, {"scroll-padding-top", "auto"}, {"scroll-padding-right", "auto"},
@@ -5901,7 +6331,12 @@ std::vector<std::string_view> computedOnlyNames()
 
 std::string transformOriginText(const ComputedStyle& s, float width, float height)
 {
-    return px(s.transformOriginX.resolve(width, 0)) + " " + px(s.transformOriginY.resolve(height, 0));
+    std::string out = px(s.transformOriginX.resolve(width, 0)) + " " + px(s.transformOriginY.resolve(height, 0));
+#if WEBKIT_WITH_TRANSFORMS_3D
+    if (s.transformOriginZ != 0)
+        out += " " + px(s.transformOriginZ);
+#endif
+    return out;
 }
 
 std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::string_view property)
@@ -6077,6 +6512,9 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
             out += (i ? ", " : "") + px(s.svg->dashes[i]);
         return out.empty() ? "none" : out;
     }
+#if WEBKIT_WITH_CLIP_PATH
+    case P::ClipPath: return clipText(s.clipPath);
+#endif
 #if WEBKIT_WITH_FILTERS
     case P::Filter: return filterText(s.filter);
 #if !defined(__APPLE__)
@@ -6085,7 +6523,9 @@ std::string otherComputedValue(const ComputedStyle& s, PropertyId id, std::strin
 #else
     case P::Filter:
 #endif
+#if !WEBKIT_WITH_CLIP_PATH
     case P::ClipPath:
+#endif
     case P::Resize:
     case P::Contain:
     case P::CounterReset: return s.counterReset ? s.counterReset : "none";

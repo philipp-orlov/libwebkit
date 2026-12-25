@@ -731,9 +731,52 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
         mainLoop.post([finish, r = localResponse(request.url)]() mutable { finish(std::move(r)); });
         return id;
     }
-    fetcher_->fetch(id, toFetch(std::move(request), userAgent_), [&mainLoop, finish](FetchResponse&& f) {
-        mainLoop.post([finish, r = fromFetch(std::move(f))]() mutable { finish(std::move(r)); });
-    });
+    const auto fetch = [this, &mainLoop, finish, id](ResourceRequest&& rq) {
+        fetcher_->fetch(id, toFetch(std::move(rq), userAgent_), [&mainLoop, finish](FetchResponse&& f) {
+            mainLoop.post([finish, r = fromFetch(std::move(f))]() mutable { finish(std::move(r)); });
+        });
+    };
+#if WEBKIT_WITH_SERVICE_WORKERS
+    if (request.url.isHttp() && !request.skipServiceWorker) {
+        const auto kept = std::make_shared<ResourceRequest>(std::move(request));
+#if WEBKIT_WITH_EVENT_STREAMS
+        const auto network = [pending, streams, id, kept, fetch] {
+#else
+        const auto network = [pending, id, kept, fetch] {
+#endif
+            const auto it = pending->find(id);
+            if (it == pending->end())
+                return;  // (canceled)
+            if (kept->declined) {
+                pending->erase(it);
+#if WEBKIT_WITH_EVENT_STREAMS
+                streams->erase(id);
+#endif
+                kept->declined();
+            } else {
+                fetch(std::move(*kept));
+            }
+        };
+        if (intercept_ && intercept_(kept, [alive, network, finish](ResourceResponse* r) {
+                if (!*alive)
+                    return;
+                if (r)
+                    finish(std::move(*r));
+                else
+                    network();
+            }))
+            return id;
+        if (kept->declined)
+            mainLoop.post([alive, network] {
+                if (*alive)
+                    network();
+            });
+        else
+            fetch(std::move(*kept));
+        return id;
+    }
+#endif
+    fetch(std::move(request));
     return id;
 }
 

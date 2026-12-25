@@ -17,6 +17,7 @@ struct ImageResource
     std::shared_ptr<platform::Image> image;
     bool loading = false;
     bool failed = false;
+    bool foreign = false;  ///< of another origin, which does not let this one read it: a canvas with it gives no pixels
 };
 
 }  // namespace webkit

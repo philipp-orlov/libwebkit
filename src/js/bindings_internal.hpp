@@ -12,10 +12,25 @@
 #include "dom/document.hpp"
 #include "dom/event.hpp"
 #include "js/bindings.hpp"
+#if WEBKIT_WITH_SERVICE_WORKERS
+#include "js/service_worker_views.hpp"
+#endif
 
 namespace webkit {
 
+namespace platform {
+class Image;
+}
 struct Canvas2D;
+#if WEBKIT_WITH_WEB_AUDIO
+struct SoundContext;
+namespace audio {
+struct GraphEvent;
+}
+#endif
+#if WEBKIT_WITH_WEBGL
+struct WebGLContext;
+#endif
 
 using script::CallInfo;
 using script::Value;
@@ -96,6 +111,11 @@ struct Message
 std::shared_ptr<Message> takeMessage(script::CallInfo& c, int first);
 /// The buffers of a message in the context that receives it.
 script::Value buffersIn(script::Context& ctx, Message& m);
+#if WEBKIT_WITH_SERVICE_WORKERS
+class ServiceWorkerHost;
+/// importScripts in a service worker: the script that the registration keeps; empty when there is none.
+std::optional<std::string> importForServiceWorker(ServiceWorkerHost& worker, const std::string& url);
+#endif
 
 /// The script context of a document and of the frames of its origin under it. Each document has a realm in it: a
 /// global object and built-in objects of its own.
@@ -331,8 +351,64 @@ struct Bindings::Impl
     Value clipboardHook;  ///< of selection.js: the event of a clipboard command
     Value editHook;       ///< of editing.js: what a key or a command does to the content
 #endif
-#if WEBKIT_WITH_EVENT_STREAMS
+#if WEBKIT_WITH_EVENT_STREAMS || WEBKIT_WITH_SERVICE_WORKERS
     std::unordered_map<std::uint64_t, std::uint64_t> followingLoads;  ///< the load of a preflight → the load after it
+#endif
+#if WEBKIT_WITH_SERVICE_WORKERS
+    void nativesOfServiceWorkers();  ///< before the prelude, which gives them its tools
+    void installServiceWorkers();
+    Value serviceWorkerHook;  ///< of service_worker.js: the events
+    Value serviceWorkerView(const ServiceWorkerView* view);
+    Value serviceWorkerView(const ServiceWorkerView::Worker& worker);
+    Value serviceWorkerClient(const ServiceWorkerClient& client);
+    Value opaqueResponse(std::shared_ptr<ResourceResponse> response);
+#endif
+#if WEBKIT_WITH_WEB_AUDIO
+    void installWebAudio();
+    std::vector<float> callScript(SoundContext& context, int node, double time, const std::vector<float>& input);
+    void soundEvent(SoundContext& context, audio::GraphEvent& event);
+    void soundChanged();
+    void stopSounds();
+    std::vector<std::weak_ptr<SoundContext>> sounds;
+    std::unordered_map<std::uint64_t, Value> decodes;  ///< the functions that wait for decodeAudioData
+    std::uint64_t lastDecode = 0;
+    int lastSound = 0;
+    Value audioHook;  ///< of web_audio.js
+#endif
+#if WEBKIT_WITH_GEOLOCATION || WEBKIT_WITH_NOTIFICATIONS
+    std::unordered_map<std::uint64_t, Value> serviceCalls;  ///< the functions that hear of a place or a notification
+    std::uint64_t newServiceCall(const Value& function);
+    /// Calls the function with the values, in a later task, from any thread; the last time with `end`.
+    std::function<void(std::function<std::vector<Value>()> values, bool end)> serviceCaller(std::uint64_t id);
+#endif
+#if WEBKIT_WITH_GEOLOCATION
+    void installGeolocation();
+    void stopWatches();
+    std::unordered_map<std::uint64_t, std::shared_ptr<Geolocation>> watches;
+#endif
+#if WEBKIT_WITH_NOTIFICATIONS
+    void installNotifications();
+#endif
+#if WEBKIT_WITH_SHARED_WORKERS
+    void nativesOfSharedWorkers();  ///< before the prelude, which gives them its tools
+    void installSharedWorkers();
+    void leaveSharedWorkers();
+    Value sharedWorkerHook;  ///< of shared_worker.js, in a worker
+    Impl* sharedOwner = nullptr;  ///< that of the top page, which has the shared workers of this page
+    std::shared_ptr<bool> sharedOwnerAlive;
+#endif
+#if WEBKIT_WITH_MEDIA_CAPTURE
+    void installMediaStream();
+    Value streamTools;  ///< of media_stream.js, for the other scripts
+    std::unordered_map<std::uint64_t, Value> streamCalls;  ///< the functions that wait for a device
+    std::uint64_t lastStreamCall = 0;
+#endif
+#if WEBKIT_WITH_WEBRTC
+    void installWebRtc();
+    void closePeers();
+    struct ScriptPeer;
+    std::unordered_map<std::uint64_t, std::shared_ptr<ScriptPeer>> peers;
+    std::uint64_t lastPeer = 0;
 #endif
 #if WEBKIT_WITH_MEDIA_SOURCE
     void installMediaSource();
@@ -359,6 +435,7 @@ struct Bindings::Impl
     };
     std::unordered_map<int, std::unique_ptr<Worker, WorkerDeleter>> workers;
     int nextWorker = 0;
+    void load(Worker& worker, const char* destination);
 
     // Canvases that drew since the last paint: their pictures are taken before it (Bindings::updateCanvases).
     std::vector<Canvas2D*> dirtyCanvases;
@@ -366,6 +443,24 @@ struct Bindings::Impl
     /// Every 2D context, to let go of the script values they hold before the context goes.
     std::vector<Canvas2D*> canvases;
     void releaseCanvases();
+    /// The picture of an image source (an image, a canvas, a video). `ok` is false for a value that is none.
+    std::shared_ptr<platform::Image> canvasImage(const Value& v, bool& ok);
+    bool foreignImage = false;  ///< the last result of canvasImage has pixels that the page must not read
+    std::map<const Node*, std::pair<Value, int>> held;  ///< see Bindings::hold
+#if WEBKIT_WITH_WEBGL
+    // WebGL (bindings_webgl.cpp).
+    void installWebGL();
+    void makeWebGL();  ///< the interfaces, at their first use
+    Value webglContext(Element& canvas, Value wrapper, const std::string& type, const Value& options);
+    WebGLContext* webglOf(Element& canvas);
+    std::shared_ptr<platform::Image> webglPicture(WebGLContext& context);
+    void webglResized(WebGLContext& context);
+    void updateWebGL();
+    bool webglMade = false;
+    std::vector<Value> webglProtos;
+    Value webglContextProto[2], webglLocationProto, webglInfoProto, webglPrecisionProto, webglHidden, webglArrays[3];
+    std::vector<WebGLContext*> webgls;
+#endif
 
     // Timers.
     void timerFired(int id);

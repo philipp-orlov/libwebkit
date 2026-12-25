@@ -492,7 +492,7 @@ SelectionPoint Page::caretFromPoint(float x, float y)
     Place p;
     for (const LayoutBox* scope : {near, scopeOf(host, layoutResult.root)}) {
         const Leaves leaves(scope, host != nullptr, platform_);
-        if (leaves.nearest(x + pageScrollX, y + pageScrollY, p))
+        if (leaves.nearest(hit.x, hit.y, p))
             return leaves.point(p);
         if (host && scope && scope->element && host->contains(scope->element))
             return SelectionPoint{scope->element, 0};  // (an empty block)

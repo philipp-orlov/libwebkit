@@ -1948,13 +1948,14 @@ int main()
         // backend first; a page reads the items of the backend, and each change goes there; document.cookie too.
         struct Memory final : StorageBackend
         {
-            std::map<std::string, Items> areas[2];
+            std::map<std::string, Items> areas[4];  ///< by Area
             std::vector<std::string> log;
             std::string cookieLine;
             bool keepsCookies = false;
             Items load(Area area, const std::string& key) override
             {
-                log.push_back("load " + key);
+                if (area == Area::LocalStorage)
+                    log.push_back("load " + key);
                 return areas[int(area)][key];
             }
             void set(Area area, const std::string& key, const std::string& name, const std::string* value) override
@@ -2207,15 +2208,31 @@ int main()
         Delegate d;
         view.navigationDelegate = &d;
         loadAndWait(view, d, [&] { view.load(URLRequest(base + "/csp")); });
+        // (Each option adds its own names.)
+        std::string place, devices, classes;
+#if WEBKIT_WITH_WEBRTC && defined(_WIN32)
+        classes += ",RTCPeerConnection,webkitRTCPeerConnection";
+#endif
+#if WEBKIT_WITH_NOTIFICATIONS
+        classes += ",Notification";
+#endif
+#if WEBKIT_WITH_MEDIA_CAPTURE && defined(_WIN32)
+        devices = "mediaDevices,";
+        classes += ",MediaDevices";
+#endif
+#if WEBKIT_WITH_GEOLOCATION && defined(_WIN32)
+        place = "geolocation,";
+        classes += ",Geolocation";
+#endif
         CHECK_EQ(eval(view, "[...new Set([...Object.getOwnPropertyNames(navigator), ...Object.getOwnPropertyNames(Object.getPrototypeOf(navigator))])]"
                             ".filter((n) => n !== 'constructor' && n !== '__proto__' && !(n in Object.prototype)).sort().join()"),
-                 std::string("\"appCodeName,appName,appVersion,canShare,clipboard,cookieEnabled,doNotTrack,getGamepads,globalPrivacyControl,"
-                             "hardwareConcurrency,javaEnabled,language,languages,maxTouchPoints,mimeTypes,onLine,pdfViewerEnabled,permissions,"
-                             "platform,plugins,product,productSub,registerProtocolHandler,sendBeacon,serviceWorker,share,storage,"
-                             "userActivation,userAgent,vendor,vendorSub,vibrate,webdriver\""));
-        CHECK_EQ(eval(view, "['RTCPeerConnection', 'webkitRTCPeerConnection', 'Notification', 'BatteryManager', 'NetworkInformation', 'Bluetooth', 'USB',"
-                            " 'MediaDevices', 'Geolocation'].filter((n) => n in window).join()"),
-                 std::string("\"\""));
+                 "\"appCodeName,appName,appVersion,canShare,clipboard,cookieEnabled,doNotTrack," + place + "getGamepads,globalPrivacyControl,"
+                 "hardwareConcurrency,javaEnabled,language,languages,maxTouchPoints," + devices + "mimeTypes,onLine,pdfViewerEnabled,permissions,"
+                 "platform,plugins,product,productSub,registerProtocolHandler,sendBeacon,serviceWorker,share,storage,"
+                 "userActivation,userAgent,vendor,vendorSub,vibrate,webdriver\"");
+        CHECK_EQ(eval(view, "['', 'RTCPeerConnection', 'webkitRTCPeerConnection', 'Notification', 'BatteryManager', 'NetworkInformation', 'Bluetooth', 'USB',"
+                            " 'MediaDevices', 'Geolocation'].filter((n) => !n || n in window).join()"),
+                 "\"" + classes + "\"");
         CHECK(eval(view, "navigator.hardwareConcurrency <= 8") == "true");
     }
     {

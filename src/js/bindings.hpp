@@ -20,6 +20,12 @@
 
 #include "base/url.hpp"
 #include "dom/event.hpp"
+#if WEBKIT_WITH_MEDIA_CAPTURE
+#include <optional>
+
+#include "media/stream.hpp"
+#include "webkit/webkit.hpp"
+#endif
 
 namespace webkit {
 
@@ -51,6 +57,10 @@ enum class ConsoleLevel : std::uint8_t
 class Bindings;
 struct Message;
 struct WebFile;
+#if WEBKIT_WITH_SERVICE_WORKERS
+class ServiceWorkers;
+class ServiceWorkerHost;
+#endif
 
 /// The state of a <video> or an <audio> element, as HTMLMediaElement shows it.
 struct MediaInfo
@@ -167,6 +177,47 @@ public:
         (void)url;
         return nullptr;
     }
+#endif
+#if WEBKIT_WITH_SERVICE_WORKERS
+    /// The Cache API: the records of an origin, and a change of one (null: it is gone).
+    virtual std::vector<std::pair<std::string, std::string>>& caches(const std::string& /*origin*/)
+    {
+        static std::vector<std::pair<std::string, std::string>> none;
+        return none;
+    }
+    virtual void cacheChanged(const std::string& /*origin*/, const std::string& /*name*/, const std::string* /*value*/) {}
+    /// The service workers of the tab, for a page and for a service worker; `serviceWorker`: the host is one itself.
+    virtual ServiceWorkers* serviceWorkers() { return nullptr; }
+    virtual ServiceWorkerHost* serviceWorker() { return nullptr; }
+#endif
+#if WEBKIT_WITH_GEOLOCATION
+    /// Null: this document may not use it.
+    virtual std::shared_ptr<Geolocation> geolocation() { return nullptr; }
+#endif
+#if WEBKIT_WITH_NOTIFICATIONS
+    virtual std::shared_ptr<Notifications> notifications() { return nullptr; }
+    /// The user clicked or typed in the last seconds.
+    virtual bool userGesture() { return false; }
+#endif
+#if WEBKIT_WITH_SHARED_WORKERS
+    /// Those of the top page: the shared workers of the view are there.
+    virtual Bindings* topBindings() { return nullptr; }
+#endif
+#if WEBKIT_WITH_MEDIA_CAPTURE
+    /// The cameras and the microphones; null: this document may not use these two.
+    virtual std::shared_ptr<MediaCapture> mediaCapture(bool /*camera*/, bool /*microphone*/) { return nullptr; }
+    /// The tracks that a media element plays (srcObject); none: it plays its src.
+    virtual void mediaSetStream(Element&, std::optional<media::Tracks>) {}
+#endif
+#if WEBKIT_WITH_WEBRTC
+    /// The network of peer connections; null: the document has none.
+    virtual std::shared_ptr<DatagramNetwork> datagramNetwork() { return nullptr; }
+#endif
+#if WEBKIT_WITH_WEB_AUDIO
+    /// The user has clicked or typed in the page: it may play sound.
+    virtual bool userActive() { return true; }
+    /// The script plays sound with Web Audio, or does not any more.
+    virtual void scriptSound(bool on) { (void)on; }
 #endif
 
     // The Fullscreen API. requestFullscreen: false when it is not allowed (no click of the user, a frame without
@@ -338,6 +389,10 @@ public:
     void animationFrame(double timestamp);
     /// Give each canvas that drew its new picture (the image of its element), for the paint.
     void updateCanvases();
+    /// An element with a load or a play under way keeps its object of the page, with its listeners, also when no script
+    /// and no document has it: one release for each hold.
+    void hold(Element& element);
+    void release(Element& element);
     void runMicrotasks();
 
     // The tree changed: wrappers follow their nodes; mutation observers hear of it.

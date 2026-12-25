@@ -67,6 +67,7 @@ struct HitResult
     Node* textNode = nullptr;
     std::uint32_t textOffset = 0;
     float localX = 0, localY = 0;  ///< the point in the box's border box
+    float x = 0, y = 0;            ///< the point on the page as layout placed the box (without the transforms)
 };
 
 /// The deepest box at (x, y) in page coordinates (scroll included by the caller).
@@ -83,6 +84,15 @@ struct Rect
 bool elementRect(const Element& element, Rect& out, bool transformed = false);
 /// The rectangles of an element's boxes (getClientRects).
 void elementRects(const Element& element, std::vector<Rect>& out, bool transformed = false);
+/// The nearest box above that is of an element.
+const LayoutBox* holderOf(const LayoutBox* box);
+/// The box is in one space with the box above it (transform-style: preserve-3d).
+bool inSpaceOfHolder(const LayoutBox* box);
+/// The transform of a box whose border box is at (x, y), with the perspective of the box above it.
+Matrix4 placedMatrix(const LayoutBox* box, float x, float y);
+/// The point of the page (as the user sees it) as a point where layout placed the box. False: no point of the box is
+/// there.
+bool localPoint(const LayoutBox* box, float& x, float& y);
 /// A rectangle on the page, which is in the box of the element, as the transforms of the element and of the boxes
 /// around it show it.
 void applyElementTransforms(const Element& element, Rect& rect);
@@ -157,6 +167,10 @@ void resolveBoxModel(LayoutContext& ctx, LayoutBox* box, float containingWidth);
 void computeWidth(LayoutContext& ctx, LayoutBox* box, const Space& space);
 /// In a parent with text-align: -webkit-center, center an in-flow block whose margins are not auto.
 void centerInAlignedParent(LayoutBox* box, float available);
+#if WEBKIT_WITH_CLIP_PATH
+/// The clip-path of the box, whose border box is at x, y: a ClipPath item at the end of `out`. False: nothing clips.
+bool clipPathOf(const LayoutBox* box, float x, float y, DisplayList& out);
+#endif
 float clampHeight(const LayoutBox* box, float borderBoxHeight, float containingHeight);
 /// The used border-box height from the style, or -1 for auto.
 float specifiedHeight(const LayoutBox* box, float containingHeight);

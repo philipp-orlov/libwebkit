@@ -14,6 +14,7 @@
 #include "base/string.hpp"
 #include "dom/selector_query.hpp"
 #include "net/cookies.hpp"
+#include "net/cors.hpp"
 #include "net/blocklist.hpp"
 #include "page/fingerprint.hpp"
 #include "net/mixed_content.hpp"
@@ -21,6 +22,9 @@
 #include "net/tracking_params.hpp"
 #include "page/csp.hpp"
 #include "page/download.hpp"
+#if WEBKIT_WITH_SERVICE_WORKERS
+#include "page/service_worker.hpp"
+#endif
 #include "paint/painter.hpp"
 #include "style/resolver.hpp"
 #include "svg/svg.hpp"
@@ -240,6 +244,11 @@ Page::Page(WebView& view, const WebViewConfiguration& configuration, Page* paren
 #endif
         loader_.setFetcher(std::move(fetcher));
     }
+#if WEBKIT_WITH_SERVICE_WORKERS
+    loader_.setIntercept([this](const std::shared_ptr<ResourceRequest>& rq, std::function<void(ResourceResponse*)> answer) {
+        return serviceWorkers()->intercept(*this, rq, std::move(answer));
+    });
+#endif
     if (config_.blockTrackers) {
         // The frames use the list of the top page; the bundled list lives as long as the program.
         trackers_ = parent ? parent->trackers_
@@ -271,6 +280,9 @@ Page::~Page()
     if (provisional_)
         loader_.cancel(provisional_);
     tearDown();
+#if WEBKIT_WITH_SERVICE_WORKERS
+    serviceWorkers_.reset();
+#endif
 }
 
 std::string Page::userAgent()
@@ -713,6 +725,7 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
                   NavigationType type, const URLRequest& request)
 {
     tearDown();
+    scriptSound_ = false;
     updatePlayingAudio();  // (the players of the last document are gone)
     fullscreen_ = nullptr;
     if (!parent_)
@@ -768,6 +781,13 @@ void Page::commit(const Url& url, const std::string& html, const std::string& mi
     deferredWaiting_ = false;
     inlineModules_ = 0;
     ++epoch_;
+#if WEBKIT_WITH_SERVICE_WORKERS
+    controller_ = url.isHttp() ? serviceWorkers()->match(ServiceWorkers::keyOf(*this, url), url) : parent_ ? parent_->controller_ : nullptr;
+    if (controller_ && !controller_->active)
+        controller_ = nullptr;
+    if (controller_)
+        serviceWorkers()->softUpdate(controller_);
+#endif
     bindings_ = std::make_unique<Bindings>(*this, config_.userContentController->handlerNames());
     doc_->window = &bindings_->window();
     doc_->client = this;
@@ -1413,28 +1433,59 @@ void Page::loadFonts(const std::shared_ptr<css::StyleSheet>& sheet)
 
 std::shared_ptr<ImageResource> Page::image(const std::string& url, bool counts, const Element* from)
 {
-    auto it = images_.find(url);
+    // (An image with a crossorigin attribute asks its server for the right to read it.)
+    const Atom crossorigin = doc_->atoms().intern("crossorigin");
+    const bool shared = from && from->hasAttribute(crossorigin) && Url::parse(url).isHttp() && Url::parse(url).origin() != doc_->url.origin();
+    const std::string key = shared ? "cors " + url : url;
+    auto it = images_.find(key);
     if (it != images_.end())
         return it->second;
     auto resource = std::make_shared<ImageResource>();
     resource->url = url;
     resource->loading = true;
-    images_.emplace(url, resource);
+    images_.emplace(key, resource);
     std::weak_ptr<ImageResource> weak = resource;
-    loadResource(Url::parse(url), [this, weak](ResourceResponse&& r) {
+    HeaderList headers;
+    const bool credentials = shared && equalsIgnoringCase(from->attribute(crossorigin), "use-credentials");
+    if (shared)
+        headers.emplace_back("Origin", doc_->url.origin());
+    loadResource(Url::parse(url), [this, weak, shared, credentials](ResourceResponse&& r) {
         auto res = weak.lock();
         if (!res)
             return;
         res->loading = false;
-        if (r.ok()) {
+        const Url& last = r.url.valid ? r.url : Url::parse(res->url);  // (after the redirects)
+        const std::string origin = doc_->url.origin();
+#if WEBKIT_WITH_SERVICE_WORKERS
+        const bool other = r.fromWorker == ResourceResponse::FromWorker::Opaque ||
+                           (r.fromWorker == ResourceResponse::FromWorker::No && last.scheme != "data" && last.scheme != "blob" && last.scheme != "about" &&
+                            (last.origin() != origin || origin == "null"));
+        const bool allowed = !other || (r.fromWorker == ResourceResponse::FromWorker::No && shared && cors::checkResponse(r, origin, credentials).empty());
+#else
+        const bool other = last.scheme != "data" && last.scheme != "blob" && last.scheme != "about" && (last.origin() != origin || origin == "null");
+        const bool allowed = !other || (shared && cors::checkResponse(r, origin, credentials).empty());
+#endif
+        res->foreign = !allowed;
+        if (r.ok() && (allowed || !shared)) {
             res->image = svg::decodeImage(r.body, Url::parse(res->url));
             if (!res->image)
                 res->image = platform_.decodeImage(r.body);
         }
         res->failed = !res->image;
         imageArrived(res);
-    }, counts, "image", from);
+    }, counts, "image", from, std::move(headers));
     return resource;
+}
+
+void Page::holdElement(Element& element, bool on)
+{
+    // (An element in the document has its object as long as the document.)
+    if (!bindings_)
+        return;
+    if (on)
+        bindings_->hold(element);
+    else
+        bindings_->release(element);
 }
 
 void Page::loadImage(Element& img)
@@ -1488,9 +1539,13 @@ void Page::loadImage(Element& img)
             return;
         auto alive = alive_;
         const std::uint64_t gen = generation_;
+        holdElement(img, true);
         platform_.runLoop().post([this, alive, gen, keep] {
-            if (*alive && gen == generation_)
-                fireSimpleEvent(*keep, "error");
+            if (!*alive || gen != generation_)
+                return;
+            fireSimpleEvent(*keep, "error");
+            if (gen == generation_)
+                holdElement(*keep, false);
         });
         return;
     }
@@ -1503,13 +1558,18 @@ void Page::loadImage(Element& img)
     }
     if (resource->loading) {
         imageWaiters_.push_back(ImageWaiter{keep, resource});
+        holdElement(img, true);
     } else {
         auto alive = alive_;
         const std::uint64_t gen = generation_;
         const bool failed = resource->failed;
+        holdElement(img, true);
         platform_.runLoop().post([this, alive, gen, keep, failed] {
-            if (*alive && gen == generation_)
-                fireSimpleEvent(*keep, failed ? "error" : "load");
+            if (!*alive || gen != generation_)
+                return;
+            fireSimpleEvent(*keep, failed ? "error" : "load");
+            if (gen == generation_)
+                holdElement(*keep, false);
         });
     }
     ++layoutEpoch_;
@@ -1532,12 +1592,12 @@ void Page::imageArrived(const std::shared_ptr<ImageResource>& resource)
     invalidate();
     const std::uint64_t gen = generation_;
     for (const Ref<Element>& e : done) {
-        const ElementRare* r = e->rareIfExists();
-        if (!r || r->image != resource)
-            continue;  // (its source changed meanwhile)
-        fireSimpleEvent(*e, resource->failed ? "error" : "load");
+        // (A source that changed meanwhile has no event.)
+        if (const ElementRare* r = e->rareIfExists(); r && r->image == resource)
+            fireSimpleEvent(*e, resource->failed ? "error" : "load");
         if (gen != generation_)
             return;
+        holdElement(*e, false);
     }
 }
 
@@ -2026,6 +2086,28 @@ void Page::storageChanged(const std::string& origin, bool databases, const std::
 std::string Page::scriptCookies(const Url& url) { return store_->scriptCookies(url.href(), firstParty()); }
 
 void Page::setScriptCookie(const Url& url, std::string_view line) { store_->setScriptCookie(url.href(), firstParty(), std::string(line)); }
+
+#if WEBKIT_WITH_SERVICE_WORKERS
+ServiceWorkers* Page::serviceWorkers()
+{
+    Page& top = topPage();
+    if (!top.serviceWorkers_)
+        top.serviceWorkers_ = std::make_unique<ServiceWorkers>(top);
+    return top.serviceWorkers_.get();
+}
+
+std::vector<std::pair<std::string, std::string>>& Page::caches(const std::string& origin) { return store_->caches(storageKey(origin)); }
+
+void Page::cacheChanged(const std::string& origin, const std::string& name, const std::string* value)
+{
+    store_->storageChanged(StorageBackend::Area::Caches, storageKey(origin), &name, value);
+}
+
+ServiceWorkerClient Page::serviceWorkerClient() const
+{
+    return ServiceWorkerClient{ServiceWorkers::clientId(*this), doc_ ? doc_->url.href() : std::string(), !parent_, true, viewFocused_};
+}
+#endif
 
 std::string Page::firstParty()
 {
@@ -2840,7 +2922,10 @@ bool Page::pressThumb(float cx, float cy, Element* under)
             continue;
         const LayoutBox& b = *e->box;
         const ScrollThumbs t = scrollThumbs(b);
-        const float x = cx + pageScrollX - r.x, y = cy + pageScrollY - r.y;
+        float x = cx + pageScrollX, y = cy + pageScrollY;
+        if (!localPoint(&b, x, y))
+            continue;
+        x -= r.x, y -= r.y;
         if (take(t, x, y, e))
             return true;
         const float w = b.portWidth(), h = b.portHeight();
@@ -2877,15 +2962,16 @@ void Page::dragThumb(float cx, float cy)
     }
     Ref<Element> e = barOwner_;
     Rect rect;
-    if (!e || !e->box || !elementRect(*e, rect))
+    float px = cx + pageScrollX, py = cy + pageScrollY;
+    if (!e || !e->box || !elementRect(*e, rect) || !localPoint(e->box, px, py))
         return;
     const LayoutBox& b = *e->box;
     const ScrollThumbs t = scrollThumbs(b);
     ElementRare& r = e->rare();
     const float maxX = std::max(0.f, b.scrollWidth - b.portWidth());
     const float maxY = std::max(0.f, b.scrollHeight - b.portHeight());
-    const float x = thumbVertical_ ? r.scrollLeft : std::clamp(to(cx + pageScrollX - rect.x - b.border[3], t.travelX, maxX, t.startX), 0.f, maxX);
-    const float y = thumbVertical_ ? std::clamp(to(cy + pageScrollY - rect.y - b.border[0], t.travelY, maxY, t.startY), 0.f, maxY) : r.scrollTop;
+    const float x = thumbVertical_ ? r.scrollLeft : std::clamp(to(px - rect.x - b.border[3], t.travelX, maxX, t.startX), 0.f, maxX);
+    const float y = thumbVertical_ ? std::clamp(to(py - rect.y - b.border[0], t.travelY, maxY, t.startY), 0.f, maxY) : r.scrollTop;
     if (x == r.scrollLeft && y == r.scrollTop)
         return;
     r.scrollLeft = x;
@@ -3331,7 +3417,7 @@ void Page::dropFrames(bool all)
 bool Page::nearViewport(const Element& element)
 {
     Rect r;
-    if (!element.box || !elementRect(element, r))
+    if (!element.box || !elementRect(element, r, true))
         return false;
     const float w = viewportWidth(), h = viewportHeight();
     return r.y < pageScrollY + 2 * h && r.y + r.h > pageScrollY - h && r.x < pageScrollX + 2 * w && r.x + r.w > pageScrollX - w;

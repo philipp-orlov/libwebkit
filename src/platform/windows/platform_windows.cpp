@@ -497,7 +497,31 @@ ID2D1Bitmap1* WinImage::scaled(UINT32 w, UINT32 h)
     return scaled_.Get();
 }
 
-bool decodePixels(const std::string& data, int& width, int& height, int& frames, std::vector<std::uint8_t>& pixels)
+bool WinImage::straightPixels(std::vector<std::uint8_t>& rgba) const
+{
+    int w = 0, h = 0, count = 0;
+    return file_ && decodePixels(*file_, w, h, count, rgba, true) && w == width && h == height;
+}
+
+/// Turns pixels as the orientation of EXIF (2 to 8) says: the picture of a camera that was held another way.
+static void orient(std::vector<std::uint8_t>& pixels, UINT& w, UINT& h, UINT orientation)
+{
+    const UINT outW = orientation >= 5 ? h : w, outH = orientation >= 5 ? w : h;
+    std::vector<std::uint8_t> out(pixels.size());
+    for (UINT y = 0; y < outH; ++y)
+        for (UINT x = 0; x < outW; ++x) {
+            UINT fromX = orientation >= 5 ? y : x, fromY = orientation >= 5 ? x : y;
+            if (orientation == 2 || orientation == 3 || orientation == 7 || orientation == 8)
+                fromX = w - 1 - fromX;
+            if (orientation == 3 || orientation == 4 || orientation == 6 || orientation == 7)
+                fromY = h - 1 - fromY;
+            std::memcpy(&out[(std::size_t(y) * outW + x) * 4], &pixels[(std::size_t(fromY) * w + fromX) * 4], 4);
+        }
+    pixels.swap(out);
+    w = outW, h = outH;
+}
+
+bool decodePixels(const std::string& data, int& width, int& height, int& frames, std::vector<std::uint8_t>& pixels, bool straight)
 {
     IWICImagingFactory* wic = graphics().wic.Get();
     if (!wic || data.empty() || data.size() > 0xFFFFFFFFu)
@@ -515,7 +539,7 @@ bool decodePixels(const std::string& data, int& width, int& height, int& frames,
         return false;
     ComPtr<IWICFormatConverter> converter;
     if (FAILED(wic->CreateFormatConverter(converter.GetAddressOf())) ||
-        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+        FAILED(converter->Initialize(frame.Get(), straight ? GUID_WICPixelFormat32bppRGBA : GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
         return false;
     UINT w = 0, h = 0;
     if (FAILED(converter->GetSize(&w, &h)) || w == 0 || h == 0 || std::uint64_t(w) * h > (std::uint64_t(1) << 28))
@@ -554,6 +578,14 @@ bool decodePixels(const std::string& data, int& width, int& height, int& frames,
                                              pixels.data() + (std::size_t(top) * pw + left) * 4)))
                 return false;
         }
+    }
+    ComPtr<IWICMetadataQueryReader> metadata;
+    if (SUCCEEDED(frame->GetMetadataQueryReader(metadata.GetAddressOf()))) {
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        if (SUCCEEDED(metadata->GetMetadataByName(L"System.Photo.Orientation", &v)) && v.vt == VT_UI2 && v.uiVal >= 2 && v.uiVal <= 8)
+            orient(pixels, pw, ph, v.uiVal);
+        PropVariantClear(&v);
     }
     width = int(pw);
     height = int(ph);
@@ -1195,6 +1227,30 @@ public:
     bool scrollbarsAlwaysShow() override { return true; }
 
     std::unique_ptr<Canvas> createCanvas(int width, int height) override { return win::createCanvas(width, height); }
+#if WEBKIT_WITH_WEB_AUDIO
+    std::unique_ptr<AudioDevice> openAudio(double rate) override { return win::openAudio(rate); }
+    std::shared_ptr<AudioSamples> decodeAudio(const std::string& bytes) override { return win::decodeAudio(bytes); }
+#endif
+#if WEBKIT_WITH_GEOLOCATION
+    std::unique_ptr<Location> openLocation(bool precise, LocationSink sink) override { return win::openLocation(precise, std::move(sink)); }
+#endif
+#if WEBKIT_WITH_MEDIA_CAPTURE
+    std::vector<CaptureDevice> captureDevices() override { return win::captureDevices(); }
+    std::unique_ptr<Capture> openCamera(const std::string& id, int width, int height, double rate, VideoSink sink) override
+    {
+        return win::openCamera(id, width, height, rate, std::move(sink));
+    }
+    std::unique_ptr<Capture> openMicrophone(const std::string& id, SoundSink sink) override { return win::openMicrophone(id, std::move(sink)); }
+    std::shared_ptr<Image> createImage(const VideoFrame& frame) override { return win::createImage(frame); }
+#endif
+#if WEBKIT_WITH_WEBRTC
+    std::unique_ptr<VideoEncoder> createVideoEncoder(int width, int height, int bitsPerSecond) override { return win::createVideoEncoder(width, height, bitsPerSecond); }
+    std::unique_ptr<VideoDecoder> createVideoDecoder() override { return win::createVideoDecoder(); }
+    std::unique_ptr<SoundDecoder> createSoundDecoder() override { return win::createSoundDecoder(); }
+#endif
+#if WEBKIT_WITH_WEBGL
+    std::shared_ptr<webgl::Renderer> createWebGL() override { return win::createWebGL(); }
+#endif
 
     std::unique_ptr<MediaPlayer> createMediaPlayer(const std::string& url, MediaFetch fetch) override
     {

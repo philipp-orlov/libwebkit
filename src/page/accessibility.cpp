@@ -338,9 +338,9 @@ bool Page::accessibilityPress(std::uint64_t id)
     if (isFocusable(*e))
         setFocus(e.get(), true);
     Rect r;
-    elementRect(*e, r);
+    elementRect(*e, r, true);
     userGesture_ = true;
-    gestureTime_ = monotonicMilliseconds();
+    noteGesture();
     click(*e, r.x + r.w / 2 - pageScrollX, r.y + r.h / 2 - pageScrollY, 1, 0, true);
     userGesture_ = false;
     return true;

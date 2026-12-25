@@ -50,6 +50,12 @@ struct ResourceRequest
     std::string firstParty;
     bool topLevelNavigation = false;  ///< the request is for the document of the main frame
     bool sameOriginRedirects = false; ///< a redirect to another origin ends the load (a request that had a preflight)
+#if WEBKIT_WITH_SERVICE_WORKERS
+    bool skipServiceWorker = false;  ///< the request goes to the network
+    bool moduleScript = false;       ///< a module that a script imports
+    /// Runs in place of the network, on the main thread, when no service worker answers. (The load has ended then.)
+    std::function<void()> declined;
+#endif
     std::string blocked;      ///< not empty: a policy does not allow the request. The loader sends nothing; this is the error
     std::string userAgent;    ///< (NetworkFetcher sets it from FetchRequest::userAgent)
     bool navigation = false;  ///< a navigation of the main frame: a redirect loses its tracking parameters
@@ -83,6 +89,10 @@ struct ResourceResponse
     std::string tlsVersion;  ///< https: the TLS version of the connection
     std::string tlsIssuer;   ///< https: the issuer of the server's certificate
     bool redirected = false;
+#if WEBKIT_WITH_SERVICE_WORKERS
+    /// A service worker gave the response. Readable: the page can read it, wherever it came from. Opaque: it cannot.
+    enum class FromWorker : std::uint8_t { No, Readable, Opaque } fromWorker = FromWorker::No;
+#endif
     bool downloaded = false;  ///< the fetcher kept the body as a download (FetchResponse::downloaded)
 #if WEBKIT_WITH_EVENT_STREAMS
     bool streamed = false;  ///< the body goes to ResourceRequest::onBody
@@ -153,6 +163,11 @@ public:
 
     /// Start a load; `done` runs later on the main run loop, never inside this call. An id for cancel.
     std::uint64_t load(ResourceRequest request, std::function<void(ResourceResponse&&)> done);
+#if WEBKIT_WITH_SERVICE_WORKERS
+    /// Asked first for each http request. True: it answers in a later task, null for a request that goes to the network.
+    using Intercept = std::function<bool(const std::shared_ptr<ResourceRequest>&, std::function<void(ResourceResponse*)>)>;
+    void setIntercept(Intercept intercept) { intercept_ = std::move(intercept); }
+#endif
     /// `done` of the load does not run.
     void cancel(std::uint64_t id);
     /// Cancel every load but `except`.
@@ -182,6 +197,9 @@ public:
     std::size_t webSocketCount() const { return sockets_->size(); }
 
 private:
+#if WEBKIT_WITH_SERVICE_WORKERS
+    Intercept intercept_;
+#endif
     /// The response of a data:, blob: or about: URL, made in place.
     ResourceResponse localResponse(const Url& url) const;
 

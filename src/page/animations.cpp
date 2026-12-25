@@ -213,6 +213,11 @@ bool same(const Transform* a, const Transform* b)
     if (a->a != b->a || a->b != b->b || a->c != b->c || a->d != b->d || a->e != b->e || a->f != b->f || a->ew != b->ew ||
         a->eh != b->eh || a->fw != b->fw || a->fh != b->fh || a->opCount != b->opCount)
         return false;
+#if WEBKIT_WITH_TRANSFORMS_3D
+    if (std::memcmp(&a->full, &b->full, sizeof a->full) || std::memcmp(a->widths, b->widths, sizeof a->widths) ||
+        std::memcmp(a->heights, b->heights, sizeof a->heights))
+        return false;
+#endif
     if (a->opCount != Transform::kNoOps)
         for (int i = 0; i < a->opCount; ++i)
             if (a->ops[i].kind != b->ops[i].kind || std::memcmp(a->ops[i].v, b->ops[i].v, sizeof a->ops[i].v))
@@ -310,14 +315,21 @@ Visibility mix(Visibility a, Visibility b, float t, mem::Arena&)
         return b;
     return a == Visibility::Visible || b == Visibility::Visible ? Visibility::Visible : (t < 0.5f ? a : b);
 }
-TransformOp neutral(TransformOp::Kind kind)
+/// The same function without an effect.
+TransformOp neutral(const TransformOp& of)
 {
     TransformOp op;
-    op.kind = kind;
-    if (kind == TransformOp::Scale)
-        op.v[0] = op.v[1] = 1;
-    else if (kind == TransformOp::Matrix)
+    op.kind = of.kind;
+    if (op.kind == TransformOp::Scale)
+        op.v[0] = op.v[1] = op.v[2] = 1;
+    else if (op.kind == TransformOp::Matrix)
         op.v[0] = op.v[3] = 1;
+#if WEBKIT_WITH_TRANSFORMS_3D
+    else if (op.kind == TransformOp::Rotate)
+        std::copy(of.v + 1, of.v + 4, op.v + 1);  // (its axis)
+    else if (op.kind == TransformOp::Matrix3D)
+        op.v[0] = op.v[5] = op.v[10] = op.v[15] = 1;
+#endif
     return op;
 }
 const Transform* mix(const Transform* a, const Transform* b, float t, mem::Arena& arena)
@@ -334,14 +346,20 @@ const Transform* mix(const Transform* a, const Transform* b, float t, mem::Arena
     bool lists = shape->opCount != Transform::kNoOps && (!a || !b || a->opCount == b->opCount);
     if (lists && a && b)
         for (int i = 0; i < a->opCount; ++i)
+#if WEBKIT_WITH_TRANSFORMS_3D
+            // (Two turns go function by function only about one axis.)
+            lists = lists && a->ops[i].kind == b->ops[i].kind &&
+                    (a->ops[i].kind != TransformOp::Rotate || std::memcmp(a->ops[i].v + 1, b->ops[i].v + 1, 3 * sizeof(float)) == 0);
+#else
             lists = lists && a->ops[i].kind == b->ops[i].kind;
+#endif
     Transform out;
     if (lists) {
         for (int i = 0; i < shape->opCount; ++i) {
-            const TransformOp x = a ? a->ops[i] : neutral(shape->ops[i].kind), y = b ? b->ops[i] : neutral(shape->ops[i].kind);
+            const TransformOp x = a ? a->ops[i] : neutral(shape->ops[i]), y = b ? b->ops[i] : neutral(shape->ops[i]);
             TransformOp op;
             op.kind = x.kind;
-            for (int k = 0; k < 6; ++k)
+            for (int k = 0; k < TransformOp::kValues; ++k)
                 op.v[k] = x.v[k] + (y.v[k] - x.v[k]) * t;
             out.append(op);
         }
@@ -351,6 +369,14 @@ const Transform* mix(const Transform* a, const Transform* b, float t, mem::Arena
                                        &Transform::f, &Transform::ew, &Transform::eh, &Transform::fw, &Transform::fh};
         for (auto p : parts)
             out.*p = x.*p + (y.*p - x.*p) * t;
+#if WEBKIT_WITH_TRANSFORMS_3D
+        for (int i = 0; i < 16; ++i)
+            out.full.m[i] = x.full.m[i] + (y.full.m[i] - x.full.m[i]) * t;
+        for (int i = 0; i < 4; ++i) {
+            out.widths[i] = x.widths[i] + (y.widths[i] - x.widths[i]) * t;
+            out.heights[i] = x.heights[i] + (y.heights[i] - x.heights[i]) * t;
+        }
+#endif
         out.opCount = Transform::kNoOps;
     }
     return arena.create<Transform>(out);
@@ -383,6 +409,20 @@ const Shadow* mix(const Shadow* a, const Shadow* b, float t, mem::Arena& arena)
     }
     return first;
 }
+#if WEBKIT_WITH_CLIP_PATH
+const ClipShape* mix(const ClipShape* a, const ClipShape* b, float t, mem::Arena& arena)
+{
+    // (Two path() values change in one step.)
+    if (t == 0 || t == 1 || !a || !b || a->type != b->type || a->area != b->area || a->evenOdd != b->evenOdd || a->count != b->count || !a->count)
+        return t < 0.5f ? a : b;
+    auto* lengths = static_cast<Length*>(arena.allocate(sizeof(Length) * std::size_t(a->count), alignof(Length)));
+    for (int i = 0; i < a->count; ++i)
+        lengths[i] = mix(a->lengths[i], b->lengths[i], t, arena);
+    auto* out = arena.create<ClipShape>(*a);
+    out->lengths = lengths;
+    return out;
+}
+#endif
 #if WEBKIT_WITH_FILTERS
 const FilterStyle* mix(const FilterStyle* a, const FilterStyle* b, float t, mem::Arena& arena)
 {
@@ -446,11 +486,18 @@ const PropertyId kAnimatable[] = {
     PropertyId::BorderRightWidth, PropertyId::BorderBottomWidth, PropertyId::BorderLeftWidth, PropertyId::BorderTopLeftRadius,
     PropertyId::BorderTopRightRadius, PropertyId::BorderBottomRightRadius, PropertyId::BorderBottomLeftRadius,
     PropertyId::Visibility, PropertyId::ZIndex, PropertyId::Transform, PropertyId::Translate, PropertyId::Rotate, PropertyId::Scale,
-    PropertyId::TransformOrigin, PropertyId::BoxShadow, PropertyId::LetterSpacing, PropertyId::WordSpacing, PropertyId::TextIndent,
+    PropertyId::TransformOrigin,
+#if WEBKIT_WITH_TRANSFORMS_3D
+    PropertyId::PerspectiveOrigin,
+#endif
+    PropertyId::BoxShadow, PropertyId::LetterSpacing, PropertyId::WordSpacing, PropertyId::TextIndent,
     PropertyId::FlexGrow, PropertyId::FlexShrink, PropertyId::FlexBasis, PropertyId::RowGap, PropertyId::ColumnGap,
     PropertyId::GridTemplateRows, PropertyId::GridTemplateColumns, PropertyId::BackgroundPositionX, PropertyId::BackgroundPositionY,
     PropertyId::TextDecorationColor, PropertyId::StrokeDashoffset, PropertyId::StrokeDasharray, PropertyId::StrokeWidth,
     PropertyId::FillOpacity, PropertyId::StrokeOpacity, PropertyId::Fill, PropertyId::Stroke,
+#if WEBKIT_WITH_CLIP_PATH
+    PropertyId::ClipPath,
+#endif
 #if WEBKIT_WITH_FILTERS
     PropertyId::Filter,
 #if !defined(__APPLE__)
@@ -474,6 +521,9 @@ void fields(PropertyId id, F&& f)
 #define SVG(expr) f([](auto& s) -> auto& { return const_cast<SvgStyle*>(s.svg)->expr; })
     switch (id) {
     case P::Opacity: FIELD(opacity); break;
+#if WEBKIT_WITH_CLIP_PATH
+    case P::ClipPath: FIELD(clipPath); break;
+#endif
 #if WEBKIT_WITH_FILTERS
     case P::Filter: FIELD(filter); break;
 #if !defined(__APPLE__)
@@ -521,7 +571,12 @@ void fields(PropertyId id, F&& f)
     case P::Translate: FIELD(translate); break;
     case P::Rotate: FIELD(rotate); break;
     case P::Scale: FIELD(scale); break;
+#if WEBKIT_WITH_TRANSFORMS_3D
+    case P::TransformOrigin: FIELD(transformOriginX); FIELD(transformOriginY); FIELD(transformOriginZ); break;
+    case P::PerspectiveOrigin: FIELD(perspectiveOriginX); FIELD(perspectiveOriginY); break;
+#else
     case P::TransformOrigin: FIELD(transformOriginX); FIELD(transformOriginY); break;
+#endif
     case P::BoxShadow: FIELD(boxShadow); break;
     case P::LetterSpacing: FIELD(letterSpacing); break;
     case P::WordSpacing: FIELD(wordSpacing); break;
@@ -565,6 +620,9 @@ void mixProperty(PropertyId id, ComputedStyle& out, const ComputedStyle& a, cons
     if (isSvgProperty(id))
         out.svg = arena.create<SvgStyle>(*out.svg);  // (the style shares it with others)
     fields(id, [&](auto access) { access(out) = mix(access(a), access(b), t, arena); });
+#if WEBKIT_WITH_CLIP_PATH
+    out.hasFilterOrClip = out.hasFilterOrClip || out.clipPath;
+#endif
 #if WEBKIT_WITH_FILTERS
     out.hasFilterOrClip = out.hasFilterOrClip || out.filter || out.backdropFilter;
 #endif
@@ -580,6 +638,11 @@ struct Snapshot
     std::vector<char> tracks[2];
 
     std::string urls[2];
+#if WEBKIT_WITH_CLIP_PATH
+    std::vector<Length> clipLengths;
+    std::string clipText;
+    ClipShape clip;
+#endif
 #if WEBKIT_WITH_FILTERS
     std::vector<FilterFunction> functions[2];
     FilterStyle filters[2];
@@ -613,6 +676,18 @@ struct Snapshot
         for (std::size_t i = 0; i < count; ++i)
             shadows[i].next = i + 1 < count ? &shadows[i + 1] : nullptr;
         s.boxShadow = count ? shadows.data() : nullptr;
+#if WEBKIT_WITH_CLIP_PATH
+        if (s.clipPath) {
+            clip = *s.clipPath;
+            clipLengths.assign(clip.lengths, clip.lengths + clip.count);
+            clip.lengths = clipLengths.data();
+            if (clip.text) {
+                clipText = clip.text;
+                clip.text = clipText.c_str();
+            }
+            s.clipPath = &clip;
+        }
+#endif
 #if WEBKIT_WITH_FILTERS
         int f = 0;
         for (const FilterStyle* ComputedStyle::* part : {&ComputedStyle::filter, &ComputedStyle::backdropFilter}) {

@@ -1188,32 +1188,100 @@ void elementRects(const Element& element, std::vector<Rect>& out, bool transform
         applyTransforms(b, out);
 }
 
+static bool hasTransform(const LayoutBox* b)
+{
+    return !b->anonymous && b->style && b->style->transformed() && b->kind != BoxKind::Inline && b->kind != BoxKind::Text;
+}
+
+const LayoutBox* holderOf(const LayoutBox* box)
+{
+    const LayoutBox* a = box->parent;
+    while (a && (a->anonymous || !a->style))
+        a = a->parent;
+    return a;
+}
+
+bool inSpaceOfHolder([[maybe_unused]] const LayoutBox* box)
+{
+#if WEBKIT_WITH_TRANSFORMS_3D
+    const LayoutBox* holder = holderOf(box);
+    return holder && holder->style->keeps3d() && holder->kind != BoxKind::Inline;
+#else
+    return false;
+#endif
+}
+
+Matrix4 placedMatrix(const LayoutBox* box, float x, float y)
+{
+    const Matrix4 own = Matrix4::translation(x, y) * box->style->transformMatrix4(box->w, box->h) * Matrix4::translation(-x, -y);
+#if WEBKIT_WITH_TRANSFORMS_3D
+    const LayoutBox* holder = holderOf(box);
+    if (holder && holder->style->perspective >= 0) {
+        // The place of the holder, from that of the box.
+        for (const LayoutBox* a = box; a != holder; a = a->parent) {
+            float sx, sy;
+            scrollOf(a->parent, sx, sy);
+            x += sx - a->x;
+            y += sy - a->y;
+        }
+        x += holder->style->perspectiveOriginX.resolve(holder->w, 0);
+        y += holder->style->perspectiveOriginY.resolve(holder->h, 0);
+        Matrix4 eye;
+        eye.m[11] = -1 / std::max(1.f, holder->style->perspective);
+        return Matrix4::translation(x, y) * eye * Matrix4::translation(-x, -y) * own;
+    }
+#endif
+    return own;
+}
+
+/// The transforms of `b` and of the boxes around it, for points where layout placed them. (ox, oy): the place of b.
+static Matrix4 pageMatrix(const LayoutBox* b, float& ox, float& oy)
+{
+    Matrix4 outer;
+    ox = b->x, oy = b->y;
+    if (b->parent) {
+        outer = pageMatrix(b->parent, ox, oy);
+        float sx, sy;
+        scrollOf(b->parent, sx, sy);
+        ox += b->x - sx;
+        oy += b->y - sy;
+        if (!b->anonymous && !inSpaceOfHolder(b))
+            outer = outer.flattened();
+    }
+    return hasTransform(b) ? outer * placedMatrix(b, ox, oy) : outer;
+}
+
+static bool anyTransform(const LayoutBox* b)
+{
+    for (; b; b = b->parent)
+        if (hasTransform(b))
+            return true;
+    return false;
+}
+
+bool localPoint(const LayoutBox* box, float& x, float& y)
+{
+    float ox, oy;
+    return !anyTransform(box) || pageMatrix(box, ox, oy).unmap(x, y, x, y);
+}
+
 /// The rectangles, which are on the page as layout placed them, as the transforms of `b` and of the boxes around it
 /// show them: the box around each turned rectangle.
 static void applyTransforms(const LayoutBox* b, std::vector<Rect>& rects)
 {
-    for (const LayoutBox* a = b; a; a = a->parent) {
-        if (a->anonymous || !a->style || !a->style->transformed() || a->kind == BoxKind::Inline || a->kind == BoxKind::Text)
-            continue;
-        float m[6];
-        a->style->transformMatrix(a->w, a->h, m);
-        float ox = a->x, oy = a->y;
-        if (a->parent) {
-            boxOrigin(a->parent, ox, oy);
-            float sx, sy;
-            scrollOf(a->parent, sx, sy);
-            ox += a->x - sx;
-            oy += a->y - sy;
-        }
-        for (Rect& r : rects) {
-            float l = 1e30f, t = 1e30f, rt = -1e30f, bt = -1e30f;
-            for (const float px : {r.x - ox, r.x + r.w - ox})
-                for (const float py : {r.y - oy, r.y + r.h - oy}) {
-                    const float x = m[0] * px + m[2] * py + m[4], y = m[1] * px + m[3] * py + m[5];
-                    l = std::min(l, x), t = std::min(t, y), rt = std::max(rt, x), bt = std::max(bt, y);
-                }
-            r = Rect{ox + l, oy + t, rt - l, bt - t};
-        }
+    if (rects.empty() || !anyTransform(b))
+        return;
+    float ox, oy;
+    const Matrix4 m = pageMatrix(b, ox, oy);
+    for (Rect& r : rects) {
+        float l = 1e30f, t = 1e30f, rt = -1e30f, bt = -1e30f;
+        for (const float px : {r.x, r.x + r.w})
+            for (const float py : {r.y, r.y + r.h}) {
+                float x, y;
+                m.map(px, py, x, y);
+                l = std::min(l, x), t = std::min(t, y), rt = std::max(rt, x), bt = std::max(bt, y);
+            }
+        r = Rect{l, t, rt - l, bt - t};
     }
 }
 
@@ -1296,12 +1364,19 @@ bool stacks(const LayoutBox* c)
     const ComputedStyle& s = *c->style;
     const bool item = c->parent && (c->parent->kind == BoxKind::Flex || c->parent->kind == BoxKind::Grid);
     return c->isOutOfFlow() || s.position == Position::Relative || s.position == Position::Sticky || s.opacity < 1 ||
+#if WEBKIT_WITH_TRANSFORMS_3D
+           s.backfaceHidden ||
+#endif
            s.transformed() || s.hasFilterOrClip || s.masked || (!s.zIndexAuto && item);
 }
 
 bool flatContext(const LayoutBox* b)
 {
     const ComputedStyle& s = *b->style;
+#if WEBKIT_WITH_TRANSFORMS_3D
+    if (s.backfaceHidden)
+        return false;
+#endif
     return b->parent && !b->topLayer && s.zIndexAuto && (s.position == Position::Absolute || s.position == Position::Relative) &&
            !(s.opacity < 1 || s.transformed() || s.hasFilterOrClip || s.masked || s.clipEmpty);
 }
@@ -1343,17 +1418,85 @@ void collectStacked(LayoutBox* b, float ox, float oy, float x, float y, bool hoi
     }
 }
 
-// `flow`: b is in the flow of a stacking context, which tests the boxes of its stacking order itself.
-bool hitBox(LayoutBox* b, float ox, float oy, float x, float y, HitResult& out, platform::Platform& platform, bool flow = false)
+#if WEBKIT_WITH_TRANSFORMS_3D
+/// A box of a space (transform-style: preserve-3d), without the boxes in it that have their own place in the space.
+struct SpacePlane
+{
+    LayoutBox* box;
+    float ox, oy;  // the frame of its parent
+    Matrix4 m;
+    float z;       // at the point
+};
+
+// The planes of the space of b that have the point (x, y), in the order of the paint when they are at one depth.
+void collectPlanes(LayoutBox* b, float ox, float oy, const Matrix4& outer, float x, float y, std::vector<SpacePlane>& out)
+{
+    const Matrix4 m = outer * placedMatrix(b, ox + b->x, oy + b->y);
+    std::vector<Stacked> stacked;
+    if (b->style->keeps3d())
+        collectStacked(b, ox, oy, x, y, false, stacked);
+    stacked.erase(std::remove_if(stacked.begin(), stacked.end(), [&](const Stacked& s) { return holderOf(s.box) != b; }), stacked.end());
+    std::stable_sort(stacked.begin(), stacked.end(), [](const Stacked& p, const Stacked& q) { return p.z < q.z; });
+    for (const Stacked& s : stacked)
+        if (s.z < 0)
+            collectPlanes(s.box, s.ox, s.oy, m, x, y, out);
+    float lx, ly, px, py, z;
+    if (!(b->style->backfaceHidden && m.facesAway()) && m.unmap(x, y, lx, ly)) {
+        m.map(lx, ly, px, py, &z);
+        out.push_back(SpacePlane{b, ox, oy, m, z});
+    }
+    for (const Stacked& s : stacked)
+        if (s.z >= 0)
+            collectPlanes(s.box, s.ox, s.oy, m, x, y, out);
+}
+#endif
+
+// `flow`: b is in the flow of a stacking context, which tests the boxes of its stacking order itself. `placed`: b is a
+// plane of a space, with this matrix.
+bool hitBox(LayoutBox* b, float ox, float oy, float x, float y, HitResult& out, platform::Platform& platform, bool flow = false,
+            const Matrix4* placed = nullptr)
 {
     if (!b->style || b->style->display == Display::None || (b->style->clipEmpty && b->isOutOfFlow()))
         return false;
+#if WEBKIT_WITH_TRANSFORMS_3D
+    const bool space = b->style->keeps3d() && hasTransform(b);
+    if (space && !placed) {
+        std::vector<SpacePlane> planes;
+        collectPlanes(b, ox, oy, Matrix4(), x, y, planes);
+        std::reverse(planes.begin(), planes.end());
+        std::stable_sort(planes.begin(), planes.end(), [](const SpacePlane& p, const SpacePlane& q) { return p.z > q.z + 1e-3f; });
+        for (const SpacePlane& p : planes)
+            if (hitBox(p.box, p.ox, p.oy, x, y, out, platform, false, &p.m))
+                return true;
+        return false;
+    }
+#endif
+    if (placed || hasTransform(b)) {
+        const Matrix4 m = placed ? *placed : placedMatrix(b, ox + b->x, oy + b->y);
+#if WEBKIT_WITH_TRANSFORMS_3D
+        if (b->style->backfaceHidden && m.facesAway())
+            return false;
+#endif
+        if (!m.unmap(x, y, x, y))
+            return false;
+    }
+#if WEBKIT_WITH_CLIP_PATH
+    if (b->style->clipPath) {
+        DisplayList list;
+        if (clipPathOf(b, ox + b->x, oy + b->y, list) && !svg::clipPathHas(list, x, y))
+            return false;
+    }
+#endif
     std::vector<Stacked> stacked;
     if (!flow) {
         collectStacked(b, ox, oy, x, y, false, stacked);
         // (Those with a z-index other than 0 under a flat context are in the order of the context that holds it.)
         if (flatContext(b))
             stacked.erase(std::remove_if(stacked.begin(), stacked.end(), [](const Stacked& s) { return s.z != 0; }), stacked.end());
+#if WEBKIT_WITH_TRANSFORMS_3D
+        if (space)  // (they are planes themselves)
+            stacked.erase(std::remove_if(stacked.begin(), stacked.end(), [&](const Stacked& s) { return holderOf(s.box) == b; }), stacked.end());
+#endif
         std::stable_sort(stacked.begin(), stacked.end(), [](const Stacked& p, const Stacked& q) { return p.z < q.z; });
     }
     ox += b->x;
@@ -1383,6 +1526,7 @@ bool hitBox(LayoutBox* b, float ox, float oy, float x, float y, HitResult& out, 
             const Fragment& f = b->fragments[i];
             if (x >= ox + f.x && x < ox + f.x + f.w && y >= oy + f.y && y < oy + f.y + f.h && visible) {
                 out.box = b;
+                out.x = x, out.y = y;
                 out.localX = x - ox - f.x;
                 out.localY = y - oy - f.y;
                 if (b->kind == BoxKind::Text) {
@@ -1397,6 +1541,7 @@ bool hitBox(LayoutBox* b, float ox, float oy, float x, float y, HitResult& out, 
     }
     if (visible && x >= ox && y >= oy && x < ox + b->w && y < oy + b->h) {
         out.box = b;
+        out.x = x, out.y = y;
         out.localX = x - ox;
         out.localY = y - oy;
         return true;
@@ -1406,6 +1551,36 @@ bool hitBox(LayoutBox* b, float ox, float oy, float x, float y, HitResult& out, 
 
 }  // namespace
 
+#if WEBKIT_WITH_CLIP_PATH
+bool clipPathOf(const LayoutBox* b, float x, float y, DisplayList& out)
+{
+    const ClipShape* shape = b->style->clipPath;
+    // (The parts of the text of an element have its style too: only its box clips.)
+    if (!shape || b->anonymous || b->kind == BoxKind::Text)
+        return false;
+    float box[4] = {x, y, b->w, b->h};
+    if (b->kind == BoxKind::Inline) {
+        // The box around its parts on the lines.
+        float l = 1e9f, t = 1e9f, r = -1e9f, e = -1e9f;
+        for (std::uint32_t i = 0; i < b->fragmentCount; ++i) {
+            const Fragment& f = b->fragments[i];
+            l = std::min(l, f.x), t = std::min(t, f.y), r = std::max(r, f.x + f.w), e = std::max(e, f.y + f.h);
+        }
+        if (r < l)
+            return false;
+        box[0] = x + l, box[1] = y + t, box[2] = r - l, box[3] = e - t;
+    }
+    float side[4];
+    for (int i = 0; i < 4; ++i)
+        side[i] = shape->area == ClipShape::MarginBox    ? -b->margin[i]
+                  : shape->area == ClipShape::PaddingBox ? b->border[i]
+                  : shape->area == ClipShape::ContentBox ? b->border[i] + b->padding[i]
+                                                         : 0;
+    const float area[4] = {box[0] + side[3], box[1] + side[0], std::max(0.f, box[2] - side[1] - side[3]), std::max(0.f, box[3] - side[0] - side[2])};
+    return svg::clipPath(*shape, b->element, box, area, out);
+}
+#endif
+
 HitResult hitTest(LayoutBox* root, float x, float y, platform::Platform& platform)
 {
     HitResult result;
@@ -1413,6 +1588,7 @@ HitResult hitTest(LayoutBox* root, float x, float y, platform::Platform& platfor
         return result;
     if (!hitBox(root, 0, 0, x, y, result, platform)) {
         result.box = root;
+        result.x = x, result.y = y;
         result.localX = x - root->x;
         result.localY = y - root->y;
     }
@@ -1426,8 +1602,8 @@ HitResult hitTest(LayoutBox* root, float x, float y, platform::Platform& platfor
     // In an <svg>: the shape or the text at the point.
     if (const LayoutBox* b = result.box; b && b->element && b->element == result.element && b->element->ns() == Namespace::Svg &&
                                          b->element->localName() == names::svg) {
-        const float cx = x - result.localX + b->contentX(), cy = y - result.localY + b->contentY();
-        if (const Element* shape = svg::hitTest(*b->element, cx, cy, b->contentWidth(), b->contentHeight(), x, y, platform))
+        const float cx = result.x - result.localX + b->contentX(), cy = result.y - result.localY + b->contentY();
+        if (const Element* shape = svg::hitTest(*b->element, cx, cy, b->contentWidth(), b->contentHeight(), result.x, result.y, platform))
             result.element = const_cast<Element*>(shape);
     }
     return result;

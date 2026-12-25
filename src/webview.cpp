@@ -189,6 +189,16 @@ WebsiteDataStore::WebsiteDataStore(std::string persistentDirectory)
 
 WebsiteDataStore::~WebsiteDataStore() { save(); }
 
+// The areas of the web storage, with their files in the folder of a persistent store.
+static const std::pair<StorageBackend::Area, const char*> kAreas[] = {
+    {StorageBackend::Area::LocalStorage, "localstorage.tsv"},
+    {StorageBackend::Area::IndexedDB, "indexeddb.tsv"},
+#if WEBKIT_WITH_SERVICE_WORKERS
+    {StorageBackend::Area::ServiceWorkers, "serviceworkers.tsv"},
+    {StorageBackend::Area::Caches, "caches.tsv"},
+#endif
+};
+
 void WebsiteDataStore::load()
 {
     if (directory_.empty())
@@ -220,7 +230,8 @@ void WebsiteDataStore::load()
         if (f.size() >= 3)
             hsts_->insert({f[0], std::strtoll(f[1].c_str(), nullptr, 10), f[2] == "1"});
     }
-    for (auto [file, areas] : {std::pair{"localstorage.tsv", &local_}, std::pair{"indexeddb.tsv", &databases_}}) {
+    for (const auto [id, file] : kAreas) {
+        auto* areas = &areas_[id];
         std::ifstream storage(fs::path(directory_) / file);
         for (std::string line; std::getline(storage, line);) {
             std::vector<std::string> f = splitFields(line);
@@ -264,7 +275,8 @@ void WebsiteDataStore::save()
             out << escapeField(e.host) << '\t' << e.expires << '\t' << (e.includeSubDomains ? 1 : 0) << '\n';
     }
     // (With a backend, the backend keeps the storage; the files of an earlier run stay as they are.)
-    for (auto [file, areas] : {std::pair{"localstorage.tsv", &local_}, std::pair{"indexeddb.tsv", &databases_}}) {
+    for (const auto [id, file] : kAreas) {
+        auto* areas = &areas_[id];
         if (backend_)
             break;
         std::ofstream out(fs::path(directory_) / file, std::ios::trunc);
@@ -298,13 +310,13 @@ std::vector<std::string> WebsiteDataStore::sitesWithData()
         if (!c.partition.empty())
             sites.insert(c.partition);
     }
-    for (const auto* areas : {&local_, &databases_})
-        for (const auto& [key, area] : *areas)
+    for (const auto& [id, areas] : areas_)
+        for (const auto& [key, area] : areas)
             if (!area.empty())
                 for (std::string& site : sitesOfStorageKey(key))
                     sites.insert(std::move(site));
     if (backend_)
-        for (StorageBackend::Area area : {StorageBackend::Area::LocalStorage, StorageBackend::Area::IndexedDB})
+        for (const auto [area, file] : kAreas)
             for (const std::string& key : backend_->keys(area))
                 for (std::string& site : sitesOfStorageKey(key))
                     sites.insert(std::move(site));
@@ -320,15 +332,15 @@ void WebsiteDataStore::removeData(const std::set<std::string>& sites)
         const std::vector<std::string> of = sitesOfStorageKey(key);
         return std::any_of(of.begin(), of.end(), [&](const std::string& s) { return sites.count(s) > 0; });
     };
-    for (auto* areas : {&local_, &databases_})
-        for (auto it = areas->begin(); it != areas->end();) {
+    for (auto& [id, areas] : areas_)
+        for (auto it = areas.begin(); it != areas.end();) {
             const bool match = matches(it->first);
             if (match)
-                loaded_.erase({areas == &local_ ? 0 : 1, it->first});
-            it = match ? areas->erase(it) : std::next(it);
+                loaded_.erase({int(id), it->first});
+            it = match ? areas.erase(it) : std::next(it);
         }
     if (backend_)
-        for (StorageBackend::Area area : {StorageBackend::Area::LocalStorage, StorageBackend::Area::IndexedDB})
+        for (const auto [area, file] : kAreas)
             for (const std::string& key : backend_->keys(area))
                 if (matches(key))
                     backend_->clear(area, key);
@@ -347,11 +359,10 @@ void WebsiteDataStore::removeAllData(std::function<void()> completion)
 {
     jar_->clear();
     hsts_->clear();
-    local_.clear();
-    databases_.clear();
+    areas_.clear();
     loaded_.clear();
     if (backend_)
-        for (StorageBackend::Area area : {StorageBackend::Area::LocalStorage, StorageBackend::Area::IndexedDB})
+        for (const auto [area, file] : kAreas)
             for (const std::string& key : backend_->keys(area))
                 backend_->clear(area, key);
     save();
@@ -361,8 +372,7 @@ void WebsiteDataStore::removeAllData(std::function<void()> completion)
 
 WebsiteDataStore::StorageArea& WebsiteDataStore::area(StorageBackend::Area area, const std::string& key)
 {
-    std::map<std::string, StorageArea>& areas = area == StorageBackend::Area::LocalStorage ? local_ : databases_;
-    StorageArea& items = areas[key];
+    StorageArea& items = areas_[area][key];
     if (backend_ && loaded_.insert({int(area), key}).second)
         items = backend_->load(area, key);
     return items;
@@ -374,8 +384,9 @@ void WebsiteDataStore::setStorageBackend(std::shared_ptr<StorageBackend> backend
     loaded_.clear();
     if (!backend_)
         return;
-    const bool empty = backend_->keys(StorageBackend::Area::LocalStorage).empty() && backend_->keys(StorageBackend::Area::IndexedDB).empty();
-    for (auto [area, areas] : {std::pair{StorageBackend::Area::LocalStorage, &local_}, std::pair{StorageBackend::Area::IndexedDB, &databases_}}) {
+    const bool empty = std::all_of(std::begin(kAreas), std::end(kAreas), [&](const auto& a) { return backend_->keys(a.first).empty(); });
+    for (const auto [area, file] : kAreas) {
+        auto* areas = &areas_[area];
         if (!empty) {
             areas->clear();
             continue;

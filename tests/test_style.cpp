@@ -536,7 +536,12 @@ int main()
         // The computed translate, rotate and scale.
         Page p("<i id=a style='translate:10px 2em;rotate:z 45deg;scale:2'></i><i id=b style='translate:50%;scale:2 300%;rotate:x 10deg'></i><i id=c></i>");
         CHECK_EQ(p.value("#a", "translate") + "|" + p.value("#a", "rotate") + "|" + p.value("#a", "scale"), "10px 32px|45deg|2");
-        CHECK_EQ(p.value("#b", "translate") + "|" + p.value("#b", "rotate") + "|" + p.value("#b", "scale"), "50%|none|2 3");
+#if WEBKIT_WITH_TRANSFORMS_3D
+        const char* const turned = "50%|x 10deg|2 3";
+#else
+        const char* const turned = "50%|none|2 3";
+#endif
+        CHECK_EQ(p.value("#b", "translate") + "|" + p.value("#b", "rotate") + "|" + p.value("#b", "scale"), turned);
         CHECK_EQ(p.value("#c", "translate") + "|" + p.value("#c", "rotate") + "|" + p.value("#c", "scale"), "none|none|none");
     }
     {

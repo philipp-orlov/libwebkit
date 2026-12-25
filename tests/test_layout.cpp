@@ -941,6 +941,29 @@ int main()
         CHECK_EQ(at(110, 210), "late");
     }
     {
+        // The hit test follows the transforms: the box counts where it shows, not where layout put it.
+        Page p("<style>body{margin:0} div{position:absolute;width:100px;height:100px}</style><div id=under style='left:0;top:0'></div>"
+               "<div id=moved style='left:50%;top:300px;transform:translate(-50%,-50%)'><div id=inner style='left:10px;top:10px;width:10px;height:10px'></div></div>"
+               "<div id=turned style='left:600px;top:0;height:20px;transform:rotate(90deg)'></div>"
+               "<div id=large style='left:0;top:400px;transform-origin:0 0;transform:scale(2)'><div id=child style='left:50px;top:0;width:50px;transform:translateX(10px)'></div></div>"
+               "<div id=gone style='left:0;top:0;transform:scale(0)'></div>");
+        auto at = [&](float x, float y) {
+            const HitResult hit = hitTest(p.result.root, x, y, platform::headlessPlatform());
+            return hit.box && hit.box->element ? std::string(hit.box->element->attribute(names::id)) + "|" + std::to_string(std::lround(hit.localX)) + "," + std::to_string(std::lround(hit.localY))
+                                               : std::string();
+        };
+        CHECK_EQ(at(400, 260), "moved|50,10");
+        CHECK_EQ(at(365, 265), "inner|5,5");
+        CHECK_EQ(at(480, 380).substr(0, 5), "|480,");  // (where layout put the box)
+        CHECK_EQ(at(650, 50), "turned|90,10");
+        CHECK_EQ(at(650, 0).substr(0, 7), "turned|");
+        CHECK_EQ(at(610, 10).substr(0, 1), "|");
+        CHECK_EQ(at(110, 410), "large|55,5");
+        CHECK_EQ(at(126, 410), "child|3,5");
+        CHECK_EQ(at(216, 410), "child|48,5");
+        CHECK_EQ(at(50, 50), "under|50,50");
+    }
+    {
         // A list of shadows: the first is on top, so it is the last in the display list. A partial rounded border.
         Page p("<style>body{margin:0} div{width:50px;height:50px;box-shadow:0 1px 2px red, 0 2px 4px 1px blue}</style><div></div>");
         DisplayList list;

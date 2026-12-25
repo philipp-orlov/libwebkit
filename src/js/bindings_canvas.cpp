@@ -583,6 +583,7 @@ struct Canvas2D
     std::vector<CanvasDrawState> stack;
     PathMaker path;
     bool listed = false;  ///< in impl->dirtyCanvases
+    bool tainted = false; ///< something of another origin was drawn: its pixels stay here
 };
 
 namespace {
@@ -600,6 +601,7 @@ void finalizeContext(void* p)
 struct GradientRef
 {
     std::shared_ptr<CanvasPaint> paint;
+    bool foreign = false;  ///< see Impl::foreignImage
 };
 void finalizeGradient(void* p) { delete static_cast<GradientRef*>(p); }
 
@@ -642,12 +644,52 @@ void Bindings::updateCanvases()
         r.image->image = cx->canvas ? cx->canvas->snapshot() : nullptr;
     }
     d.dirtyCanvases.clear();
+#if WEBKIT_WITH_WEBGL
+    d.updateWebGL();
+#endif
 }
 
 std::string Bindings::Impl::canvasNoiseSite()
 {
     const std::string top = host.firstParty();
     return top.empty() ? host.document().url.origin() : registrableDomain(top);
+}
+
+std::shared_ptr<platform::Image> Bindings::Impl::canvasImage(const Value& v, bool& ok)
+{
+    ok = true;
+    foreignImage = false;
+    if (Element* e = elementOf(v)) {
+        if (e->hasTag(names::canvas)) {
+#if WEBKIT_WITH_WEBGL
+            if (WebGLContext* g = webglOf(*e))
+                return webglPicture(*g);
+#endif
+            const Value cached = wrap(e).get("__context2d");
+            auto* cx = cached.isObject() ? static_cast<Canvas2D*>(cached.nativeHandle(&kContextKey)) : nullptr;
+            foreignImage = cx && cx->tainted;
+            return cx && cx->canvas ? cx->canvas->snapshot() : nullptr;
+        }
+        if (const ElementRare* r = e->rareIfExists(); r && r->videoFrame) {
+            // (A video: the frame it shows. The player of the system does not tell what its server allows.)
+            const Url from = host.document().completeUrl(v.get("currentSrc").toString());
+            foreignImage = from.scheme != "data" && from.scheme != "blob" && (from.origin() != host.document().url.origin() || from.origin() == "null");
+            return r->videoFrame;
+        }
+        if (const ElementRare* r = e->rareIfExists(); r && r->image && r->image->image) {
+            foreignImage = r->image->foreign;
+            if (svg::imageRoot(*r->image->image))
+                return svg::raster(*r->image->image, host.platform());
+            return r->image->image;
+        }
+        return nullptr;
+    }
+    // An ImageBitmap: what it was made from.
+    if (v.isObject())
+        if (const Value source = v.get("__bitmap"); source.isObject())
+            return canvasImage(source, ok);
+    ok = false;
+    return nullptr;
 }
 
 void Bindings::Impl::installCanvas()
@@ -665,6 +707,7 @@ void Bindings::Impl::installCanvas()
         cx.width = int(std::min(w, 1L << 20));
         cx.height = int(std::min(h, 1L << 20));
         cx.canvas = host.platform().createCanvas(cx.width, cx.height);
+        cx.tainted = false;
         cx.state = CanvasDrawState();
         cx.stack.clear();
         cx.path.clear();
@@ -696,23 +739,7 @@ void Bindings::Impl::installCanvas()
         Value cached = wrap(&canvas).get("__context2d");
         return cached.isObject() ? static_cast<Canvas2D*>(cached.nativeHandle(&kContextKey)) : nullptr;
     };
-    // The picture of a drawImage or createPattern source. `ok` is false for a value that is no image source.
-    auto imageOf = [this, contextOf](const Value& v, bool& ok) -> std::shared_ptr<platform::Image> {
-        ok = true;
-        if (Element* e = elementOf(v)) {
-            if (e->hasTag(names::canvas)) {
-                Canvas2D* cx = contextOf(*e);
-                return cx && cx->canvas ? cx->canvas->snapshot() : nullptr;
-            }
-            if (const ElementRare* r = e->rareIfExists(); r && r->videoFrame)
-                return r->videoFrame;  // (a video: the frame it shows)
-            if (const ElementRare* r = e->rareIfExists(); r && r->image)
-                return r->image->image;
-            return nullptr;
-        }
-        ok = false;
-        return nullptr;
-    };
+    auto imageOf = [this](const Value& v, bool& ok) { return canvasImage(v, ok); };
 
     // ----------------------------------------------------------------------------------------- CanvasGradient ---
     makeClass("CanvasGradient", gradientProto, Value());
@@ -925,13 +952,14 @@ void Bindings::Impl::installCanvas()
     accessor(p, "canvas", [this, self](CallInfo& c) { return wrap(self(c).element.get()); });
 
     // A paint from a style value: a color string, a gradient or a pattern. False when the value is none of them.
-    auto paintFrom = [](const Value& v, std::shared_ptr<CanvasPaint>& paint, Value& object) {
+    auto paintFrom = [](Canvas2D& cx, const Value& v, std::shared_ptr<CanvasPaint>& paint, Value& object) {
         if (auto* g = static_cast<GradientRef*>(v.nativeHandle(&kGradientKey))) {
             paint = g->paint;
             object = v;
             return true;
         }
         if (auto* g = static_cast<GradientRef*>(v.nativeHandle(&kPatternKey))) {
+            cx.tainted = cx.tainted || g->foreign;
             paint = g->paint;
             object = v;
             return true;
@@ -948,7 +976,7 @@ void Bindings::Impl::installCanvas()
         return cx.state.fillObject.isObject() ? cx.state.fillObject : str(colorText(cx.state.fill->color));
     }, [self, paintFrom](CallInfo& c) {
         Canvas2D& cx = self(c);
-        paintFrom(c.arg(0), cx.state.fill, cx.state.fillObject);
+        paintFrom(cx, c.arg(0), cx.state.fill, cx.state.fillObject);
         return Value::undefined();
     });
     accessor(p, "strokeStyle", [this, self](CallInfo& c) {
@@ -956,7 +984,7 @@ void Bindings::Impl::installCanvas()
         return cx.state.strokeObject.isObject() ? cx.state.strokeObject : str(colorText(cx.state.strokePaint->color));
     }, [self, paintFrom](CallInfo& c) {
         Canvas2D& cx = self(c);
-        paintFrom(c.arg(0), cx.state.strokePaint, cx.state.strokeObject);
+        paintFrom(cx, c.arg(0), cx.state.strokePaint, cx.state.strokeObject);
         return Value::undefined();
     });
     // Number properties: a value that is not finite (or out of range) is left out.
@@ -1182,6 +1210,7 @@ void Bindings::Impl::installCanvas()
         auto* g = new GradientRef{std::make_shared<CanvasPaint>()};
         g->paint->kind = CanvasPaint::Kind::Pattern;
         g->paint->image = image;
+        g->foreign = foreignImage;
         g->paint->repeatX = repetition == "repeat" || repetition == "repeat-x";
         g->paint->repeatY = repetition == "repeat" || repetition == "repeat-y";
         Value o = ctx.native(&kPatternKey, g, finalizeGradient, g);
@@ -1419,6 +1448,7 @@ void Bindings::Impl::installCanvas()
         Canvas2D& cx = self(c);
         bool ok = false;
         std::shared_ptr<platform::Image> image = imageOf(c.arg(0), ok);
+        const bool foreign = foreignImage;
         if (!ok)
             throwType("Failed to execute 'drawImage': The provided value is not of type '(CSSImageValue or HTMLCanvasElement or "
                       "HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.");
@@ -1431,6 +1461,7 @@ void Bindings::Impl::installCanvas()
             if (!std::isfinite(a[i]))
                 return Value::undefined();
         }
+        cx.tainted = cx.tainted || foreign;
         const double iw = image->width, ih = image->height;
         double sx = 0, sy = 0, sw = iw, sh = ih, dx, dy, dw, dh;
         if (n == 8) {
@@ -1507,6 +1538,8 @@ void Bindings::Impl::installCanvas()
         double x = std::trunc(c.arg(0).toDouble()), y = std::trunc(c.arg(1).toDouble());
         double w = std::trunc(c.arg(2).toDouble()), h = std::trunc(c.arg(3).toDouble());
         checkedSize(w, h, "getImageData");
+        if (cx.tainted)
+            throwDom("SecurityError", "Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The canvas has been tainted by cross-origin data.");
         if (w < 0)
             x += w, w = -w;
         if (h < 0)
@@ -1578,12 +1611,16 @@ void Bindings::Impl::installCanvas()
             if (!parseHtmlInteger(canvasThis(c).attribute(a), v) || v < 0)
                 v = fallback;
             return Value(double(v));
-        }, [canvasThis, contextOf, sync, a](CallInfo& c) {
+        }, [this, canvasThis, contextOf, sync, a](CallInfo& c) {
             Element& e = canvasThis(c);
             const double v = c.arg(0).toDouble();
             e.setAttribute(a, std::to_string(std::isfinite(v) && v >= 0 && v <= 2147483647.0 ? long(v) : 0L));
             if (Canvas2D* cx = contextOf(e))
                 sync(*cx, true);
+#if WEBKIT_WITH_WEBGL
+            if (WebGLContext* g = webglOf(e))
+                webglResized(*g);
+#endif
             return Value::undefined();
         });
     }
@@ -1594,6 +1631,19 @@ void Bindings::Impl::installCanvas()
         Value self = c.thisValue();
         Value cached = self.get("__context2d");
         const std::string type = c.arg(0).toString();
+#if WEBKIT_WITH_WEBGL
+        if (type == "webgl" || type == "webgl2" || type == "experimental-webgl") {
+            if (cached.isObject())
+                return Value::null();
+            const Value known = self.get("__webgl");
+            // (A canvas has one context: WebGL 1 or WebGL 2.)
+            if (known.isObject())
+                return known.prototype() == webglContextProto[type == "webgl2" ? 1 : 0] ? known : Value::null();
+            return webglContext(e, self, type, c.arg(1));
+        }
+        if (self.get("__webgl").isObject())
+            return Value::null();
+#endif
         if (type != "2d")
             return Value::null();
         if (cached.isObject())
@@ -1612,6 +1662,8 @@ void Bindings::Impl::installCanvas()
     method(canvasProto, "toDataURL", [this, canvasThis, contextOf](CallInfo& c) {
         Element& e = canvasThis(c);
         Canvas2D* cx = contextOf(e);
+        if (cx && cx->tainted)
+            throwDom("SecurityError", "Failed to execute 'toDataURL' on 'HTMLCanvasElement': Tainted canvases may not be exported.");
         long w = 300, h = 150;
         if (!parseHtmlInteger(e.attribute(names::width), w) || w < 0)
             w = 300;
@@ -1622,6 +1674,14 @@ void Bindings::Impl::installCanvas()
         std::vector<std::uint8_t> pixels(std::size_t(w) * std::size_t(h) * 4);
         if (cx && cx->canvas && cx->width == w && cx->height == h)
             cx->canvas->read(0, 0, int(w), int(h), pixels.data());
+#if WEBKIT_WITH_WEBGL
+        if (WebGLContext* g = webglOf(e))
+            if (const std::shared_ptr<platform::Image> image = webglPicture(*g))
+                if (const std::unique_ptr<platform::Canvas> canvas = host.platform().createCanvas(int(w), int(h))) {
+                    canvas->image(*image, 0, 0, float(w), float(h), 0, 0, float(w), float(h), platform::CanvasState());
+                    canvas->read(0, 0, int(w), int(h), pixels.data());
+                }
+#endif
         if (host.strictFingerprintProtection())
             addCanvasNoise(pixels.data(), 0, 0, int(w), int(h), canvasNoiseSite());
         const std::string png = encodePng(int(w), int(h), pixels);
@@ -1630,6 +1690,9 @@ void Bindings::Impl::installCanvas()
     method(canvasProto, "transferControlToOffscreen", [this](CallInfo&) -> Value {
         throwDom("NotSupportedError", "OffscreenCanvas is not supported.");
     });
+#if WEBKIT_WITH_WEBGL && defined(_WIN32)  // (the platform of macOS has no renderer for it yet)
+    installWebGL();
+#endif
 }
 
 }  // namespace webkit

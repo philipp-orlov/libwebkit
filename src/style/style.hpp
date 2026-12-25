@@ -13,6 +13,10 @@
 #include "base/atom.hpp"
 #include "css/tokenizer.hpp"
 #include "css/values.hpp"
+#include "style/matrix4.hpp"
+#if WEBKIT_WITH_CLIP_PATH
+#include "style/clip_style.hpp"
+#endif
 #if WEBKIT_WITH_FILTERS
 #include "style/filter_style.hpp"
 #endif
@@ -166,9 +170,17 @@ struct Shadow
 /// x, y. Rotate: radians. Skew: x, y in radians. Matrix: a, b, c, d, e, f.
 struct TransformOp
 {
+#if WEBKIT_WITH_TRANSFORMS_3D
+    /// Translate: x, its percentage, y, its percentage, z. Scale: x, y, z. Rotate: the angle and the axis. Perspective:
+    /// 1 / the distance.
+    enum Kind : std::uint8_t { Translate, Scale, Rotate, Skew, Matrix, Matrix3D, Perspective };
+    static constexpr int kValues = 16;
+#else
     enum Kind : std::uint8_t { Translate, Scale, Rotate, Skew, Matrix };
+    static constexpr int kValues = 6;
+#endif
     Kind kind = Matrix;
-    float v[6] = {0, 0, 0, 0, 0, 0};
+    float v[kValues] = {};
 };
 
 /// The functions of a transform as one 2D matrix [a c e; b d f], in their order. A translation by a percentage moves by a
@@ -181,7 +193,68 @@ struct Transform
     static constexpr std::uint8_t kMaxOps = 6, kNoOps = 0xFF;
     std::uint8_t opCount = 0;  ///< kNoOps: more functions than `ops` holds
     TransformOp ops[kMaxOps];
+#if WEBKIT_WITH_TRANSFORMS_3D
+    /// The same functions in space, with the parts of the width and the height in the last column. The 2D matrix is the
+    /// part of it that a flat drawing uses.
+    Matrix4 full;
+    float widths[4] = {0, 0, 0, 0}, heights[4] = {0, 0, 0, 0};
 
+    /// The functions have an effect in space.
+    bool deep() const
+    {
+        const float* m = full.m;
+        return m[2] != 0 || m[3] != 0 || m[6] != 0 || m[7] != 0 || m[8] != 0 || m[9] != 0 || m[10] != 1 || m[11] != 0 || m[14] != 0 ||
+               m[15] != 1 || widths[2] != 0 || widths[3] != 0 || heights[2] != 0 || heights[3] != 0;
+    }
+    /// The 2D matrix from the full one.
+    void flatten()
+    {
+        a = full.m[0], b = full.m[1], c = full.m[4], d = full.m[5], e = full.m[12], f = full.m[13];
+        ew = widths[0], fw = widths[1], eh = heights[0], fh = heights[1];
+    }
+    /// The matrix for a box of this size (about its corner).
+    Matrix4 matrix4(float width, float height) const
+    {
+        Matrix4 r = full;
+        for (int i = 0; i < 4; ++i)
+            r.m[12 + i] += widths[i] * width + heights[i] * height;
+        return r;
+    }
+    /// Add a function at the end.
+    void append(const TransformOp& op)
+    {
+        const float* v = op.v;
+        Matrix4 r;
+        switch (op.kind) {
+        case TransformOp::Translate:
+            for (int i = 0; i < 4; ++i)
+                widths[i] += full.m[i] * v[1], heights[i] += full.m[4 + i] * v[3];
+            r = Matrix4::translation(v[0], v[2], v[4]);
+            break;
+        case TransformOp::Scale: r.m[0] = v[0], r.m[5] = v[1], r.m[10] = v[2]; break;
+        case TransformOp::Rotate: {
+            const float length = std::sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]);
+            if (length == 0)
+                break;
+            const float x = v[1] / length, y = v[2] / length, z = v[3] / length, si = std::sin(v[0]), co = std::cos(v[0]), k = 1 - co;
+            r.m[0] = co + x * x * k, r.m[1] = y * x * k + z * si, r.m[2] = z * x * k - y * si;
+            r.m[4] = x * y * k - z * si, r.m[5] = co + y * y * k, r.m[6] = z * y * k + x * si;
+            r.m[8] = x * z * k + y * si, r.m[9] = y * z * k - x * si, r.m[10] = co + z * z * k;
+            break;
+        }
+        case TransformOp::Skew: r.m[1] = std::tan(v[1]), r.m[4] = std::tan(v[0]); break;
+        case TransformOp::Matrix: r = Matrix4::flat({v[0], v[1], v[2], v[3], v[4], v[5]}); break;
+        case TransformOp::Matrix3D: std::copy(v, v + 16, r.m); break;
+        case TransformOp::Perspective: r.m[11] = -v[0]; break;
+        }
+        full = full * r;
+        flatten();
+        if (opCount < kMaxOps)
+            ops[opCount++] = op;
+        else
+            opCount = kNoOps;
+    }
+#else
     /// Multiply by a matrix from the right.
     void multiply(float a2, float b2, float c2, float d2, float e2, float f2)
     {
@@ -209,6 +282,7 @@ struct Transform
         else
             opCount = kNoOps;
     }
+#endif
 
     /// The matrix for a box of this size, about the point (ox, oy) of the box: a, b, c, d, e, f.
     void matrix(float width, float height, float ox, float oy, float out[6]) const
@@ -506,6 +580,13 @@ struct ComputedStyle
     const Transform* rotate = nullptr;
     const Transform* scale = nullptr;
     Length transformOriginX = Length::pct(50), transformOriginY = Length::pct(50);  ///< in the border box
+#if WEBKIT_WITH_TRANSFORMS_3D
+    float transformOriginZ = 0;
+    float perspective = -1;  ///< the distance of the eye for the children, in px; below 0: none
+    Length perspectiveOriginX = Length::pct(50), perspectiveOriginY = Length::pct(50);
+    bool preserve3d = false;      ///< transform-style: preserve-3d
+    bool backfaceHidden = false;
+#endif
     TextOverflow textOverflow = TextOverflow::Clip;
     bool webkitBox = false;  ///< display: -webkit-box (laid out as flex; as a block when -webkit-line-clamp counts its lines)
     ObjectFit objectFit = ObjectFit::Fill;
@@ -517,6 +598,9 @@ struct ComputedStyle
     std::uint8_t textBoxEdgeUnder = 0; ///< the bottom: 0 the text, 1 the baseline
     bool isLink = false;  ///< an <a href> or inside one (for the pointer and the status text)
     bool hasFilterOrClip = false;
+#if WEBKIT_WITH_CLIP_PATH
+    const ClipShape* clipPath = nullptr;
+#endif
 #if WEBKIT_WITH_FILTERS
     const FilterStyle* filter = nullptr;          ///< null: none, or one that this engine cannot read (a url)
     const FilterStyle* backdropFilter = nullptr;
@@ -555,7 +639,17 @@ struct ComputedStyle
     bool isFloating() const { return floating != FloatType::None; }
     bool isOutOfFlow() const { return position == Position::Absolute || position == Position::Fixed; }
     bool isPositioned() const { return position != Position::Static; }
+#if WEBKIT_WITH_TRANSFORMS_3D
+    /// (A perspective and preserve-3d make a stacking context and hold the fixed boxes, as a transform does.)
+    bool transformed() const { return transform || translate || rotate || scale || perspective >= 0 || preserve3d; }
+    /// The children are in one space with the box. (What makes one picture of the box makes it flat.)
+    bool keeps3d() const
+    {
+        return preserve3d && opacity >= 1 && !hasFilterOrClip && !masked && overflowX == Overflow::Visible && overflowY == Overflow::Visible;
+    }
+#else
     bool transformed() const { return transform || translate || rotate || scale; }
+#endif
     /// translate, rotate, scale and transform in this order as one matrix (a, b, c, d, e, f), for a box of this size
     /// about its transform-origin.
     void transformMatrix(float width, float height, float out[6]) const
@@ -572,6 +666,22 @@ struct ComputedStyle
             const float e = out[0] * m[4] + out[2] * m[5] + out[4], f = out[1] * m[4] + out[3] * m[5] + out[5];
             out[0] = a, out[1] = b, out[2] = c, out[3] = d, out[4] = e, out[5] = f;
         }
+    }
+    /// The same in space, about the corner of the box.
+    Matrix4 transformMatrix4(float width, float height) const
+    {
+#if WEBKIT_WITH_TRANSFORMS_3D
+        const float ox = transformOriginX.resolve(width, 0), oy = transformOriginY.resolve(height, 0);
+        Matrix4 r = Matrix4::translation(ox, oy, transformOriginZ);
+        for (const Transform* t : {translate, rotate, scale, transform})
+            if (t)
+                r = r * t->matrix4(width, height);
+        return r * Matrix4::translation(-ox, -oy, -transformOriginZ);
+#else
+        float m[6];
+        transformMatrix(width, height, m);
+        return Matrix4::flat(m);
+#endif
     }
     bool scrolls() const { return overflowX != Overflow::Visible || overflowY != Overflow::Visible; }
     float usedBorder(int side) const

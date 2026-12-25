@@ -57,6 +57,96 @@ struct Deferred
     std::uint32_t clipBegin = 0, clipCount = 0;  ///< the overflow clips around it, in Painter::clipPool_
 };
 
+#if WEBKIT_WITH_TRANSFORMS_3D
+/// What a box of a space (transform-style: preserve-3d) draws, as a group of items with its matrix.
+struct SpacePlane
+{
+    std::size_t begin, end;  ///< its items
+    Matrix4 m;
+    float x, y, w, h;        ///< the box
+};
+
+struct Space
+{
+    const LayoutBox* box;
+    Matrix4 m;
+    std::vector<SpacePlane>* planes;
+};
+
+/// Puts the planes in the order of the paint, the farthest first: each plane divides the others into those behind it
+/// and those before it, by their middles. (Planes that go through each other are not cut.)
+void orderPlanes(std::vector<std::size_t>& list, const std::vector<SpacePlane>& planes, std::vector<std::size_t>& out, int depth = 0)
+{
+    if (list.size() < 2) {
+        out.insert(out.end(), list.begin(), list.end());
+        return;
+    }
+    struct Point
+    {
+        double x, y, z;
+    };
+    const auto point = [&](std::size_t i, float dx, float dy) {
+        const SpacePlane& p = planes[i];
+        float x, y, z;
+        p.m.map(p.x + p.w * dx, p.y + p.h * dy, x, y, &z);
+        return Point{x, y, z};
+    };
+    if (depth > 40) {
+        std::stable_sort(list.begin(), list.end(), [&](std::size_t a, std::size_t b) { return point(a, 0.5f, 0.5f).z < point(b, 0.5f, 0.5f).z; });
+        out.insert(out.end(), list.begin(), list.end());
+        return;
+    }
+    const std::size_t pivot = list[list.size() / 2];
+    const SpacePlane& plane = planes[pivot];
+    // (A box without an area has a plane too: its directions are 1 px long.)
+    const float dx = plane.w > 0 ? 1 : 0, dy = plane.h > 0 ? 1 : 0;
+    const Point o = point(pivot, 0, 0), a = point(pivot, dx, 0), b = point(pivot, 0, dy);
+    const Point u{a.x - o.x, a.y - o.y, a.z - o.z}, v{b.x - o.x, b.y - o.y, b.z - o.z};
+    Point n{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
+    const double length = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+    if (length < 1e-9)
+        n = Point{0, 0, 1};
+    else
+        n = Point{n.x / length, n.y / length, n.z / length};
+    if (n.z < 0)
+        n = Point{-n.x, -n.y, -n.z};
+    std::vector<std::size_t> behind, same, before;
+    for (const std::size_t i : list) {
+        const Point c = point(i, 0.5f, 0.5f);
+        const double d = (c.x - o.x) * n.x + (c.y - o.y) * n.y + (c.z - o.z) * n.z;
+        (i == pivot || std::abs(d) < 0.01 ? same : d < 0 ? behind : before).push_back(i);
+    }
+    orderPlanes(behind, planes, out, depth + 1);
+    out.insert(out.end(), same.begin(), same.end());
+    orderPlanes(before, planes, out, depth + 1);
+}
+
+/// The matrix of a Transform item. False: the box is all behind the eye.
+bool setMatrix(DisplayItem& item, const Matrix4& m, float x, float y, float w, float h)
+{
+    float px, py;
+    bool seen = false;
+    for (const float cx : {x, x + w})
+        for (const float cy : {y, y + h})
+            seen = m.map(cx, cy, px, py) || seen;
+    if (!seen)
+        return false;
+    const float* v = m.m;
+    float k = v[15];
+#if defined(__APPLE__)
+    // (Core Graphics has no perspective: the size that it gives to the middle of the box.)
+    k = std::max(1e-4f, v[3] * (x + w / 2) + v[7] * (y + h / 2) + v[15]);
+#else
+    if (std::abs(v[3]) > 1e-7f || std::abs(v[7]) > 1e-7f) {
+        item.p[0] = v[3], item.p[1] = v[7], item.p[2] = v[15];
+        k = 1;
+    }
+#endif
+    item.m[0] = v[0] / k, item.m[1] = v[1] / k, item.m[2] = v[4] / k, item.m[3] = v[5] / k, item.m[4] = v[12] / k, item.m[5] = v[13] / k;
+    return true;
+}
+#endif
+
 /// The scroll bars of a box, to paint when the context around it has painted its positioned descendants.
 struct Bar
 {
@@ -121,6 +211,9 @@ private:
     {
         const ComputedStyle& s = *b->style;
         return b->isOutOfFlow() || s.position == Position::Relative || s.position == Position::Sticky ||
+#if WEBKIT_WITH_TRANSFORMS_3D
+               s.backfaceHidden ||
+#endif
                s.opacity < 1 || s.transformed() || s.hasFilterOrClip || s.masked || (!s.zIndexAuto && flexOrGridItem(b));
     }
 
@@ -138,6 +231,10 @@ private:
     static bool flatContext(const LayoutBox* b)
     {
         const ComputedStyle& s = *b->style;
+#if WEBKIT_WITH_TRANSFORMS_3D
+        if (s.backfaceHidden)
+            return false;
+#endif
         return b->parent && s.zIndexAuto && (s.position == Position::Absolute || s.position == Position::Relative) &&
                !(s.opacity < 1 || s.transformed() || s.hasFilterOrClip || s.masked || s.clipEmpty);
     }
@@ -235,6 +332,22 @@ private:
         const ComputedStyle& s = *b->style;
         if (s.clipEmpty && b->isOutOfFlow())
             return;
+#if WEBKIT_WITH_TRANSFORMS_3D
+        Space* const outer = space_;
+        const bool box = b->kind != BoxKind::Inline;
+        const bool inside = box && outer && holderOf(b) == outer->box, keeps = box && s.keeps3d();
+        const std::size_t firstItem = out_.items.size();
+        std::vector<SpacePlane> planes;
+        Space space{b, Matrix4(), inside ? outer->planes : &planes};
+        if (inside || (box && s.transformed()))
+            space.m = placedMatrix(b, ox + b->x, oy + b->y);
+        if (inside)
+            space.m = outer->m * space.m;
+        bool hidden = box && s.backfaceHidden && space.m.facesAway();
+        if (hidden && !keeps)
+            return;
+        space_ = keeps ? &space : nullptr;
+#endif
         std::vector<Deferred> deferred;
         std::vector<Deferred>* saved = deferred_;
         deferred_ = &deferred;
@@ -254,6 +367,15 @@ private:
             out_.items.push_back(item);
             ++restores;
         }
+#if WEBKIT_WITH_TRANSFORMS_3D
+        if (inside || (box && s.transformed())) {
+            DisplayItem item;
+            item.kind = DisplayItem::Kind::Transform;
+            hidden = !setMatrix(item, space.m, bx, by, b->w, b->h) || hidden;
+            out_.items.push_back(item);
+            ++restores;
+        } else
+#endif
         if (s.transformed()) {
             DisplayItem item;
             item.kind = DisplayItem::Kind::Transform;
@@ -263,6 +385,10 @@ private:
             out_.items.push_back(item);
             ++restores;
         }
+#if WEBKIT_WITH_CLIP_PATH
+        if (clipPathOf(b, bx, by, out_))
+            ++restores;
+#endif
         if (s.masked && b->kind != BoxKind::Inline) {
             // Only the part of the box that its mask covers shows: the alpha of the mask image, in the border box.
             DisplayItem item;
@@ -320,6 +446,15 @@ private:
         std::stable_sort(deferred.begin(), deferred.end(), [](const Deferred& x, const Deferred& y) {
             return x.z != y.z ? x.z < y.z : x.order < y.order;
         });
+#if WEBKIT_WITH_TRANSFORMS_3D
+        // The boxes in the space of this one: planes of their own, after the group of this one.
+        std::vector<Deferred> apart;
+        if (keeps) {
+            const auto it = std::stable_partition(deferred.begin(), deferred.end(), [&](const Deferred& d) { return holderOf(d.box) != b; });
+            apart.assign(it, deferred.end());
+            deferred.erase(it, deferred.end());
+        }
+#endif
         // Negative z-index: below the flow (moved to just after the background).
         std::size_t negativeStart = out_.items.size();
         for (const Deferred& d : deferred) {
@@ -341,6 +476,37 @@ private:
             item.kind = DisplayItem::Kind::Restore;
             out_.items.push_back(item);
         }
+#if WEBKIT_WITH_TRANSFORMS_3D
+        if (hidden)
+            out_.items.resize(firstItem);
+        if (inside || keeps) {
+            std::vector<SpacePlane>& all = *space.planes;
+            const std::size_t own = all.size();
+            if (out_.items.size() > firstItem + 2)  // (more than the Transform and its Restore)
+                all.push_back(SpacePlane{firstItem, out_.items.size(), space.m, bx, by, b->w, b->h});
+            const std::size_t children = all.size();
+            std::size_t below = children;
+            for (const Deferred& d : apart) {
+                paintDeferred(d);
+                if (d.z < 0)
+                    below = all.size();
+            }
+            std::rotate(all.begin() + std::ptrdiff_t(own), all.begin() + std::ptrdiff_t(children), all.begin() + std::ptrdiff_t(below));
+        }
+        if (keeps && !inside) {
+            std::vector<std::size_t> list(planes.size()), order;
+            for (std::size_t i = 0; i < list.size(); ++i)
+                list[i] = i;
+            orderPlanes(list, planes, order);
+            std::vector<DisplayItem> items;
+            items.reserve(out_.items.size() - firstItem);
+            for (const std::size_t i : order)
+                items.insert(items.end(), out_.items.begin() + std::ptrdiff_t(planes[i].begin), out_.items.begin() + std::ptrdiff_t(planes[i].end));
+            out_.items.resize(firstItem);
+            out_.items.insert(out_.items.end(), items.begin(), items.end());
+        }
+        space_ = outer;
+#endif
     }
 
     void paintChild(LayoutBox* c, float ox, float oy)
@@ -1747,6 +1913,9 @@ private:
     platform::Platform& platform_;
     const PaintOptions& options_;
     DisplayList& out_;
+#if WEBKIT_WITH_TRANSFORMS_3D
+    Space* space_ = nullptr;  ///< of the box around, when it keeps the 3D of its children
+#endif
     std::vector<Deferred>* deferred_ = nullptr;
     std::vector<Bar>* bars_ = nullptr;  // the scroll bars of the boxes in the flow of the context being painted
     std::size_t order_ = 0;
@@ -1908,9 +2077,35 @@ CullRect drawBounds(const DisplayList& list, const DisplayItem& it)
     }
 }
 
+/// Where the item can draw, in its own coordinates, as near to the drawing as the engine knows it.
+CullRect damageBounds(const DisplayList& list, const DisplayItem& it)
+{
+    if (it.kind != DisplayItem::Kind::Text || !it.font)
+        return drawBounds(list, it);
+    const float size = it.font->description.size;
+    const std::string_view text = list.textOf(it);
+    float width = it.font->measure(text);
+    width += std::max(0.f, it.letterSpacing) * float(text.size()) + std::max(0.f, it.wordSpacing) * float(std::count(text.begin(), text.end(), ' '));
+    // (A glyph can go outside the line box of its font: an italic, a swash, a mark of a fallback font.)
+    const platform::FontMetrics& f = it.font->metrics;
+    return CullRect{it.x - size - 2, it.y - std::max(f.ascent, size) - size - 2, it.x + width + size + 2,
+                    it.y + std::max(f.descent, size / 3) + size + 2};
+}
+
 }  // namespace
 
 namespace {
+
+#if WEBKIT_WITH_TRANSFORMS_3D
+/// Where the content of a Transform with a perspective shows, in the coordinates around it.
+CullRect shownRect(const DisplayItem& it)
+{
+    PlaneBounds part, shown;
+    if (!perspectiveBounds(it, PlaneBounds{it.x, it.y, it.x + it.w, it.y + it.h}, part, shown))
+        return CullRect{0, 0, 0, 0};
+    return CullRect{shown.l - 1, shown.t - 1, shown.r + 1, shown.b + 1};
+}
+#endif
 
 /// The cull pass over `items` in place, for the part `area` of the viewport of `list`.
 void cullItems(const DisplayList& list, std::vector<DisplayItem>& items, const CullRect& area)
@@ -1924,6 +2119,9 @@ void cullItems(const DisplayList& list, std::vector<DisplayItem>& items, const C
         bool draws;
     };
     std::vector<Group> groups;
+#if WEBKIT_WITH_TRANSFORMS_3D
+    int measured = 0;  // the groups with a perspective around the item: the bounds of what they draw count
+#endif
     CullRect clip = area;
     float m[6] = {1, 0, 0, 1, 0, 0};
     CullRect bounds{1e30f, 1e30f, -1e30f, -1e30f};
@@ -1972,6 +2170,15 @@ void cullItems(const DisplayList& list, std::vector<DisplayItem>& items, const C
             clip = it.kind == DisplayItem::Kind::Filter ? CullRect{-1e30f, -1e30f, 1e30f, 1e30f} : inner;
             bounds = CullRect{1e30f, 1e30f, -1e30f, -1e30f};
             draws = false;
+#if WEBKIT_WITH_TRANSFORMS_3D
+            if (it.kind == DisplayItem::Kind::Transform && it.hasPerspective()) {
+                // (All of the group stays, in its own coordinates; the Restore measures it.)
+                const float n[6] = {1, 0, 0, 1, 0, 0};
+                std::copy(n, n + 6, m);
+                clip = CullRect{-1e30f, -1e30f, 1e30f, 1e30f};
+                ++measured;
+            } else
+#endif
             if (it.kind == DisplayItem::Kind::Transform) {
                 const float n[6] = {m[0] * it.m[0] + m[2] * it.m[1], m[1] * it.m[0] + m[3] * it.m[1], m[0] * it.m[2] + m[2] * it.m[3],
                                     m[1] * it.m[2] + m[3] * it.m[3], m[0] * it.m[4] + m[2] * it.m[5] + m[4],
@@ -1991,6 +2198,10 @@ void cullItems(const DisplayList& list, std::vector<DisplayItem>& items, const C
             }
             const Group g = groups.back();
             groups.pop_back();
+#if WEBKIT_WITH_TRANSFORMS_3D
+            if (items[g.opener].kind == DisplayItem::Kind::Transform && items[g.opener].hasPerspective())
+                --measured;
+#endif
             if (!draws) {
                 out = g.opener;  // (the group draws nothing: it goes)
             } else {
@@ -2026,6 +2237,19 @@ void cullItems(const DisplayList& list, std::vector<DisplayItem>& items, const C
                 const DisplayItem& f = items[g.opener];
                 inner = intersect(clip, mapRect(m, CullRect{f.x, f.y, f.x + f.w, f.y + f.h}));
             }
+#if WEBKIT_WITH_TRANSFORMS_3D
+            if (DisplayItem& it = items[g.opener]; innerDraws && it.kind == DisplayItem::Kind::Transform && it.hasPerspective()) {
+                it.x = std::floor(inner.l), it.y = std::floor(inner.t);
+                it.w = std::ceil(inner.r) - it.x, it.h = std::ceil(inner.b) - it.y;
+                inner = intersect(clip, mapRect(m, shownRect(it)));
+                if (inner.empty()) {
+                    out = g.opener;
+                    bounds = g.bounds;
+                    draws = g.draws;
+                    break;
+                }
+            }
+#endif
             bounds = g.bounds;
             draws = g.draws;
             if (innerDraws)
@@ -2033,7 +2257,11 @@ void cullItems(const DisplayList& list, std::vector<DisplayItem>& items, const C
             break;
         }
         default: {
+#if WEBKIT_WITH_TRANSFORMS_3D
+            const CullRect where = intersect(clip, mapRect(m, measured ? damageBounds(list, it) : drawBounds(list, it)));
+#else
             const CullRect where = intersect(clip, mapRect(m, drawBounds(list, it)));
+#endif
             if (where.empty())
                 break;
             keep(i);
@@ -2132,6 +2360,15 @@ std::uint64_t itemKey(const DisplayList& list, const DisplayItem& it, const floa
         return mix(h, bits(it.alpha) | std::uint64_t(it.composite) << 32);  // (its rectangle is a hint from the cull pass)
     h = mix(h, bits(m[0]) | bits(m[1]) << 32);
     h = mix(h, bits(m[2]) | bits(m[3]) << 32);
+#if WEBKIT_WITH_TRANSFORMS_3D
+    if (it.kind == DisplayItem::Kind::Transform && it.hasPerspective()) {
+        for (const float v : it.m)
+            h = mix(h, bits(v));
+        for (const float v : it.p)
+            h = mix(h, bits(v));
+        return mix(h, quantum(m[4] + moveX) ^ quantum(m[5] + moveY) << 32);
+    }
+#endif
     if (it.kind == DisplayItem::Kind::Transform)
         return h;  // (the items inside have the place)
     float ox = it.x, oy = it.y;
@@ -2205,21 +2442,6 @@ std::uint64_t itemKey(const DisplayList& list, const DisplayItem& it, const floa
     }
 }
 
-/// Where the item can draw, in its own coordinates, as near to the drawing as the engine knows it.
-CullRect damageBounds(const DisplayList& list, const DisplayItem& it)
-{
-    if (it.kind != DisplayItem::Kind::Text || !it.font)
-        return drawBounds(list, it);
-    const float size = it.font->description.size;
-    const std::string_view text = list.textOf(it);
-    float width = it.font->measure(text);
-    width += std::max(0.f, it.letterSpacing) * float(text.size()) + std::max(0.f, it.wordSpacing) * float(std::count(text.begin(), text.end(), ' '));
-    // (A glyph can go outside the line box of its font: an italic, a swash, a mark of a fallback font.)
-    const platform::FontMetrics& f = it.font->metrics;
-    return CullRect{it.x - size - 2, it.y - std::max(f.ascent, size) - size - 2, it.x + width + size + 2,
-                    it.y + std::max(f.descent, size / 3) + size + 2};
-}
-
 struct DamageEntry
 {
     std::uint64_t key;
@@ -2266,6 +2488,17 @@ void damageEntries(const DisplayList& list, float moveX, float moveY, std::vecto
                 filtered = true;
                 area = clip;
             }
+#if WEBKIT_WITH_TRANSFORMS_3D
+            if (it.kind == DisplayItem::Kind::Transform && it.hasPerspective()) {
+                // (As a filter: a change in it can change all that it shows.)
+                if (!filtered) {
+                    const CullRect r = mapRect(m, shownRect(it));
+                    filtered = true;
+                    area = intersect(clip, CullRect{r.l + moveX, r.t + moveY, r.r + moveX, r.b + moveY});
+                }
+                break;
+            }
+#endif
             if (it.kind == DisplayItem::Kind::Transform) {
                 const float n[6] = {m[0] * it.m[0] + m[2] * it.m[1], m[1] * it.m[0] + m[3] * it.m[1], m[0] * it.m[2] + m[2] * it.m[3],
                                     m[1] * it.m[2] + m[3] * it.m[3], m[0] * it.m[4] + m[2] * it.m[5] + m[4],
@@ -2318,6 +2551,35 @@ void damageEntries(const DisplayList& list, float moveX, float moveY, std::vecto
 }
 
 }  // namespace
+
+#if WEBKIT_WITH_TRANSFORMS_3D
+bool perspectiveBounds(const DisplayItem& it, const PlaneBounds& r, PlaneBounds& part, PlaneBounds& shown)
+{
+    // The corners, cut at the line where the picture would be 64 times as large.
+    const float near = 1 / 64.f, corner[4][2] = {{r.l, r.t}, {r.r, r.t}, {r.r, r.b}, {r.l, r.b}};
+    const auto depth = [&](const float* p) { return it.p[0] * p[0] + it.p[1] * p[1] + it.p[2]; };
+    part = shown = PlaneBounds{1e30f, 1e30f, -1e30f, -1e30f};
+    const auto add = [&](float x, float y) {
+        const float p[2] = {x, y}, w = depth(p);
+        const float sx = (it.m[0] * x + it.m[2] * y + it.m[4]) / w, sy = (it.m[1] * x + it.m[3] * y + it.m[5]) / w;
+        part = PlaneBounds{std::min(part.l, x), std::min(part.t, y), std::max(part.r, x), std::max(part.b, y)};
+        shown = PlaneBounds{std::min(shown.l, sx), std::min(shown.t, sy), std::max(shown.r, sx), std::max(shown.b, sy)};
+    };
+    for (int i = 0; i < 4; ++i) {
+        const float *a = corner[i], *b = corner[(i + 1) % 4], wa = depth(a), wb = depth(b);
+        if (wa >= near)
+            add(a[0], a[1]);
+        if ((wa < near) != (wb < near)) {
+            // (A little to the side that shows: the division has no 0.)
+            const float t = std::clamp((near - wa) / (wb - wa), 0.f, 1.f);
+            const float x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t, p[2] = {x, y};
+            if (depth(p) > near / 2)
+                add(x, y);
+        }
+    }
+    return part.l < part.r && part.t < part.b;
+}
+#endif
 
 void cullDisplayList(DisplayList& list) { cullItems(list, list.items, CullRect{0, 0, list.width, list.height}); }
 

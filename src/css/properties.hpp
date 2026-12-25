@@ -21,6 +21,13 @@ namespace webkit::css {
 #else
 #define WEBKIT_BACKDROP_PROPERTY(X)
 #endif
+#if WEBKIT_WITH_TRANSFORMS_3D
+#define WEBKIT_SPACE_PROPERTIES(X)                                                                                     \
+    X(Perspective, "perspective", false) X(PerspectiveOrigin, "perspective-origin", false)                           \
+    X(TransformStyle, "transform-style", false) X(BackfaceVisibility, "backface-visibility", false)
+#else
+#define WEBKIT_SPACE_PROPERTIES(X)
+#endif
 #define WEBKIT_LONGHANDS(X)                                                                                            \
     X(Display, "display", false) X(Position, "position", false) X(Float, "float", false) X(Clear, "clear", false)      \
     X(BoxSizing, "box-sizing", false) X(Visibility, "visibility", true) X(OverflowX, "overflow-x", false)              \
@@ -66,7 +73,7 @@ namespace webkit::css {
     X(GridRowStart, "grid-row-start", false) X(GridRowEnd, "grid-row-end", false) X(Content, "content", false)      \
     X(Cursor, "cursor", true) X(PointerEvents, "pointer-events", true) X(ScrollbarWidth, "scrollbar-width", false) X(BoxShadow, "box-shadow", false)             \
     X(TextShadow, "text-shadow", true) X(Transform, "transform", false) X(TransformOrigin, "transform-origin", false) X(BorderCollapse, "border-collapse", true)   \
-    X(Translate, "translate", false) X(Rotate, "rotate", false) X(Scale, "scale", false)                                \
+    X(Translate, "translate", false) X(Rotate, "rotate", false) X(Scale, "scale", false) WEBKIT_SPACE_PROPERTIES(X)                                \
     X(BorderSpacing, "border-spacing", true) X(TableLayout, "table-layout", false) X(CaptionSide, "caption-side", true) \
     X(ObjectFit, "object-fit", false) X(AspectRatio, "aspect-ratio", false) X(Direction, "direction", true)          \
     X(Quotes, "quotes", true) X(CounterReset, "counter-reset", false) X(CounterIncrement, "counter-increment", false) X(CounterSet, "counter-set", false) \

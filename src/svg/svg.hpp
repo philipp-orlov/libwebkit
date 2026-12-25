@@ -17,6 +17,9 @@ namespace webkit {
 
 class Element;
 struct Url;
+#if WEBKIT_WITH_CLIP_PATH
+struct ClipShape;
+#endif
 
 namespace svg {
 
@@ -39,11 +42,22 @@ const Element* hitTest(const Element& root, float x, float y, float w, float h, 
 bool bounds(const Element& root, float x, float y, float w, float h, const Element& element, bool local,
             platform::Platform& platform, float out[4]);
 
+#if WEBKIT_WITH_CLIP_PATH
+/// The clip-path of a box of HTML: a ClipPath item at the end of `out`. `box` is the border box (x, y, width, height), and
+/// `area` the box that the shape is for. False: nothing clips (a url() without a <clipPath>).
+bool clipPath(const ClipShape& shape, const Element* element, const float box[4], const float area[4], DisplayList& out);
+/// The point is in the shape that clipPath() gave.
+bool clipPathHas(const DisplayList& list, float x, float y);
+#endif
+
 /// An SVG file as an image. Null when the data is not SVG.
 std::shared_ptr<platform::Image> decodeImage(const std::string& data, const Url& base);
 
 /// The root <svg> element of an image from decodeImage, or null for other images.
 const Element* imageRoot(const platform::Image& image);
+
+/// The pixels of an image from decodeImage at its own size, for a canvas. Null for other images.
+std::shared_ptr<platform::Image> raster(const platform::Image& image, platform::Platform& platform);
 
 /// SVG path data (as the d attribute has it) added to the verbs and points of a canvas path (for Path2D).
 void pathData(std::string_view d, std::vector<std::uint8_t>& verbs, std::vector<float>& points);
