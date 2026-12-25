@@ -612,10 +612,10 @@ int main()
         CHECK_EQ(eval("[document.fullscreenElement === v, v.getBoundingClientRect().width, v.paused].join()"), "\"true,500,true\"");
         press(500 - 6 - 32 + 13, 400 - 6 - 15);  // (the button of the video that now covers the view)
         CHECK(!videoView.isFullscreen());
-        // A canvas draws the frame of a video.
+        // A canvas draws the frame of a video; the page cannot read the pixels of a file of another origin.
         CHECK_EQ(eval("const c = document.createElement('canvas'); c.width = c.height = 10; const x = c.getContext('2d');"
-                      " x.drawImage(v, 0, 0, 10, 10); const d = x.getImageData(5, 5, 1, 1).data; d[2] > 180 && d[0] < 80"),
-                 "true");
+                      " x.drawImage(v, 0, 0, 10, 10); try { x.getImageData(5, 5, 1, 1); 'read' } catch (e) { e.name }"),
+                 "\"SecurityError\"");
         // A file that is no video: the error event, and play() fails.
         CHECK_EQ(eval("window.bad = ''; const a = new Audio('file:///System/Library/CoreServices/SystemVersion.plist');"
                       " a.onerror = () => { bad += 'error' + a.error.code; }; a.play().then(() => { bad += ' played'; }, e => { bad += ' ' + e.name; }); 0"),
@@ -728,7 +728,8 @@ int main()
         WebView v(cfg);
         Done loaded;
         v.navigationDelegate = &loaded;
-        v.loadHTMLString("<video id=v muted src='http://127.0.0.1:" + std::to_string(server.boundPort()) + "/red-blue.mp4'></video>", "about:blank");
+        const std::string site = "http://127.0.0.1:" + std::to_string(server.boundPort());
+        v.loadHTMLString("<video id=v muted src='" + site + "/red-blue.mp4'></video>", site + "/");
         runUntil(mac.runLoop(), [&] { return loaded.finished; });
         std::string state;
         for (int i = 0; i < 50 && state.rfind("\"4,2", 0) != 0; ++i) {
@@ -743,6 +744,22 @@ int main()
             runUntil(mac.runLoop(), [&] { return std::chrono::steady_clock::now() > until; });
         }
         CHECK_EQ(state, std::string("\"4,2,160\""));
+        // The video is of the origin of the page: a canvas gives its pixels.
+        std::string red;
+        for (int i = 0; i < 50 && red != "true"; ++i) {
+            bool got = false;
+            v.evaluateJavaScript("(() => { const c = document.createElement('canvas'); c.width = c.height = 10; const x = c.getContext('2d');"
+                                 " x.drawImage(document.getElementById('v'), 0, 0, 10, 10); const d = x.getImageData(5, 5, 1, 1).data;"
+                                 " return d[0] > 180 && d[2] < 80; })()",
+                                 [&](const std::string& json, const Error* e) {
+                                     red = e ? "error" : json;
+                                     got = true;
+                                 });
+            runUntil(mac.runLoop(), [&] { return got; });
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+            runUntil(mac.runLoop(), [&] { return std::chrono::steady_clock::now() > until; });
+        }
+        CHECK_EQ(red, std::string("true"));
         {
             WebView w(cfg);
             Done webmLoaded;
