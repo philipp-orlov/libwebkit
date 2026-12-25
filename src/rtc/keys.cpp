@@ -153,6 +153,11 @@ bool verifyWith(View certificate, std::uint16_t algorithm, View data, View signa
     return false;
 }
 
+#if !defined(_WIN32)
+// (Pages have no RTCPeerConnection here yet: bindings_window.cpp.)
+std::unique_ptr<PrivateKey> makeKey(bool) { return nullptr; }
+#endif
+
 std::shared_ptr<const Certificate> makeCertificate()
 {
     auto out = std::make_shared<Certificate>();
