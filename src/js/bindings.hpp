@@ -97,6 +97,8 @@ public:
     virtual Document& document() = 0;
     virtual platform::Platform& platform() = 0;
     virtual Loader& loader() = 0;
+    /// URL.revokeObjectURL ran: what the host keeps for this blob: URL can go.
+    virtual void blobRevoked(const std::string&) {}
     virtual CookieJar& cookies() = 0;
     /// The host of the page in the address field: cookies and the loader know a third party by it. Empty: none.
     virtual std::string firstParty() { return std::string(); }
@@ -365,11 +367,15 @@ public:
     /// Dispatch a DragEvent with its DataTransfer: `files` for a drop; before it (null) the page gets only the MIME types.
     /// True: a listener took it (preventDefault, and a dropEffect that is not "none").
     bool dispatchDrag(EventTarget& target, Event& event, const std::vector<std::string>& types, const std::vector<WebFile>* files);
+    /// Dispatch a ClipboardEvent "paste" with the text and the files of the clipboard. False: a listener canceled it.
+    bool dispatchPaste(EventTarget& target, Event& event, const std::string& text, const std::vector<WebFile>& files);
     /// The files of a file field changed: the next `input.files` is a new list.
     void filesChanged(Element& input);
     /// Keeps the wrapper of `element` (its listeners) while the panel of a file field is open: a script can click a field
     /// that is in no document. Null: no more.
     void keepElement(Element* element);
+    /// Free the unreachable cycles of the context now (with them the removed elements that only scripts in a cycle hold).
+    void collectGarbage();
     /// The window as an event target (load, resize, popstate, ...).
     EventTarget& window();
 
@@ -378,9 +384,9 @@ public:
     void mediaSourceChanged(const std::string& url);
 #endif
 #if WEBKIT_WITH_SELECTION
-    /// The copy, cut or paste event at `target`, with `text` for a paste. True: a listener canceled it; `out` is the text
+    /// The copy or cut event at `target`. True: a listener canceled it; `out` is the text
     /// that it wants in the clipboard.
-    bool clipboardEvent(const char* type, Node& target, const std::string& text, std::string& out);
+    bool clipboardEvent(const char* type, Node& target, std::string& out);
     /// What a key or a command does in the editing host of the selection (editing.js). False: nothing.
     bool edit(const char* command, const std::string& argument = std::string());
 #endif

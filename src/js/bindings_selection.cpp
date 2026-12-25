@@ -117,13 +117,13 @@ void Bindings::Impl::installSelection()
     global.remove("__editing");
 }
 
-bool Bindings::clipboardEvent(const char* type, Node& target, const std::string& text, std::string& out)
+bool Bindings::clipboardEvent(const char* type, Node& target, std::string& out)
 {
     Impl& d = *impl_;
     bool canceled = false;
     d.enter();
     d.guarded([&] {
-        const Value v = d.clipboardHook.call({d.str(type), d.wrap(&target), d.str(text)});
+        const Value v = d.clipboardHook.call({d.str(type), d.wrap(&target)});
         canceled = !v.isNullish();
         if (canceled)
             out = v.toString();

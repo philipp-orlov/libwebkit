@@ -1843,19 +1843,47 @@ void Page::cut()
         insertIntoField(*field, std::string(), "deleteByCut");
 }
 
+bool Page::pasteEvent(Element& to, const std::string& text)
+{
+    // The page gets the event first: it can take the files, or cancel the insert of the text.
+    if (!bindings_)
+        return true;
+    const Ref<Element> target(&to);
+    const Ref<Event> ev(new Event(doc_->atoms().intern("paste"), EventInterface::ClipboardEvent));
+    ev->bubbles = ev->cancelable = ev->composed = ev->isTrusted = true;
+    ev->timeStamp = monotonicMilliseconds();
+    const std::vector<WebFile> files = view_.host->readClipboardFiles();
+    const std::uint64_t gen = generation_;
+    userGesture_ = true;
+    gestureTime_ = monotonicMilliseconds();
+    const bool insert = bindings_->dispatchPaste(*target, *ev, text, files);
+    userGesture_ = false;
+    if (bindings_)
+        bindings_->runMicrotasks();
+    return gen == generation_ && insert;
+}
+
 void Page::paste()
 {
-#if WEBKIT_WITH_SELECTION
     if (Page* frame = focusedFrame())
         return frame->paste();
+#if WEBKIT_WITH_SELECTION
     clipboardCommand("paste", editableField());
-    return;
+#else
+    if (!doc_ || !view_.host)
+        return;
+    Element* field = editableField();
+    Element* to = focused_.get();
+    if (!to)
+        to = doc_->body() ? doc_->body() : doc_->documentElement();
+    if (!to)
+        return;
+    const std::string text = view_.host->readClipboard();
+    if (!pasteEvent(*to, text))
+        return;
+    if (field && field == editableField() && !text.empty())
+        insertIntoField(*field, text, "insertFromPaste");
 #endif
-    if (Element* field = editableField(); field && view_.host) {
-        const std::string text = view_.host->readClipboard();
-        if (!text.empty())
-            insertIntoField(*field, text, "insertFromPaste");
-    }
 }
 
 void Page::selectAll()

@@ -345,10 +345,9 @@ const trusted = (event, members) => {
         Object.defineProperty(event, name, { value, configurable: true });
     return event;
 };
-/// The event of a clipboard command. What it does: the text for the clipboard, or null when no listener canceled it.
-const clipboardEvent = (type, target, text) => {
+/// The event of a copy or a cut. What it does: the text for the clipboard, or null when no listener canceled it.
+const clipboardEvent = (type, target) => {
     const data = new DataTransfer();
-    if (type === 'paste') data.setData('text/plain', text);
     const event = trusted(new ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true }), { clipboardData: data });
     if (target.dispatchEvent(event)) return null;
     return data.getData('text/plain');

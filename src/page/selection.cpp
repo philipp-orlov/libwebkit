@@ -743,8 +743,11 @@ bool Page::clipboardCommand(const char* type, Element* field)
     const std::uint64_t gen = generation_;
     std::string text = what == "paste" ? view_.host->readClipboard() : password ? std::string() : field ? selectedText() : selectionText();
     std::string out;
-    if (bindings_->clipboardEvent(type, *target, what == "paste" ? text : std::string(), out)) {
-        if (what != "paste" && !out.empty())
+    if (what == "paste") {
+        if (!pasteEvent(static_cast<Element&>(*target), text))
+            return true;
+    } else if (bindings_->clipboardEvent(type, *target, out)) {
+        if (!out.empty())
             view_.host->writeClipboard(out);
         return true;
     }

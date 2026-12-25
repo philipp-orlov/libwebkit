@@ -615,12 +615,27 @@ bool Bindings::dispatchDrag(EventTarget& target, Event& event, const std::vector
     return taken;
 }
 
+bool Bindings::dispatchPaste(EventTarget& target, Event& event, const std::string& text, const std::vector<WebFile>& files)
+{
+    Impl& d = *impl_;
+    Value transfer, holder;  // (they stay while the event runs)
+    d.guarded([&] {
+        transfer = d.makeDataTransfer.call({d.rawFiles(files), Value(true)});
+        if (!text.empty())
+            transfer.invoke("setData", {d.str("text/plain"), d.str(text)});
+        holder = d.wrap(&event);
+        d.setPayload(event, transfer);
+    });
+    return dispatch(target, event);
+}
+
 void Bindings::filesChanged(Element& input)
 {
     impl_->guarded([&] { impl_->wrap(&input).defineProperty("__fileList", Value::undefined(), script::PropertyFlags::Hidden); });
 }
 
 void Bindings::keepElement(Element* element) { impl_->keptElement = element ? impl_->wrap(element) : Value(); }
+void Bindings::collectGarbage() { impl_->ctx.collectGarbage(); }
 
 void Bindings::setPayloadJson(Event& event, std::string_view json)
 {
@@ -1646,7 +1661,7 @@ void Bindings::Impl::installEvents()
         "KeyboardEvent", "FocusEvent",     "InputEvent",          "CustomEvent",     "ErrorEvent",
         "MessageEvent",  "HashChangeEvent", "PopStateEvent",      "ProgressEvent",   "PageTransitionEvent",
         "SubmitEvent",   "StorageEvent",   "PromiseRejectionEvent", "TransitionEvent", "AnimationEvent",
-        "ToggleEvent",   "CompositionEvent", "DragEvent",
+        "ToggleEvent",   "CompositionEvent", "DragEvent",     "ClipboardEvent",
     };
     static const EventInterface kParents[] = {
         EventInterface::Event,      EventInterface::Event,      EventInterface::UIEvent,    EventInterface::MouseEvent,
@@ -1654,7 +1669,7 @@ void Bindings::Impl::installEvents()
         EventInterface::Event,      EventInterface::Event,      EventInterface::Event,      EventInterface::Event,
         EventInterface::Event,      EventInterface::Event,      EventInterface::Event,      EventInterface::Event,
         EventInterface::Event,      EventInterface::Event,      EventInterface::Event,      EventInterface::Event,
-        EventInterface::Event,      EventInterface::UIEvent,    EventInterface::MouseEvent,
+        EventInterface::Event,      EventInterface::UIEvent,    EventInterface::MouseEvent, EventInterface::Event,
     };
     const std::size_t count = sizeof(kNames) / sizeof(kNames[0]);
     eventProtos.assign(count, Value());
@@ -1737,6 +1752,7 @@ void Bindings::Impl::installEvents()
                                          : iface == EventInterface::ErrorEvent           ? "error"
                                          : iface == EventInterface::PromiseRejectionEvent ? "reason"
                                          : iface == EventInterface::DragEvent            ? "dataTransfer"
+                                         : iface == EventInterface::ClipboardEvent       ? "clipboardData"
                                                                                           : nullptr;
                 if (payloadKey && init.has(payloadKey))
                     setPayload(*e, init.get(payloadKey));
@@ -1879,6 +1895,7 @@ void Bindings::Impl::installEvents()
         return Value::undefined();
     }, 15);
     accessor(proto(EventInterface::DragEvent), "dataTransfer", [this, ev](CallInfo& c) { return payloadOf(ev(c)); });
+    accessor(proto(EventInterface::ClipboardEvent), "clipboardData", [this, ev](CallInfo& c) { return payloadOf(ev(c)); });
     Value& pointer = proto(EventInterface::PointerEvent);
     accessor(pointer, "pointerId", [ev](CallInfo& c) { return Value(ev(c).pointerId); });
     accessor(pointer, "pointerType", [this](CallInfo&) { return str("mouse"); });

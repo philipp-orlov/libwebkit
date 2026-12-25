@@ -3074,6 +3074,70 @@ int main()
                             " /Content-Type: text.plain\\s+hello\\s+--/.test(s), /name=\"q\"\\s+1\\s/.test(s)].join()"),
                  std::string("\"true,true,true\""));
     }
+    {
+        // A paste: the page gets the text and the files of the clipboard, and can cancel the insert.
+        struct Clipboard final : WebViewHost
+        {
+            std::vector<WebFile> files;
+            std::string readClipboard() override { return "text"; }
+            std::vector<WebFile> readClipboardFiles() override { return files; }
+        } clipboard;
+        clipboard.files.push_back(WebFile{"image.png", "image/png", 1000, std::make_shared<const std::string>("png")});
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.host = &clipboard;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<body style='margin:0'><input id=i style='width:100px;height:20px'><script>var log = [], take = false;"
+                                "onpaste = (e) => { const c = e.clipboardData; log.push(e.constructor.name, e.isTrusted, c.types, "
+                                "c.getData('text'), c.files.length, c.files[0].name, c.files[0].size); if (take) e.preventDefault(); };</script>",
+                                base + "/paste");
+        });
+        view.paste();
+        CHECK_EQ(eval(view, "log.splice(0).join(' ')"), std::string("\"ClipboardEvent true text/plain,Files text 1 image.png 3\""));
+        view.mouseDown(10, 10);
+        view.mouseUp(10, 10);
+        view.paste();
+        CHECK_EQ(eval(view, "i.value"), std::string("\"text\""));
+        eval(view, "take = true; i.value = ''; 0");
+        view.paste();
+        CHECK_EQ(eval(view, "i.value"), std::string("\"\""));
+    }
+    {
+        // A revoked blob: URL: its image stays while an element uses it, and goes when none does, also when only a
+        // cycle of the script holds the removed element.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] {
+            view.loadHTMLString("<body><script>var log = [], url, kept;"
+                                "const svg = \"<svg xmlns='http://www.w3.org/2000/svg' width='2048' height='2048'/>\";"
+                                "function add() { const i = new Image(); i.onload = () => log.push('load'); i.onerror = () => log.push('error');"
+                                " i.self = i; i.src = url; document.body.append(i); return i; }"
+                                "url = URL.createObjectURL(new Blob([svg], {type: 'image/svg+xml'})); kept = add();</script>",
+                                base + "/revoke");
+        });
+        CHECK(runUntil([&] { return eval(view, "log.length") == "1"; }));
+        eval(view, "URL.revokeObjectURL(url); 0");
+        runUntil([] { return false; }, 1300);
+        eval(view, "add().remove(); 0");  // (the first element still has the image)
+        CHECK(runUntil([&] { return eval(view, "log.length") == "2"; }));
+        eval(view, "url = URL.createObjectURL(new Blob([svg], {type: 'image/svg+xml'})); kept = add(); 0");
+        CHECK(runUntil([&] { return eval(view, "log.length") == "3"; }));
+        eval(view, "kept.remove(); kept = null; URL.revokeObjectURL(url); 0");
+        runUntil([] { return false; }, 1300);
+        eval(view, "add(); 0");
+        CHECK(runUntil([&] { return eval(view, "log.length") == "4"; }));
+        CHECK_EQ(eval(view, "log.join()"), std::string("\"load,load,load,error\""));
+    }
     server.stop();
     serverThread.join();
     {

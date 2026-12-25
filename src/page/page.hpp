@@ -147,6 +147,7 @@ public:
     Document& document() override { return *doc_; }
     platform::Platform& platform() override { return platform_; }
     Loader& loader() override { return loader_; }
+    void blobRevoked(const std::string& url) override;
     CookieJar& cookies() override;
     LayoutBox* updateLayout() override;
     void updateStyle() override { updateLayout(); }
@@ -361,6 +362,10 @@ private:
     void loadImage(Element& img);
     std::shared_ptr<ImageResource> image(const std::string& url, bool counts, const Element* from = nullptr);
     void imageArrived(const std::shared_ptr<ImageResource>& resource);
+    void scheduleImageSweep();
+    /// Releases the images of revoked blob: URLs that nothing uses.
+    void sweepImages();
+    std::size_t releaseRevokedImages();  ///< returns the bytes of the revoked images that are still in use
     void collectSheets(std::vector<std::shared_ptr<css::StyleSheet>>& out);
     void watchSubtree(Node& node);
 
@@ -431,6 +436,8 @@ private:
     void downloadLink(const Url& url, const std::string& name, Element* link);  ///< a link with the download attribute
     bool editKey(Element& field, const KeyEventInfo& key);
     void insertIntoField(Element& field, const std::string& text, const char* inputType);
+    /// The "paste" event with the text and the files of the clipboard. False: do not insert the text.
+    bool pasteEvent(Element& to, const std::string& text);
     void fireInput(Element& field, const char* inputType, const std::string& data);
     void fireChange(Element& field);
     /// Gives a range input the value (on a step, in its limits) and sends `input` when it changed.
@@ -590,6 +597,9 @@ private:
     std::unordered_map<std::string, std::string> fontsRequested_;  ///< the faces asked for, with their weight and unicode-range as text
     int fontsPending_ = 0;  ///< font faces whose file has not come yet (document.fonts.ready waits for them)
     std::unordered_map<std::string, std::shared_ptr<ImageResource>> images_;
+    std::unordered_set<std::string> revokedImages_;  ///< keys of images_ whose blob: URL is revoked
+    std::size_t revokedImageBytes_ = 0;              ///< of those still in use after the last sweep
+    std::uint64_t imageSweepTimer_ = 0;
     std::vector<ImageWaiter> imageWaiters_;
 
     // Style, layout, paint.
