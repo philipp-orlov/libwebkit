@@ -187,6 +187,10 @@ int main()
             c.header("Service-Worker-Allowed", "/app/");
             c.text(text, "text/javascript");
         });
+        server.onGet("/app/slow.js", [](http::HttpContext& c) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            c.text("", "text/javascript");
+        });
         server.onGet("/app/module.js", [](http::HttpContext& c) {
             c.text("import { word } from './part.js'; addEventListener('fetch', (e) => { if (e.request.url.endsWith('/word')) e.respondWith(new Response(word)); });", "text/javascript");
         });
@@ -203,6 +207,23 @@ int main()
     for (int i = 0; i < 500 && (server.boundPort() == 0 || other.boundPort() == 0); ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     const std::string base = "http://127.0.0.1:" + std::to_string(server.boundPort()), remote = "http://127.0.0.1:" + std::to_string(other.boundPort());
+    {
+        // The page goes before the answers of its register() and of its request come (AddressSanitizer sees a fault here).
+        Tab p(WebsiteDataStore::nonPersistentDataStore());
+        const auto wait = [&](int ms) { runUntil([] { return false; }, ms); };
+        CHECK(p.open(base + "/app/"));
+        p.run("navigator.serviceWorker.register('/app/slow.js'); 0");
+        CHECK(p.open("about:blank"));
+        wait(250);
+        CHECK(p.open(base + "/app/"));
+        CHECK_EQ(p.eval("(async () => { const r = await navigator.serviceWorker.register('/sw.js', { scope: '/app/' }); while (!navigator.serviceWorker.controller) await new Promise((f) => setTimeout(f, 5)); return 'ok'; })()"),
+                 std::string("ok"));
+        p.run("fetch('" + remote + "/app/network', { headers: { 'x-a': '1' } }); 0");
+        CHECK(p.open("about:blank"));
+        wait(100);
+        CHECK_EQ(p.eval("1 + 1"), std::string("2"));
+        pages = 0, data = 0, preflights = 0;
+    }
     const auto store = WebsiteDataStore::nonPersistentDataStore();
     {
         Tab p(store);

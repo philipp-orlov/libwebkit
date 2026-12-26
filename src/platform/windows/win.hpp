@@ -224,6 +224,7 @@ std::string canPlayMedia(std::string_view type);
 std::shared_ptr<MediaSource> createMediaSource(std::function<void()> changed, RunLoop& loop);
 std::unique_ptr<MediaPlayer> createMediaPlayer(const std::shared_ptr<MediaSource>& source);
 bool canPlayMediaSource(const std::string& type);
+void prepareMediaSource();
 #endif
 
 /// The main thread runs a task or a timer of the run loop now.

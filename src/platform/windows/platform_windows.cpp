@@ -1261,6 +1261,7 @@ public:
     std::shared_ptr<MediaSource> createMediaSource(std::function<void()> changed) override { return win::createMediaSource(std::move(changed), loop_); }
     std::unique_ptr<MediaPlayer> createMediaPlayer(const std::shared_ptr<MediaSource>& source) override { return win::createMediaPlayer(source); }
     bool canPlayMediaSource(const std::string& type) override { return win::canPlayMediaSource(type); }
+    void prepareMediaSource() override { win::prepareMediaSource(); }
 #endif
 
     WinRunLoop& loop() { return loop_; }

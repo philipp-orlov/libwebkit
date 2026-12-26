@@ -835,6 +835,9 @@ int main()
             return out;
         };
         CHECK_EQ(eval("[MediaSource.isTypeSupported(type), MediaSource.isTypeSupported('video/x-none')].join()"), "\"true,false\"");
+        // (The parameters besides the codecs do not count; each container and codec is asked once.)
+        CHECK_EQ(eval("[type + '; width=99999; eotf=none', type.replaceAll('\"', ''), type.replace('avc1', 'none')].map(t => MediaSource.isTypeSupported(t)).join()"),
+                 "\"true,true,false\"");
         runUntil(win.runLoop(), [&] { return eval("window.ready || ''") != "\"\"" && eval("v.readyState") == "4"; });
         // (Media Foundation knows the size of the video with its first frame.)
         runUntil(win.runLoop(), [&] { return eval("v.videoWidth") == "160"; });

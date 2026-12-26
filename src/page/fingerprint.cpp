@@ -89,6 +89,7 @@ public:
     std::shared_ptr<platform::MediaSource> createMediaSource(std::function<void()> changed) override { return base_.createMediaSource(std::move(changed)); }
     std::unique_ptr<platform::MediaPlayer> createMediaPlayer(const std::shared_ptr<platform::MediaSource>& source) override { return base_.createMediaPlayer(source); }
     bool canPlayMediaSource(const std::string& type) override { return base_.canPlayMediaSource(type); }
+    void prepareMediaSource() override { base_.prepareMediaSource(); }
 #endif
 #if WEBKIT_WITH_GEOLOCATION
     std::unique_ptr<platform::Location> openLocation(bool precise, platform::LocationSink sink) override { return base_.openLocation(precise, std::move(sink)); }

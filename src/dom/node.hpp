@@ -52,6 +52,14 @@ enum class NodeType : std::uint8_t
     DocumentFragment = 11,
 };
 
+/// The state of a custom element. Failed: its constructor threw.
+enum class CustomState : std::uint8_t
+{
+    None,
+    Custom,
+    Failed,
+};
+
 enum class Namespace : std::uint8_t
 {
     Html,
@@ -255,6 +263,7 @@ public:
     bool isOpen() const noexcept { return open_; }
 
     AdoptedSheets adoptedSheets;  ///< of a shadow root: they come after its own sheets
+    bool ofTemplate = false;      ///< the content of a <template>: custom elements in it, and in a clone of it, stay as they are
 
 protected:
     Node* cloneSelf(Document& into) const override;
@@ -339,6 +348,9 @@ public:
     const ComputedStyle* afterStyle = nullptr;
     LayoutBox* box = nullptr;
 
+    CustomState customState() const { return customState_; }
+    void setCustomState(CustomState state) { customState_ = state; }
+
 protected:
     Node* cloneSelf(Document& into) const override;
 
@@ -356,6 +368,7 @@ private:
     css::DeclarationBlock* inlineStyle_ = nullptr;
     ElementRare* rare_ = nullptr;
     bool syncingStyle_ = false;
+    CustomState customState_ = CustomState::None;
 };
 
 /// A counted reference for C++ code that keeps a node (or another target).

@@ -365,6 +365,7 @@ Node* Node::clone(bool deep, Document* into) const
             if (e->rareIfExists() && e->rareIfExists()->templateContent) {
                 Node* content = e->rareIfExists()->templateContent->clone(true, &target);
                 static_cast<Element*>(copy)->rare().templateContent = static_cast<DocumentFragment*>(content);
+                static_cast<DocumentFragment*>(content)->ofTemplate = true;
             }
         }
         // The caller gets the node with no count; `keep` must not free it.

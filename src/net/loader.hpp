@@ -210,6 +210,11 @@ private:
     /// The `done` of each load that has not run. Only the main thread touches them (they hold its objects); the fetcher
     /// only knows the id.
     std::shared_ptr<std::unordered_map<std::uint64_t, std::function<void(ResourceResponse&&)>>> pending_;
+#if WEBKIT_WITH_SERVICE_WORKERS
+    /// ResourceRequest::declined of each load, as `pending_`: the service worker can keep the request longer than its page lives.
+    std::shared_ptr<std::unordered_map<std::uint64_t, std::function<void()>>> declines_ =
+        std::make_shared<std::unordered_map<std::uint64_t, std::function<void()>>>();
+#endif
 #if WEBKIT_WITH_EVENT_STREAMS
     /// ResourceRequest::onBody of each load, until its body ends, as `pending_`.
     std::shared_ptr<std::unordered_map<std::uint64_t, std::function<void(std::string&&, bool, const std::string&)>>> streams_ =

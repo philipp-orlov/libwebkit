@@ -175,8 +175,10 @@ Element* HtmlParser::createElement(const HtmlToken& t, Namespace ns)
         else
             e->addParsedAttribute(atom(at.first), at.second);
     }
-    if (e->hasTag(template_))
+    if (e->hasTag(template_)) {
         e->rare().templateContent = new DocumentFragment(&doc_);
+        e->rare().templateContent->ofTemplate = true;
+    }
     return e;
 }
 

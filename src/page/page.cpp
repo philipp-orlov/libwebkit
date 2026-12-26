@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
+#include <thread>
 #include <unordered_set>
 
 #include "base/string.hpp"
@@ -990,6 +991,9 @@ void Page::runDeferred()
     checkLoadComplete();
 }
 
+/// From this size a script is parsed on a thread of its own (a megabyte takes some 50 ms).
+constexpr std::size_t kParseApartBytes = std::size_t(256) << 10;
+
 void Page::prepareScript(Element& script, bool parserInserted)
 {
     if (!scripts_.javaScript || !script.isConnected())
@@ -1109,13 +1113,7 @@ void Page::prepareScript(Element& script, bool parserInserted)
             parserBlocked_ = true;
     }
     const std::string charset(script.attribute(names::charset));
-    loadResource(raw->url, [this, raw, shared, defer, async, charset](ResourceResponse&& r) {
-        if (r.status == 0 || r.status >= 400 || typeRefused(r, true)) {
-            raw->failed = true;
-        } else {
-            raw->source = decodeText(r.body, r.charset.empty() ? charset : r.charset, false);
-            raw->ready = true;
-        }
+    const auto run = [this, raw, shared, defer, async] {
         const std::uint64_t gen = generation_;
         if (defer) {
             runDeferred();
@@ -1126,6 +1124,42 @@ void Page::prepareScript(Element& script, bool parserInserted)
             return;
         parserBlocked_ = false;
         continueParsing();
+    };
+    loadResource(raw->url, [this, raw, run, charset](ResourceResponse&& r) {
+        if (r.status == 0 || r.status >= 400 || typeRefused(r, true)) {
+            raw->failed = true;
+        } else {
+            raw->source = decodeText(r.body, r.charset.empty() ? charset : r.charset, false);
+#if WEBKIT_WITH_MEDIA_SOURCE
+            if (raw->source.find("isTypeSupported") != std::string::npos)
+                platform_.prepareMediaSource();
+#endif
+            if (raw->source.size() >= kParseApartBytes) {
+                // The page goes on while another thread parses it.
+                ++pending_;
+                auto text = std::make_shared<std::string>(std::move(raw->source));
+                std::thread([this, alive = alive_, gen = generation_, &loop = platform_.runLoop(), raw, run = run, text,
+                             name = raw->url.href()]() mutable {
+                    auto parsed = std::make_shared<script::ParsedScript>(script::parseScript(*text, name));
+                    // (`run` holds the element, whose count is of the main thread: it moves on, with no copy left here.)
+                    loop.post([this, alive, gen, raw, run = std::move(run), text, parsed] {
+                        if (!*alive || gen != generation_)
+                            return;
+                        raw->source = std::move(*text);
+                        raw->parsed = std::move(*parsed);
+                        raw->ready = true;
+                        run();
+                        if (!*alive || gen != generation_)
+                            return;
+                        --pending_;
+                        checkLoadComplete();
+                    });
+                }).detach();
+                return;
+            }
+            raw->ready = true;
+        }
+        run();
     }, true, "script", &script);
 }
 
@@ -1138,7 +1172,7 @@ void Page::runScript(PendingScript& p)
         return;
     }
     const std::uint64_t gen = generation_;
-    bindings_->runScript(p.source, p.url.href(), &script);
+    bindings_->runScript(p.source, p.url.href(), &script, std::move(p.parsed));
     if (gen != generation_)
         return;
     if (external)
@@ -1747,26 +1781,27 @@ Node* parentOrHost(Node& node)
 
 }  // namespace
 
-void Page::restyleBelow(Element* root, Atom attribute, bool styleOnly, bool noHas, bool more)
+void Page::restyleBelow(Element* root, bool styleOnly, bool more)
 {
-    if (!root)
-        return;  // (not counted: the document is computed again)
     styleOnly_ = styleOnly_ && styleOnly;
-    if (styleChanged_.size() < 256)
-        styleChanged_.push_back(StyleChange{Ref<Element>(root), attribute, noHas});
+    if (root && styleChanged_.size() < 256)
+        styleChanged_.push_back(Ref<Element>(root));
     else
         styleOverflow_ = true;
     if (!more)
         ++styleChanges_;
 }
 
-void Page::emptyChanged(Element& parent, bool noHas)
+void Page::restyleHas(const std::optional<Element*>& root, bool styleOnly)
+{
+    if (root)
+        restyleBelow(*root, styleOnly, true);
+}
+
+void Page::emptyChanged(Element& parent)
 {
     // (div:empty + p: the later siblings of the parent read it too.)
-    if (resolver_->structureChains() & StyleResolver::ReadsEmpty)
-        restyleBelow(toElement(parentOrHost(parent)));
-    else
-        restyleBelow(&parent, Atom(), false, noHas);
+    restyleBelow(resolver_->structureChains() & StyleResolver::ReadsEmpty ? toElement(parentOrHost(parent)) : &parent);
 }
 
 void Page::relayoutOnly()
@@ -1778,12 +1813,13 @@ void Page::relayoutOnly()
 void Page::treeChanged(Node& node, Node& parent)
 {
     // A sheet that comes or goes changes the rules. A slot changes which children of the host its tree shows.
-    bool slots = false;
+    bool slots = false, controls = false;
     for (Node* n = &node; n; n = n->traverseNextShadowIncluding(&node)) {
         if (const Element* e = toElement(n)) {
             if (e->hasTag(names::style) || e->hasTag(names::link))
                 return;
             slots = slots || e->hasTag(names::slot);
+            controls = controls || e->hasTag(names::input) || e->hasTag(names::option);
         }
     }
     if (const Element* e = toElement(&parent); e && e->hasTag(names::style))
@@ -1793,9 +1829,15 @@ void Page::treeChanged(Node& node, Node& parent)
                  : parent.isShadowRoot()      ? static_cast<DocumentFragment&>(parent).host()
                                               : &parent;
     Element* p = toElement(&parent);
+    auto holds = [&node](const Ref<Element>& state) { return state && (state.get() == &node || node.contains(state.get())); };
     // (The text of a textarea or an option is the value that :placeholder-shown, :valid and :checked read.)
     const bool plain = resolver_ && epoch_ == laidOutEpoch_ && p && root == &parent && !top->isShadowRoot() &&
                        !(p->rareIfExists() && p->rareIfExists()->shadowRoot) && !p->hasTag(names::textarea) && !p->hasTag(names::option);
+    if (resolver_ && epoch_ == laidOutEpoch_) {
+        // (A node that goes can take the focus or the pointer with it. A control can change the state of others.)
+        const bool states = !plain || controls || (node.parent() != &parent && (holds(focused_) || holds(hover_) || holds(pressed_)));
+        restyleHas(resolver_->hasRootOfTree(node, parent, states));
+    }
     if (!plain) {
         // Siblings take part in selectors (+, ~, :nth-child()): the parent and all below it.
         restyleBelow(toElement(root));
@@ -1804,13 +1846,6 @@ void Page::treeChanged(Node& node, Node& parent)
     // What the selectors of the sheets read decides which styles the change can reach.
     const std::uint8_t reads = resolver_->structure();
     const bool inserted = node.parent() == &parent;
-    // (A node that goes can take the focus or the pointer with it: a :has(:focus) or a :has(:hover) reads that.)
-    // So can a change in it that waits for the style pass: the pass does not look at an element out of the tree.
-    auto holds = [&node](const Ref<Element>& state) { return state && (state.get() == &node || node.contains(state.get())); };
-    const bool noHas = !resolver_->hasReadsSubtree(node) &&
-                       (inserted || !(holds(focused_) || holds(hover_) || holds(pressed_) ||
-                                      std::any_of(styleChanged_.begin(), styleChanged_.end(),
-                                                  [&](const StyleChange& change) { return !change.noHas && holds(change.element); })));
     Element* e = toElement(&node);
     // (:empty: no element and no text but empty text.)
     bool others = false;
@@ -1819,13 +1854,13 @@ void Page::treeChanged(Node& node, Node& parent)
     if (!e) {
         // Text (or a comment): no selector reads it but :empty of its parent.
         if ((reads & StyleResolver::ReadsEmpty) && !others)
-            emptyChanged(*p, noHas);
+            emptyChanged(*p);
         else
             relayoutOnly();
         return;
     }
     if ((reads & StyleResolver::ReadsEmpty) && !others) {
-        emptyChanged(*p, noHas);
+        emptyChanged(*p);
         return;
     }
     // The siblings read the change through +, ~ and the counts from the start (those after the node) or from the end
@@ -1873,18 +1908,15 @@ void Page::treeChanged(Node& node, Node& parent)
                 look(*s, later);
     }
     if (budget < 0 || list.size() > 32) {
-        restyleBelow(p, Atom(), false, noHas);
+        restyleBelow(p);
         return;
     }
     if (inserted)
-        restyleBelow(e, Atom(), false, noHas);
-    else if (!noHas)
-        restyleBelow(p);
+        restyleBelow(e);
     else
         relayoutOnly();
-    // (No :has() reads a sibling that was there before: hasReadsSubtree is true when one reads the structure.)
     for (Element* s : list)
-        restyleBelow(s, Atom(), false, true, true);
+        restyleBelow(s, false, true);
 }
 
 void Page::nodeInserted(Node& node)
@@ -1961,16 +1993,20 @@ void Page::attributeChanged(Element& element, Atom name, const std::string* oldV
         ++outsideChanges_;
     } else if (name == names::style_attr || (element.ns() == Namespace::Svg && name != names::class_ && name != names::id &&
                                              name.view().find("href") == std::string_view::npos)) {
-        restyleBelow(&element, name, name == names::style_attr && element.isHtml());
+        const bool styleOnly = name == names::style_attr && element.isHtml();
+        // (A selector tests the attribute: as for other attributes.)
+        const bool tested = resolver_ && resolver_->testsAttribute(name.view());
+        restyleBelow(tested ? toElement(parentOrHost(element)) : &element, styleOnly);
+        if (tested)
+            restyleHas(resolver_->hasRootOfAttribute(element, name, oldValue), styleOnly);
     } else if (!element.hasTag(names::style) && !element.hasTag(names::link)) {
         // The element and its siblings can match other selectors now; a slot can show other children of its host.
         Node* top = element.root();
         restyleBelow(toElement(element.hasTag(names::slot) && top->isShadowRoot() ? static_cast<DocumentFragment*>(top)->host()
                                                                                  : parentOrHost(element)),
-                     Atom(), name == names::class_,
-                     name == names::class_ && resolver_ && epoch_ == laidOutEpoch_ &&
-                             !resolver_->hasReadsClass(oldValue ? std::string_view(*oldValue) : std::string_view(),
-                                                       element.attribute(names::class_)));
+                     name == names::class_);
+        if (resolver_)
+            restyleHas(resolver_->hasRootOfAttribute(element, name, oldValue), name == names::class_);
     }
     const std::uint64_t gen = generation_;
     if (bindings_)
@@ -2025,9 +2061,12 @@ void Page::characterDataChanged(CharacterData& node, const std::string& oldValue
             (!(resolver_->structure() & StyleResolver::ReadsEmpty) || oldValue.empty() == node.data().empty()))
             relayoutOnly();
         else if (resolver_ && epoch_ == laidOutEpoch_)
-            emptyChanged(*parent, false);
+            emptyChanged(*parent);
         else
             restyleBelow(parent);
+        // (Other text: the value of a control, or :empty.)
+        if (resolver_)
+            restyleHas(resolver_->hasRootOfTree(node, *node.parent(), parent->hasTag(names::textarea) || parent->hasTag(names::option)));
     }
 #if WEBKIT_WITH_SELECTION
     selectionTextChanged(node);
@@ -2053,6 +2092,8 @@ void Page::stateChanged(Element& element)
     // The element and its siblings can match other selectors now.
     ++doc_->version;
     restyleBelow(toElement(parentOrHost(element)));
+    if (resolver_)
+        restyleHas(resolver_->hasRootOfState(element));
     if (element.hasTag(names::input) && equalsIgnoringCase(element.attribute(names::type), "file"))
         ++layoutEpoch_;  // (the name of its file is in the boxes)
     invalidate();
@@ -2065,7 +2106,9 @@ void Page::pointerStateChanged(Element& element, bool read, bool readInHas)
         return;
     }
     ++doc_->version;
-    restyleBelow(toElement(parentOrHost(element)), Atom(), true, !readInHas);
+    restyleBelow(toElement(parentOrHost(element)), true);
+    if (resolver_ && readInHas)
+        restyleHas(resolver_->hasRootOfState(element), true);
     invalidate();
 }
 
@@ -2587,8 +2630,11 @@ LayoutBox* Page::updateLayout()
     if (stylesValid && layoutEpoch_ == laidOutLayoutEpoch_)
         return layoutResult.root;
     animations_.setNow(monotonicMilliseconds());
+    hiddenStyled_.clear();
     oldStyles_.clear();
     const bool restyled = !stylesValid && restyleChanged();
+    // (No sheet came, went or changed: a pass for the document uses the rules again.)
+    bool sameRules = resolver_ && epoch_ == laidOutEpoch_ && doc_->version - laidOutVersion_ == styleChanges_ + outsideChanges_;
     // (An animation gives another value at another time: no comparison.)
     verifyStylePending_ = (verifyStylePending_ || (restyled && verifyRestyle)) && !animations_.active();
     // Only what the painter reads changed (a color on :hover, an opacity that animates): the boxes stay.
@@ -2617,6 +2663,11 @@ LayoutBox* Page::updateLayout()
             for (Node* n = doc_->firstChild(); n; n = n->traverseNextShadowIncluding())
                 if (Element* e = toElement(n))
                     e->box = nullptr;
+        } else if (sameRules) {
+            styleArena_.reset();
+            resolver_->resolveDocument();
+            ++fullStylePasses;
+            fullStyleBytes_ = styleArena_.usedBytes();
         } else {
             std::vector<std::shared_ptr<css::StyleSheet>> sheets;
             collectSheets(sheets);
@@ -2632,9 +2683,10 @@ LayoutBox* Page::updateLayout()
             resolver_ = std::make_unique<StyleResolver>(*doc_, env, styleArena_, resolverSheets_);
             resolver_->resolveDocument();
             ++fullStylePasses;
-            usesContainerQueries_ = resolver_->usesContainerQueries();
             fullStyleBytes_ = styleArena_.usedBytes();
+            sameRules = true;
         }
+        usesContainerQueries_ = resolver_->usesContainerQueries();
         layoutResult = layoutDocument(*doc_, layoutArena_, platform_, portWidth(), portHeight(), false, scrollbarsAlways());
         ++layoutPasses;
         // The viewport or a box with overflow: auto got or lost a scroll bar that takes room: the boxes again (at most
@@ -2676,7 +2728,7 @@ void Page::runAnimations()
         if (!e->isConnected() || &e->document() != doc_.get())
             continue;
         ++doc_->version;
-        restyleBelow(e.get(), names::style_attr, true);
+        restyleBelow(e.get(), true);
     }
     if (!changed.empty())
         invalidate();
@@ -2700,33 +2752,14 @@ void Page::runAnimations()
 
 bool Page::restyleChanged()
 {
-    // Only such attributes changed since the last pass, the sheets do not test them, and the old styles in the arena
-    // are not more than the live ones.
+    // Only such changes came since the last pass, and the old styles in the arena are not more than the live ones.
     if (!resolver_ || epoch_ != laidOutEpoch_ || doc_->version - laidOutVersion_ != styleChanges_ + outsideChanges_ ||
         styleOverflow_ || styleArena_.usedBytes() > 2 * fullStyleBytes_ + 65536)
         return false;
-    // A change to the style attribute changes the element's own style, unless a selector tests the attribute; other
-    // changes can change the elements above them through :has().
     std::vector<Element*> list;
-    for (const StyleChange& change : styleChanged_) {
-        const Ref<Element>& e = change.element;
-        const Atom name = change.attribute;
-        if (!e->isConnected() || &e->document() != doc_.get())
-            continue;
-        Element* root = e.get();
-        if (name && resolver_->testsAttribute(name.view())) {
-            // A selector tests the attribute: as for other attributes, the parent and all below it; and what a :has()
-            // above can change, when one reads the attribute.
-            root = toElement(parentOrHost(*e));
-            if (root && resolver_->hasReadsAttribute(name.view()))
-                root = resolver_->hasRoot(*root);
-        } else if (!name && !change.noHas) {
-            root = resolver_->hasRoot(*e);
-        }
-        if (!root)
-            return false;
-        list.push_back(root);
-    }
+    for (const Ref<Element>& e : styleChanged_)
+        if (e->isConnected() && &e->document() == doc_.get())
+            list.push_back(e.get());
     // The roots under another root go with it.
     std::unordered_set<const Node*> roots(list.begin(), list.end()), done;
     for (Element* e : list) {
@@ -3350,7 +3383,8 @@ void Page::resolveHiddenStyle(Element& element)
     if (i == 0 || !chain[i - 1]->style)
         return;
     for (std::size_t k = i - 1; k-- > 0;)
-        resolver_->resolve(*chain[k], chain[k + 1]->style);
+        if (hiddenStyled_.insert(chain[k]).second)
+            resolver_->resolve(*chain[k], chain[k + 1]->style);
 }
 
 Bindings* Page::scriptPeer()

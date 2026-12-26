@@ -6,6 +6,7 @@
 // message handlers of the embedding app.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -42,6 +43,7 @@ namespace {
 const char kUrlKey = 0;
 const char kParamsKey = 0;
 const char kStorageKey = 0;
+const char kHistoryKey = 0;
 const char kObserverKey = 0;
 
 using Pairs = std::vector<std::pair<std::string, std::string>>;
@@ -655,7 +657,8 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
             const double now = monotonicMilliseconds() - origin;
             return Value(coarse ? std::floor(now) : now);
         });
-        perf.set("timeOrigin", Value(double(std::time(nullptr)) * 1000));
+        const double wall = std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
+        perf.set("timeOrigin", Value(coarse ? std::floor(wall) : wall));
         g.defineProperty("performance", perf, script::PropertyFlags::Hidden);
     }
 
@@ -826,47 +829,61 @@ void Bindings::Impl::installWindow(const std::vector<std::string>& messageHandle
 
     // history
     {
-        Value history = ctx.object();
-        accessor(history, "length", [this](CallInfo&) { return Value(host.historyLength()); });
-        accessor(history, "state", [this](CallInfo&) {
-            const std::string s = host.historyState();
-            if (s.empty())
-                return Value::null();
+        struct HistoryRef
+        {
+            std::shared_ptr<bool> alive;
+            Impl* owner;
+        };
+        // (The object is the receiver of its members: a page can run those of a frame on its own history.)
+        auto* ref = new HistoryRef{alive, this};
+        Value history = ctx.native(&kHistoryKey, ref, [](void* p) { delete static_cast<HistoryRef*>(p); }, ref);
+        const auto of = [this](CallInfo& c) -> Impl* {
+            auto* r = static_cast<HistoryRef*>(c.thisValue().nativeHandle(&kHistoryKey));
+            if (!r)
+                throwType("Illegal invocation");
+            return *r->alive ? r->owner : nullptr;
+        };
+        accessor(history, "length", [of](CallInfo& c) {
+            Impl* d = of(c);
+            return Value(d ? d->host.historyLength() : 0);
+        });
+        accessor(history, "state", [of](CallInfo& c) {
+            Impl* d = of(c);
+            const std::string s = d ? d->host.historyState() : std::string();
             Value v;
-            if (!guarded([&] { v = ctx.parseJson(s); }))
+            if (s.empty() || !d->guarded([&] { v = d->ctx.parseJson(s); }))
                 return Value::null();
             return v;
         });
         history.set("scrollRestoration", str("auto"));
-        auto push = [this](CallInfo& c, bool replace) {
+        auto push = [of](CallInfo& c, bool replace) {
+            Impl* d = of(c);
+            if (!d)
+                return Value::undefined();
             std::string state = c.arg(0).isUndefined() ? std::string() : c.arg(0).toJson();
-            Url u = host.document().url;
+            Url u = d->host.document().url;
             if (c.size() > 2 && !c.arg(2).isNullish()) {
-                u = host.document().completeUrl(c.arg(2).toString());
-                if (!u.valid || u.origin() != host.document().url.origin())
-                    throwDom("SecurityError", "The URL cannot be used in a history state with a different origin.");
+                u = d->host.document().completeUrl(c.arg(2).toString());
+                if (!u.valid || u.origin() != d->host.document().url.origin())
+                    d->throwDom("SecurityError", "The URL cannot be used in a history state with a different origin.");
             }
-            host.historyPush(u, state, replace);
+            d->host.historyPush(u, state, replace);
             return Value::undefined();
         };
         method(history, "pushState", [push](CallInfo& c) { return push(c, false); }, 2);
         method(history, "replaceState", [push](CallInfo& c) { return push(c, true); }, 2);
-        method(history, "back", [this](CallInfo&) {
-            host.historyGo(-1);
+        const auto go = [of](CallInfo& c, int delta) {
+            if (Impl* d = of(c)) {
+                if (delta == 0)
+                    d->host.reload();
+                else
+                    d->host.historyGo(delta);
+            }
             return Value::undefined();
-        });
-        method(history, "forward", [this](CallInfo&) {
-            host.historyGo(1);
-            return Value::undefined();
-        });
-        method(history, "go", [this](CallInfo& c) {
-            const int delta = c.arg(0).toInt();
-            if (delta == 0)
-                host.reload();
-            else
-                host.historyGo(delta);
-            return Value::undefined();
-        }, 0);
+        };
+        method(history, "back", [go](CallInfo& c) { return go(c, -1); });
+        method(history, "forward", [go](CallInfo& c) { return go(c, 1); });
+        method(history, "go", [go](CallInfo& c) { return go(c, c.arg(0).toInt()); }, 0);
         g.defineProperty("history", history, script::PropertyFlags::Hidden);
     }
 

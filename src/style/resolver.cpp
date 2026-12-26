@@ -10,6 +10,7 @@
 #include <cstring>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "base/string.hpp"
 #include "css/values.hpp"
@@ -92,70 +93,154 @@ int keyword(const Token* t, std::size_t n, std::initializer_list<const char*> wo
 
 bool isIdent(const Token& t, const char* word) { return t.type == TokenType::Ident && equalsIgnoringCase(t.text, word); }
 
-/// Adds the attributes that the selector (or one in its arguments) tests to `names`, in lower case.
-/// Does the selector (or one in its arguments) have :has()?
-bool hasHas(const css::Selector& sel)
+/// The ids, classes, tags and attribute names (featureHash, in this order) that an element needs to match the compound.
+/// (Those in the arguments of its pseudo-classes do not count.)
+std::vector<std::uint32_t> needsOf(const css::Compound& c)
 {
-    for (const css::Compound& c : sel.compounds)
-        for (const css::SimpleSelector& s : c.simples) {
-            if (s.pseudo == css::Pseudo::Has)
-                return true;
-            if (s.list)
-                for (const css::Selector& inner : *s.list)
-                    if (hasHas(inner))
-                        return true;
-        }
-    return false;
+    std::vector<std::uint32_t> ids, classes, tags, attributes;
+    for (const css::SimpleSelector& s : c.simples) {
+        if (s.match == css::Match::Id)
+            ids.push_back(css::featureHash('#', s.name.view()));
+        else if (s.match == css::Match::Class)
+            classes.push_back(css::featureHash('.', s.name.view()));
+        else if (s.match == css::Match::Tag)
+            tags.push_back(css::featureHash('t', s.name.view()));
+        else if (s.match >= css::Match::AttrExists && s.match <= css::Match::AttrSubstring)
+            attributes.push_back(css::featureHash('[', s.name.view()));
+    }
+    for (const auto* list : {&classes, &tags, &attributes})
+        ids.insert(ids.end(), list->begin(), list->end());
+    return ids;
 }
 
-/// Adds a feature (featureHash) of each compound with :has() in the selector (or in its arguments) to `keys`: an id, a
-/// class or a tag that the compound needs, in this order. A compound with no such feature sets `unkeyed`; an argument that starts with
-/// + or ~ sets `siblings`.
-void noteHasKeys(const css::Selector& sel, std::vector<std::uint32_t>& keys, bool& unkeyed, bool& siblings)
+/// The features of an element that needsOf() asks for.
+void featuresOf(const Element& e, std::vector<std::uint32_t>& out)
 {
-    for (const css::Compound& c : sel.compounds) {
-        std::uint32_t id = 0, cls = 0, tag = 0;
-        bool has = false;
-        for (const css::SimpleSelector& s : c.simples) {
-            if (s.match == css::Match::Id)
-                id = css::featureHash('#', s.name.view());
-            else if (s.match == css::Match::Class)
-                cls = css::featureHash('.', s.name.view());
-            else if (s.match == css::Match::Tag)
-                tag = css::featureHash('t', s.name.view());
-            if (s.pseudo == css::Pseudo::Has) {
-                has = true;
-                for (const css::Selector& arg : *s.list)
-                    siblings = siblings || (arg.compounds.size() > 1 && (arg.compounds[1].combinator == css::Combinator::NextSibling ||
-                                                                         arg.compounds[1].combinator == css::Combinator::SubsequentSibling));
-            } else if (s.list) {
-                for (const css::Selector& inner : *s.list)
-                    noteHasKeys(inner, keys, unkeyed, siblings);
-            }
-        }
-        const std::uint32_t key = id ? id : cls ? cls : tag;
-        if (has && key && std::find(keys.begin(), keys.end(), key) == keys.end())
-            keys.push_back(key);
-        unkeyed = unkeyed || (has && !key);
+    out.clear();
+    out.push_back(css::featureHash('t', e.localName().view()));
+    if (e.id())
+        out.push_back(css::featureHash('#', e.id().view()));
+    for (Atom c : e.classes())
+        out.push_back(css::featureHash('.', c.view()));
+    for (const Attribute& a : e.attributes())
+        out.push_back(css::featureHash('[', a.name.view()));
+}
+
+bool contains(const std::vector<std::uint32_t>& list, std::uint32_t h) { return std::find(list.begin(), list.end(), h) != list.end(); }
+
+bool meets(const std::vector<std::uint32_t>& features, const std::vector<std::uint32_t>& needs)
+{
+    return std::all_of(needs.begin(), needs.end(), [&](std::uint32_t h) { return contains(features, h); });
+}
+
+/// One argument of one :has(): which elements it can be for, and which changes can give it another result.
+struct HasNote
+{
+    std::vector<std::uint32_t> element;  ///< what the element with the :has() needs
+    std::vector<std::uint32_t> above;    ///< what its parent needs, or (not aboveIsParent) an element above it
+    bool aboveIsParent = false;
+    std::vector<std::uint32_t> subject;  ///< what the last element of the argument needs
+    std::vector<std::uint32_t> tested;   ///< the ids, the classes and the attributes that the argument tests
+    std::uint8_t reads = 0;              ///< StyleResolver::Structure: the argument reads the place of an element
+    bool siblings = false;               ///< the argument starts with + or ~: the element is before the change
+    bool state = false;                  ///< the argument reads a state that is not in the tree (:checked, :valid...)
+    bool pointer = false;                ///< ... the pointer or the focus (:hover, :focus...)
+    bool freshNever = false;             ///< the last element needs the pointer or the focus: no node has it when it comes
+};
+
+/// What a pseudo-class reads of the place of its element (StyleResolver::Structure).
+std::uint8_t structureOf(css::Pseudo pseudo)
+{
+    switch (pseudo) {
+    case css::Pseudo::Empty: return StyleResolver::ReadsEmpty;
+    case css::Pseudo::FirstChild: return StyleResolver::ReadsFirst;
+    case css::Pseudo::LastChild: return StyleResolver::ReadsLast;
+    case css::Pseudo::OnlyChild: return StyleResolver::ReadsFirst | StyleResolver::ReadsLast;
+    case css::Pseudo::NthChild:
+    case css::Pseudo::NthOfType:
+    case css::Pseudo::FirstOfType: return StyleResolver::ReadsNth;
+    case css::Pseudo::NthLastChild:
+    case css::Pseudo::NthLastOfType:
+    case css::Pseudo::LastOfType: return StyleResolver::ReadsNthLast;
+    case css::Pseudo::OnlyOfType: return StyleResolver::ReadsNth | StyleResolver::ReadsNthLast;
+    default: return 0;
     }
 }
 
-/// What the arguments of the :has() in the selector read of an element: the classes (featureHash) and the attributes
-/// (lower case). A change of another class or attribute changes no :has().
-void noteHasArguments(const css::Selector& sel, bool inside, std::vector<std::uint32_t>& classes, std::vector<std::string>& attributes)
+bool readsPointer(css::Pseudo pseudo) { return pseudo >= css::Pseudo::Hover && pseudo <= css::Pseudo::FocusWithin; }
+
+/// Notes what the argument of a :has() reads. `top`: the argument itself, not a selector in one of its pseudo-classes.
+void noteHasArgument(const css::Selector& sel, bool top, HasNote& note)
 {
-    for (const css::Compound& c : sel.compounds)
+    for (std::size_t i = 0; i < sel.compounds.size(); ++i) {
+        const css::Compound& c = sel.compounds[i];
+        // (:has(~ x) reads no place: an x that comes or goes is in the change.)
+        if (c.combinator == css::Combinator::NextSibling)
+            note.reads |= StyleResolver::ReadsNext;
+        else if (c.combinator == css::Combinator::SubsequentSibling && !(top && i == 1))
+            note.reads |= StyleResolver::ReadsLater;
         for (const css::SimpleSelector& s : c.simples) {
-            if (inside) {
-                if (s.match == css::Match::Class)
-                    classes.push_back(css::featureHash('.', s.name.view()));
-                else if (s.match >= css::Match::AttrExists && s.match <= css::Match::AttrSubstring)
-                    attributes.push_back(asciiLower(s.name.view()));
+            if (s.match == css::Match::Id)
+                note.tested.push_back(css::featureHash('#', s.name.view()));
+            else if (s.match == css::Match::Class)
+                note.tested.push_back(css::featureHash('.', s.name.view()));
+            else if (s.match >= css::Match::AttrExists && s.match <= css::Match::AttrSubstring)
+                note.tested.push_back(css::featureHash('[', s.name.view()));
+            // (A :has() in the argument: any change can count.)
+            const std::uint8_t reads = s.pseudo == css::Pseudo::Has ? 0xFF : structureOf(s.pseudo);
+            note.reads |= reads;
+            if (readsPointer(s.pseudo)) {
+                note.pointer = true;
+                note.freshNever = note.freshNever || (top && i + 1 == sel.compounds.size());
+            } else if (s.match == css::Match::PseudoClass && !reads && s.pseudo != css::Pseudo::Scope && s.pseudo != css::Pseudo::Not &&
+                       s.pseudo != css::Pseudo::Is && s.pseudo != css::Pseudo::Where) {
+                note.state = true;
             }
             if (s.list)
                 for (const css::Selector& inner : *s.list)
-                    noteHasArguments(inner, inside || s.pseudo == css::Pseudo::Has, classes, attributes);
+                    noteHasArgument(inner, false, note);
         }
+    }
+    if (top) {
+        note.siblings = sel.compounds.size() > 1 && (sel.compounds[1].combinator == css::Combinator::NextSibling ||
+                                                     sel.compounds[1].combinator == css::Combinator::SubsequentSibling);
+        note.subject = needsOf(sel.compounds.back());
+    }
+}
+
+/// Adds a note for each argument of each :has() in the selector, or in the arguments of its pseudo-classes. `outer`: what
+/// is known of the element that the last compound matches (the compound that holds the selector as an argument).
+void noteHas(const css::Selector& sel, const HasNote& outer, std::vector<HasNote>& notes)
+{
+    for (std::size_t i = 0; i < sel.compounds.size(); ++i) {
+        const css::Compound& c = sel.compounds[i];
+        if (std::none_of(c.simples.begin(), c.simples.end(), [](const css::SimpleSelector& s) { return bool(s.list); }))
+            continue;
+        const bool last = i + 1 == sel.compounds.size();
+        HasNote note;
+        note.element = needsOf(c);
+        if (last)
+            note.element.insert(note.element.end(), outer.element.begin(), outer.element.end());
+        if (c.combinator == css::Combinator::Child || c.combinator == css::Combinator::Descendant) {
+            note.above = needsOf(sel.compounds[i - 1]);
+            note.aboveIsParent = c.combinator == css::Combinator::Child;
+        } else if (last && i == 0) {
+            note.above = outer.above;
+            note.aboveIsParent = outer.aboveIsParent;
+        }
+        for (const css::SimpleSelector& s : c.simples) {
+            if (!s.list)
+                continue;
+            for (const css::Selector& inner : *s.list) {
+                if (s.pseudo != css::Pseudo::Has) {
+                    noteHas(inner, note, notes);
+                } else if (!inner.compounds.empty()) {
+                    notes.push_back(note);
+                    noteHasArgument(inner, true, notes.back());
+                }
+            }
+        }
+    }
 }
 
 /// What the selectors read of the tree around an element (noteStructure).
@@ -164,19 +249,14 @@ struct StructureNotes
     std::uint8_t reads = 0;            ///< StyleResolver::Structure, of all compounds
     std::uint8_t unkeyed = 0;          ///< of the compounds that need no tag, class or id
     /// A tag, a class or an id (featureHash) of each other compound that reads some, with what it reads.
-    std::vector<std::pair<std::uint32_t, std::uint8_t>> keys;
+    std::unordered_map<std::uint32_t, std::uint8_t> keys;
     std::uint8_t chain = 0;            ///< what the compounds read that have a + or a ~ after them: the result goes on to later siblings
-    // The arguments of :has(): the tags, classes and ids that a compound needs; a compound needs none (and no
-    // attribute); what the arguments read of the structure.
-    std::vector<std::uint32_t> hasFeatures;
-    bool hasAny = false;
-    std::uint8_t hasReads = 0;
 };
 
 /// Notes what the selector reads of the place of an element among its siblings and of the children of an element.
 /// `outerKey`: the key of the compound that holds the selector as an argument (its last compound matches the same
-/// element). `inNot`: a compound in :not() needs nothing of the element. Returns what the selector reads.
-std::uint8_t noteStructure(const css::Selector& sel, StructureNotes& notes, bool inHas = false, bool inNot = false, std::uint32_t outerKey = 0)
+/// element). Returns what the selector reads.
+std::uint8_t noteStructure(const css::Selector& sel, StructureNotes& notes, std::uint32_t outerKey = 0)
 {
     std::uint8_t before = 0;  // (what the compounds to the left read, with their arguments)
     for (const css::Compound& c : sel.compounds) {
@@ -185,47 +265,23 @@ std::uint8_t noteStructure(const css::Selector& sel, StructureNotes& notes, bool
             reads |= c.combinator == css::Combinator::NextSibling ? StyleResolver::ReadsNext : StyleResolver::ReadsLater;
             notes.chain |= before;
         }
-        std::uint32_t id = 0, cls = 0, tag = 0;
-        bool keyed = false;
-        for (const css::SimpleSelector& s : c.simples) {
-            if (s.match == css::Match::Tag || s.match == css::Match::Class || s.match == css::Match::Id) {
-                const std::uint32_t h = css::featureHash(s.match == css::Match::Tag ? 't' : s.match == css::Match::Class ? '.' : '#', s.name.view());
-                (s.match == css::Match::Tag ? tag : s.match == css::Match::Class ? cls : id) = h;
-                keyed = true;
-                if (inHas)
-                    notes.hasFeatures.push_back(h);
-            } else if (s.match >= css::Match::AttrExists && s.match <= css::Match::AttrSubstring) {
-                keyed = true;  // (noteHasArguments has the attribute)
-            }
-        }
-        std::uint32_t key = id ? id : cls ? cls : tag;
-        if (!key && &c == &sel.compounds.back())
+        std::uint32_t key = 0;
+        const css::SimpleSelector* best = nullptr;  // (an id, else a class, else a tag)
+        for (const css::SimpleSelector& s : c.simples)
+            if ((s.match == css::Match::Tag && !best) || (s.match == css::Match::Class && (!best || best->match != css::Match::Id)) ||
+                s.match == css::Match::Id)
+                best = &s;
+        for (const css::SimpleSelector& s : c.simples)
+            reads |= structureOf(s.pseudo);
+        const bool lists = std::any_of(c.simples.begin(), c.simples.end(), [](const css::SimpleSelector& s) { return bool(s.list); });
+        if (best && (reads || lists))
+            key = css::featureHash(best->match == css::Match::Tag ? 't' : best->match == css::Match::Class ? '.' : '#', best->name.view());
+        if (!best && &c == &sel.compounds.back())
             key = outerKey;
         for (const css::SimpleSelector& s : c.simples) {
-            switch (s.pseudo) {
-            case css::Pseudo::Scope: keyed = true; break;  // (the element of the :has() itself)
-            case css::Pseudo::Hover:
-            case css::Pseudo::Active:
-            case css::Pseudo::Focus:
-            case css::Pseudo::FocusVisible:
-            case css::Pseudo::FocusWithin: keyed = true; break;  // (no node has the state when it comes; Page looks at one that goes)
-            case css::Pseudo::Empty: reads |= StyleResolver::ReadsEmpty; break;
-            case css::Pseudo::FirstChild: reads |= StyleResolver::ReadsFirst; break;
-            case css::Pseudo::LastChild: reads |= StyleResolver::ReadsLast; break;
-            case css::Pseudo::OnlyChild: reads |= StyleResolver::ReadsFirst | StyleResolver::ReadsLast; break;
-            case css::Pseudo::NthChild:
-            case css::Pseudo::NthOfType:
-            case css::Pseudo::FirstOfType: reads |= StyleResolver::ReadsNth; break;
-            case css::Pseudo::NthLastChild:
-            case css::Pseudo::NthLastOfType:
-            case css::Pseudo::LastOfType: reads |= StyleResolver::ReadsNthLast; break;
-            case css::Pseudo::OnlyOfType: reads |= StyleResolver::ReadsNth | StyleResolver::ReadsNthLast; break;
-            default: break;
-            }
             if (s.list)
                 for (const css::Selector& arg : *s.list) {
-                    const std::uint8_t inner = noteStructure(arg, notes, inHas || s.pseudo == css::Pseudo::Has, inNot || s.pseudo == css::Pseudo::Not,
-                                                             s.pseudo == css::Pseudo::Has ? 0 : key);
+                    const std::uint8_t inner = noteStructure(arg, notes, s.pseudo == css::Pseudo::Has ? 0 : key);
                     // (What a :has() reads is not a matter of the place of its element.)
                     if (s.pseudo != css::Pseudo::Has)
                         before |= inner;
@@ -234,31 +290,21 @@ std::uint8_t noteStructure(const css::Selector& sel, StructureNotes& notes, bool
         before |= reads;
         notes.reads |= reads;
         if (reads && key) {
-            auto at = std::find_if(notes.keys.begin(), notes.keys.end(), [key](const auto& k) { return k.first == key; });
-            if (at == notes.keys.end())
-                notes.keys.emplace_back(key, reads);
-            else
-                at->second |= reads;
+            notes.keys[key] |= reads;
         } else {
             notes.unkeyed |= reads;
-        }
-        if (inHas) {
-            notes.hasReads |= reads;
-            notes.hasAny = notes.hasAny || (!keyed && !inNot);
         }
     }
     return before;
 }
 
-void noteAttributes(const css::Selector& sel, std::vector<std::string>& names)
+/// Adds the attributes that the selector (or one in its arguments) tests to `names` (featureHash).
+void noteAttributes(const css::Selector& sel, std::unordered_set<std::uint32_t>& names)
 {
     for (const css::Compound& c : sel.compounds)
         for (const css::SimpleSelector& s : c.simples) {
-            if (s.match >= css::Match::AttrExists && s.match <= css::Match::AttrSubstring) {
-                std::string name = asciiLower(s.name.view());
-                if (std::find(names.begin(), names.end(), name) == names.end())
-                    names.push_back(std::move(name));
-            }
+            if (s.match >= css::Match::AttrExists && s.match <= css::Match::AttrSubstring)
+                names.insert(css::featureHash('[', s.name.view()));
             if (s.list)
                 for (const css::Selector& inner : *s.list)
                     noteAttributes(inner, names);
@@ -3902,12 +3948,9 @@ struct StyleResolver::Impl
     std::unordered_map<const AtomData*, Registered> registered;
     bool anyNonInherited = false;
     std::vector<Atom> resets_;
-    std::vector<std::string> testedAttributes;  ///< the attributes that selectors test, in lower case
-    bool usesHas = false;
-    std::vector<std::uint32_t> hasKeys;  ///< noteHasKeys
-    bool hasUnkeyed = false, hasSiblings = false;
-    std::vector<std::uint32_t> hasArgClasses;  ///< noteHasArguments
-    std::vector<std::string> hasArgAttributes;
+    std::unordered_set<std::uint32_t> testedAttributes;  ///< the attributes that selectors test (featureHash)
+    std::vector<HasNote> hasNotes;
+    std::unordered_map<std::uint32_t, std::vector<std::size_t>> hasBySubject;  ///< by the first need of their subject; 0: none
     StructureNotes structure;
     /// The sheets of the shadow trees: they live as long as the rules that point into them.
     std::vector<std::shared_ptr<css::StyleSheet>> shadowSheets;
@@ -4080,11 +4123,8 @@ struct StyleResolver::Impl
                 if (sel.slotted)
                     for (const css::Selector& inner : *sel.slotted)
                         noteStructure(inner, structure);
-                if (hasHas(sel)) {
-                    usesHas = true;
-                    noteHasKeys(sel, hasKeys, hasUnkeyed, hasSiblings);
-                    noteHasArguments(sel, false, hasArgClasses, hasArgAttributes);
-                }
+                for (std::size_t k = hasNotes.size(), n = (noteHas(sel, HasNote(), hasNotes), hasNotes.size()); k < n; ++k)
+                    hasBySubject[hasNotes[k].subject.empty() ? 0 : hasNotes[k].subject.front()].push_back(k);
                 RuleRef ref{&sel, &rule, order++, index, userAgent};
                 ref.layer = layerIds[rule.layer];
                 if (sel.pseudoElement == css::Pseudo::Slotted) {
@@ -4241,6 +4281,51 @@ struct StyleResolver::Impl
         }
         set = shared.get();
         return *set;
+    }
+
+    /// The parent of the highest element that one of the notes in `reads` can be for: at or above `parent`, or before
+    /// one of those elements or in `parent` when the argument reads siblings. Null: the whole document. None: no such
+    /// element, so that no :has() has another result.
+    std::optional<Element*> hasRoot(Node& parent, const std::vector<bool>& reads) const
+    {
+        std::vector<std::uint32_t> features, above;
+        auto canBeFor = [&](const Element& e, bool before) {
+            bool known = false;
+            for (std::size_t k = 0; k < reads.size(); ++k) {
+                const HasNote& note = hasNotes[k];
+                if (!reads[k] || (before && !note.siblings))
+                    continue;
+                if (!known)
+                    featuresOf(e, features);
+                known = true;
+                if (!meets(features, note.element))
+                    continue;
+                bool found = note.above.empty();
+                for (const Element* a = e.parentElement(); a && !found; a = note.aboveIsParent ? nullptr : a->parentElement()) {
+                    featuresOf(*a, above);
+                    found = meets(above, note.above);
+                }
+                if (found)
+                    return true;
+            }
+            return false;
+        };
+        bool siblings = false;
+        for (std::size_t k = 0; k < reads.size(); ++k)
+            siblings = siblings || (reads[k] && hasNotes[k].siblings);
+        auto elementOf = [](Node* n) { return n && n->isShadowRoot() ? static_cast<DocumentFragment*>(n)->host() : n ? toElement(n) : nullptr; };
+        std::optional<Element*> root;
+        for (Node* s = siblings ? parent.firstChild() : nullptr; s && !root; s = s->nextSibling())
+            if (toElement(s) && canBeFor(*toElement(s), true))
+                root = elementOf(&parent);
+        for (Element* a = elementOf(&parent); a; a = elementOf(a->parent())) {
+            bool found = canBeFor(*a, false);
+            for (Node* s = siblings ? a->previousSibling() : nullptr; s && !found; s = s->previousSibling())
+                found = toElement(s) && canBeFor(*toElement(s), true);
+            if (found)
+                root = elementOf(a->parent());
+        }
+        return root;
     }
 
     /// The ancestors of the element that the style pass is at (null: no filter).
@@ -5146,22 +5231,12 @@ StyleResolver::StyleResolver(Document& doc, const StyleEnvironment& env, mem::Ar
 {
     registerStyleValidator();
     impl_->documentUrl = doc.baseUrl();
-    impl_->rootFontSize = env.rootFontSize;
     impl_->addSheet(css::userAgentStyleSheet(), true, 0);
     if (doc.quirksMode)
         impl_->addSheet(css::quirksStyleSheet(), true, 0);
     for (const auto& sheet : sheets)
         if (sheet)
             impl_->addSheet(*sheet, false, 0);
-    // <meta name="color-scheme">: the schemes of the page (the last one in the document).
-    for (Node* n = doc.firstChild(); n; n = n->traverseNext()) {
-        const Element* e = toElement(n);
-        if (!e || !e->hasTag(names::meta) || !equalsIgnoringCase(e->attribute(names::name), "color-scheme"))
-            continue;
-        const std::string content = asciiLower(e->attribute(names::content));
-        impl_->metaColorScheme = std::uint8_t((content.find("light") != std::string::npos ? 1 : 0) |
-                                              (content.find("dark") != std::string::npos ? 2 : 0));
-    }
 }
 
 StyleResolver::~StyleResolver() = default;
@@ -5202,10 +5277,7 @@ bool StyleResolver::usesContainerQueries() const
 
 bool StyleResolver::testsAttribute(std::string_view name) const
 {
-    for (const std::string& a : impl_->testedAttributes)
-        if (equalsIgnoringCase(a, name))
-            return true;
-    return false;
+    return impl_->testedAttributes.count(css::featureHash('[', name)) != 0;
 }
 
 const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyle* parent)
@@ -5342,9 +5414,22 @@ const ComputedStyle* StyleResolver::resolve(Element& element, const ComputedStyl
 
 void StyleResolver::resolveDocument()
 {
-    Element* root = impl_->doc.documentElement();
+    Document& doc = impl_->doc;
+    Element* root = doc.documentElement();
+    // (A pass before this one: its tables were in the arena.)
+    impl_->varsCache_ = {};
+    impl_->rootFontSize = impl_->env.rootFontSize;
+    // <meta name="color-scheme">: the schemes of the page (the last one in the document).
+    for (Node* n = doc.firstChild(); n; n = n->traverseNext()) {
+        const Element* e = toElement(n);
+        if (!e || !e->hasTag(names::meta) || !equalsIgnoringCase(e->attribute(names::name), "color-scheme"))
+            continue;
+        const std::string content = asciiLower(e->attribute(names::content));
+        impl_->metaColorScheme = std::uint8_t((content.find("light") != std::string::npos ? 1 : 0) |
+                                              (content.find("dark") != std::string::npos ? 2 : 0));
+    }
     // Every element gets a new style or none: the previous arena is about to be reused.
-    for (Node* n = impl_->doc.firstChild(); n; n = n->traverseNextShadowIncluding()) {
+    for (Node* n = doc.firstChild(); n; n = n->traverseNextShadowIncluding()) {
         if (Element* e = toElement(n)) {
             e->style = e->beforeStyle = e->afterStyle = nullptr;
             e->box = nullptr;
@@ -5354,18 +5439,6 @@ void StyleResolver::resolveDocument()
         return;
     resolve(*root, nullptr);
     resolveBelow(*root, css::AncestorFilter());
-}
-
-bool StyleResolver::usesHas() const
-{
-    return impl_->usesHas;
-}
-
-bool StyleResolver::hasReadsAttribute(std::string_view name) const
-{
-    const Impl& m = *impl_;
-    return m.usesHas && std::any_of(m.hasArgAttributes.begin(), m.hasArgAttributes.end(),
-                                    [&](const std::string& a) { return equalsIgnoringCase(a, name); });
 }
 
 std::uint8_t StyleResolver::structure() const
@@ -5386,7 +5459,8 @@ bool StyleResolver::structureReads(const Element& element, std::uint8_t what) co
     if (!(s.reads & what))
         return false;
     auto in = [&s, what](std::uint32_t h) {
-        return std::any_of(s.keys.begin(), s.keys.end(), [h, what](const auto& k) { return k.first == h && (k.second & what); });
+        const auto it = s.keys.find(h);
+        return it != s.keys.end() && (it->second & what);
     };
     if (in(css::featureHash('t', element.localName().view())) || (element.id() && in(css::featureHash('#', element.id().view()))))
         return true;
@@ -5396,85 +5470,99 @@ bool StyleResolver::structureReads(const Element& element, std::uint8_t what) co
     return false;
 }
 
-bool StyleResolver::hasReadsSubtree(const Node& node) const
+std::optional<Element*> StyleResolver::hasRootOfTree(const Node& node, Node& parent, bool states) const
 {
     const Impl& m = *impl_;
-    if (!m.usesHas)
-        return false;
-    // Text: only :empty reads it.
-    const StructureNotes& s = m.structure;
-    if (s.hasReads & (node.isElement() ? 0xFF : ReadsEmpty))
-        return true;
-    auto in = [&s](std::uint32_t h) { return std::find(s.hasFeatures.begin(), s.hasFeatures.end(), h) != s.hasFeatures.end(); };
+    if (m.hasNotes.empty())
+        return std::nullopt;
+    std::vector<bool> reads(m.hasNotes.size());
+    bool any = false;
+    auto mark = [&](std::size_t k) { any = reads[k] = true; };
+    for (std::size_t k = 0; k < m.hasNotes.size(); ++k) {
+        const HasNote& note = m.hasNotes[k];
+        // (Text: only :empty reads it.)
+        if ((note.reads & (node.isElement() ? 0xFF : ReadsEmpty)) || (states && (note.state || note.pointer)))
+            mark(k);
+    }
+    // The last element of the argument is in the nodes that come or go, unless the argument reads a place.
+    std::vector<std::uint32_t> features;
     for (const Node* n = &node; n; n = n->traverseNextShadowIncluding(&node)) {
         const Element* e = toElement(n);
         if (!e)
             continue;
-        if (s.hasAny || in(css::featureHash('t', e->localName().view())) || (e->id() && in(css::featureHash('#', e->id().view()))))
-            return true;
-        for (Atom c : e->classes())
-            if (in(css::featureHash('.', c.view())))
-                return true;
-        for (const Attribute& a : e->attributes())
-            if (hasReadsAttribute(a.name.view()))
-                return true;
+        featuresOf(*e, features);
+        auto look = [&](std::uint32_t key) {
+            if (auto it = m.hasBySubject.find(key); it != m.hasBySubject.end())
+                for (std::size_t k : it->second)
+                    if (!reads[k] && !m.hasNotes[k].freshNever && meets(features, m.hasNotes[k].subject))
+                        mark(k);
+        };
+        look(0);
+        for (std::uint32_t h : features)
+            look(h);
     }
-    return false;
+    return any ? impl_->hasRoot(parent, reads) : std::nullopt;
 }
 
-bool StyleResolver::hasReadsClass(std::string_view before, std::string_view now) const
+std::optional<Element*> StyleResolver::hasRootOfAttribute(const Element& element, Atom name, const std::string* before) const
 {
     const Impl& m = *impl_;
-    if (!m.usesHas)
-        return false;
-    if (hasReadsAttribute("class"))
-        return true;
-    for (std::string_view list : {before, now})
-        for (std::size_t i = 0; i < list.size();) {
-            while (i < list.size() && (list[i] == ' ' || list[i] == '\t' || list[i] == '\n' || list[i] == '\r' || list[i] == '\f'))
-                ++i;
-            std::size_t end = i;
-            while (end < list.size() && !(list[end] == ' ' || list[end] == '\t' || list[end] == '\n' || list[end] == '\r' || list[end] == '\f'))
-                ++end;
-            if (end > i && std::find(m.hasArgClasses.begin(), m.hasArgClasses.end(), css::featureHash('.', list.substr(i, end - i))) !=
-                               m.hasArgClasses.end())
-                return true;
-            i = end;
+    if (m.hasNotes.empty() || !element.parent())
+        return std::nullopt;
+    // What changed: the attribute, and the classes or the id that came or went.
+    std::vector<std::uint32_t> changed{css::featureHash('[', name.view())};
+    if (name == names::class_) {
+        std::vector<std::uint32_t> old, now;
+        if (before)
+            forEachToken(*before, [&](std::string_view c) { old.push_back(css::featureHash('.', c)); });
+        for (Atom c : element.classes())
+            now.push_back(css::featureHash('.', c.view()));
+        for (std::uint32_t h : old)
+            if (!contains(now, h))
+                changed.push_back(h);
+        for (std::uint32_t h : now)
+            if (!contains(old, h))
+                changed.push_back(h);
+    } else if (name == names::id) {
+        if (before)
+            changed.push_back(css::featureHash('#', *before));
+        changed.push_back(css::featureHash('#', element.attribute(name)));
+    }
+    std::vector<bool> reads(m.hasNotes.size());
+    bool any = false;
+    std::vector<std::uint32_t> features;
+    for (std::size_t k = 0; k < m.hasNotes.size(); ++k) {
+        const HasNote& note = m.hasNotes[k];
+        bool found = note.state;
+        if (!found && std::any_of(changed.begin(), changed.end(), [&](std::uint32_t h) { return contains(note.tested, h); })) {
+            // The last element of the argument is the element (before or after the change) or below it, unless the
+            // argument reads a place.
+            found = note.reads != 0;
+            for (const Node* n = &element; n && !found; n = n->traverseNextShadowIncluding(&element)) {
+                const Element* e = toElement(n);
+                if (!e)
+                    continue;
+                featuresOf(*e, features);
+                if (e == &element)
+                    features.insert(features.end(), changed.begin(), changed.end());
+                found = meets(features, note.subject);
+            }
         }
-    return false;
+        if (found)
+            any = reads[k] = true;
+    }
+    return any ? impl_->hasRoot(const_cast<Node&>(*element.parent()), reads) : std::nullopt;
 }
 
-Element* StyleResolver::hasRoot(Element& element) const
+std::optional<Element*> StyleResolver::hasRootOfState(const Element& element) const
 {
     const Impl& m = *impl_;
-    if (!m.usesHas)
-        return &element;
-    if (m.hasUnkeyed)
-        return nullptr;
-    auto keyed = [&m](const Element& e) {
-        auto in = [&m](std::uint32_t h) { return std::find(m.hasKeys.begin(), m.hasKeys.end(), h) != m.hasKeys.end(); };
-        if (in(css::featureHash('t', e.localName().view())) || (e.id() && in(css::featureHash('#', e.id().view()))))
-            return true;
-        for (Atom c : e.classes())
-            if (in(css::featureHash('.', c.view())))
-                return true;
-        return false;
-    };
-    // :has() looks at the descendants of its element and at its later siblings: the elements at or above `element`
-    // and their earlier siblings. Their parent and all below it take the new results.
-    Element* root = &element;
-    for (Element* a = &element; a; a = a->parentElement()) {
-        bool found = keyed(*a);
-        for (Node* s = a->previousSibling(); s && m.hasSiblings && !found; s = s->previousSibling())
-            found = toElement(s) && keyed(*toElement(s));
-        if (found) {
-            Node* p = a->parent();
-            root = p && p->isShadowRoot() ? static_cast<DocumentFragment*>(p)->host() : a->parentElement();
-            if (!root)
-                return nullptr;
-        }
-    }
-    return root;
+    std::vector<bool> reads(m.hasNotes.size());
+    bool any = false;
+    for (std::size_t k = 0; k < m.hasNotes.size(); ++k)
+        if (m.hasNotes[k].state || m.hasNotes[k].pointer)
+            any = reads[k] = true;
+    return any && element.parent() ? impl_->hasRoot(const_cast<Node&>(*element.parent()), reads) : std::nullopt;
 }
 
 void StyleResolver::forgetScopes(Node& node)

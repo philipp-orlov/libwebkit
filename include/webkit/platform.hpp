@@ -469,6 +469,9 @@ public:
         (void)type;
         return false;
     }
+    /// A script that will probably ask canPlayMediaSource() is about to compile: the platform can do slow work for the
+    /// answers on another thread.
+    virtual void prepareMediaSource() {}
 #endif
     /// Can the platform play a file of this MIME type (with its codecs parameter)? "", "maybe" or "probably".
     virtual std::string canPlayMedia(std::string_view type)

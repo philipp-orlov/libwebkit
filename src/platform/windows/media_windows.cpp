@@ -19,10 +19,15 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <list>
 #include <limits>
 #include <mutex>
+#include <thread>
+#include <unordered_map>
 #include <vector>
+
+#include "base/string.hpp"
 
 #undef GetCurrentTime  // (a macro of winbase.h; IMFMediaEngine has a method of that name)
 
@@ -846,14 +851,70 @@ std::unique_ptr<MediaPlayer> createMediaPlayer(const std::shared_ptr<MediaSource
     return player;
 }
 
+namespace {
+
+/// The answers of canPlayMediaSource, by container and codecs. Only the main thread uses the table.
+std::unordered_map<std::string, std::shared_future<bool>>& sourceTypes()
+{
+    static auto* types = new std::unordered_map<std::string, std::shared_future<bool>>();
+    return *types;
+}
+
+/// The type with its codecs, without its other parameters (width, eotf...): no browser reads those.
+std::string codecsOnly(const std::string& type)
+{
+    std::string out = asciiLower(trimSpace(std::string_view(type).substr(0, type.find(';'))));
+    const std::size_t at = asciiLower(type).find("codecs=");
+    if (at == std::string::npos)
+        return out;
+    const std::string_view rest = std::string_view(type).substr(at + 7);
+    const bool quoted = !rest.empty() && rest[0] == '"';
+    const std::string_view codecs = quoted ? rest.substr(1, rest.find('"', 1) - 1) : trimSpace(rest.substr(0, rest.find(';')));
+    return out + "; codecs=\"" + std::string(codecs) + "\"";
+}
+
+/// Asks the system: 35 ms for each question about VP9, and half a second for the first one.
+bool askSourceType(MediaFoundation& mf, const std::string& type)
+{
+    const ComPtr<IMFMediaSourceExtension> probe =
+        createSourceExtension(mf, std::make_shared<SourceSignal>(defaultPlatform().runLoop(), nullptr));
+    const Bstr text(type);
+    return probe && probe->IsTypeSupported(text.value);
+}
+
+}  // namespace
+
 bool canPlayMediaSource(const std::string& type)
 {
     MediaFoundation* mf = mediaFoundation();
-    // (A source that no player has answers the questions; it stays for the next ones.)
-    static IMFMediaSourceExtension* probe =
-        mf ? createSourceExtension(*mf, std::make_shared<SourceSignal>(defaultPlatform().runLoop(), nullptr)).Detach() : nullptr;
-    const Bstr text(type);
-    return probe && probe->IsTypeSupported(text.value);
+    if (!mf)
+        return false;
+    const std::string key = codecsOnly(type);
+    std::shared_future<bool>& answer = sourceTypes()[key];
+    if (!answer.valid()) {
+        std::promise<bool> now;
+        now.set_value(askSourceType(*mf, key));
+        answer = now.get_future().share();
+    }
+    return answer.get();
+}
+
+void prepareMediaSource()
+{
+    MediaFoundation* mf = mediaFoundation();
+    const std::string type = "video/webm; codecs=\"vp9\"";
+    std::shared_future<bool>& answer = sourceTypes()[type];
+    if (!mf || answer.valid())
+        return;
+    std::packaged_task<bool()> ask([mf, type] {
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const bool supported = askSourceType(*mf, type);
+        if (SUCCEEDED(com))
+            CoUninitialize();
+        return supported;
+    });
+    answer = ask.get_future().share();
+    std::thread(std::move(ask)).detach();
 }
 #endif
 

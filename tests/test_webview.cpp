@@ -171,6 +171,19 @@ int main()
                "addEventListener('load', () => { order.push('load'); webkit.messageHandlers.native.postMessage({loaded: true}); });",
                "text/javascript");
     });
+    // Scripts that another thread parses, between small ones.
+    server.onGet("/large", [](http::HttpContext& c) {
+        c.text("<script>var order = []; addEventListener('load', () => order.push('load'));</script>"
+               "<script src=/large.js?which=blocking></script><script>order.push('inline ' + tail())</script>"
+               "<script defer src=/large.js?which=deferred></script><script defer src=/large.js?which=bad></script><script defer src=/late.js></script>", "text/html");
+    });
+    server.onGet("/large.js", [](http::HttpContext& c) {
+        const std::string which(c.query("which"));
+        std::string text = "order.push('" + which + "');\n";
+        while (text.size() < 300000)
+            text += "function f" + std::to_string(text.size()) + "() { return 'some text of a function'; }\n";
+        c.text(text + (which == "bad" ? "let = ;" : "function tail() { return 7; }"), "text/javascript");
+    });
     server.onGet("/late.js", [](http::HttpContext& c) { c.text("order.push('defer')", "text/javascript"); });
     server.onGet("/second", [](http::HttpContext& c) {
         c.text("<title>Second</title><p id=cookie></p><script>"
@@ -505,6 +518,9 @@ int main()
         view.uiDelegate = &d;
         view.setFrame(800, 600);
 
+        // Large scripts are parsed on another thread: the order stays, and one with a syntax error does not run.
+        loadAndWait(view, d, [&] { view.load(URLRequest(base + "/large")); });
+        CHECK_EQ(eval(view, "order.join()"), std::string("\"blocking,inline 7,deferred,defer,load\""));
         // A page with a stylesheet, a blocking and a deferred script.
         loadAndWait(view, d, [&] { view.load(URLRequest(base + "/")); });
         CHECK_EQ(view.title(), std::string("Home"));
@@ -1175,7 +1191,8 @@ int main()
             eval(view, "document.getElementById('pr').remove(); document.head.lastChild.remove(); document.body.lastChild.remove()");
         }
         // With :has(), a change computes the styles below the parent of the highest element above it (or before it) that
-        // a compound with :has() can match. A compound with :has() and no id, class or tag computes all of them.
+        // a compound with :has() can match. A compound with :has() and no id, class or tag can match any element, so a
+        // change that its argument reads computes all of them; another change does not.
         {
             eval(view, "document.body.insertAdjacentHTML('beforeend', '<style>.card:has(.hot) .title { width: 21px }"
                        " .sib:has(+ :empty) { width: 23px } .title, .sib { display: block }</style><div id=hs><div class=card>"
@@ -1193,6 +1210,10 @@ int main()
                                 " q('#ho').innerHTML = '<i class=z2 style=display:block></i>'; const z0 = w(q('.z2'));"
                                 " q('#ho').appendChild(document.createElement('b')).className = 'zz'; [z0 > 24, w(q('.z2'))].join()"),
                      std::string("\"true,24\""));
+            CHECK(view.page().fullStylePasses == passes + 2);
+            CHECK_EQ(eval(view, "q('#ho').appendChild(document.createElement('u')).className = 'z3'; q('#hin').title = 't';"
+                                " q('.z3').className = 'z4'; q('.z4').textContent = 'x'; w(q('.z2'))"),
+                     std::string("24"));
             CHECK(view.page().fullStylePasses == passes + 2);
             eval(view, "q('#hs').remove(); document.head.lastChild.remove(); document.body.lastChild.remove()");
         }
@@ -1419,6 +1440,14 @@ int main()
                             " [getComputedStyle(hb.parentNode).display, getComputedStyle(hb.parentNode).width,"
                             " getComputedStyle(hb).color, getComputedStyle(hb).display].join('|')"),
                  std::string("\"flex|50%|rgb(1, 2, 3)|block\""));
+        // It stays until the next style pass: a change of the element, of one above it, or of the rules gives another.
+        CHECK_EQ(eval(view, "const seen = []; const see = () => seen.push(getComputedStyle(hb).color); hb.style.color = 'rgb(4, 5, 6)'; see();"
+                            " hb.style.color = ''; hb.parentNode.style.color = 'rgb(7, 8, 9)'; see(); see();"
+                            " const hs = document.createElement('style'); hs.textContent = '#hb { color: rgb(9, 9, 9) }';"
+                            " document.head.append(hs); see(); hs.remove(); see();"
+                            " const hn = document.createElement('b'); hn.id = 'hn'; hn.style.color = 'rgb(3, 3, 3)'; hb.replaceWith(hn);"
+                            " seen.push(getComputedStyle(hn).color); seen.join('|')"),
+                 std::string("\"rgb(4, 5, 6)|rgb(7, 8, 9)|rgb(7, 8, 9)|rgb(9, 9, 9)|rgb(7, 8, 9)|rgb(3, 3, 3)\""));
         eval(view, "hd.remove(); 0");
         // A frame has an empty document (about:blank, of the origin of its parent) until its own comes; that document
         // gives no load event and no history entry.
@@ -1472,19 +1501,21 @@ int main()
         CHECK(runUntil([&] { return eval(view, "log.length") == "4"; }, 3000));
         CHECK_EQ(eval(view, "[log[2], x.contentDocument, (() => { try { x.contentWindow.document; } catch (e) { return e.name; } })()].join()"),
                  std::string("\"ready false,,SecurityError\""));
-        // A frame that loads another document gets a new realm: a function of the old one cannot be called.
+        // A frame that loads another document gets a new realm: a function of the language of the old one still runs, one
+        // of its document throws.
         eval(view, "window.kept = t.contentWindow.Array; window.keptDoc = t.contentDocument; t.contentWindow.location.href = '/inner'; 0");
         CHECK(runUntil([&] { return painted("inner text"); }, 3000));
         CHECK_EQ(eval(view, "[(() => { try { return new kept(2).length; } catch (e) { return e.name; } })(),"
                             " (() => { try { return keptDoc.createElement('p').localName; } catch (e) { return e.name; } })(),"
                             " t.contentDocument !== keptDoc, t.contentWindow.Array !== kept].join()"),
-                 std::string("\"TypeError,TypeError,true,true\""));
+                 std::string("\"2,TypeError,true,true\""));
         // A frame that goes: the same, and its window is gone.
-        eval(view, "window.keptW = w.contentWindow; window.keptFn = w.contentWindow.setTimeout; w.remove(); 0");
+        eval(view, "window.keptW = w.contentWindow; window.keptFn = w.contentWindow.setTimeout; window.keptText = w.contentWindow.Function.prototype.toString;"
+                   " window.keptOwn = w.contentWindow.eval('(function (a) { return a.map((x) => x + 1).join() })'); w.remove(); 0");
         runUntil([] { return false; }, 100);
         CHECK_EQ(eval(view, "[(() => { try { keptFn(() => 0, 0); return 'ran'; } catch (e) { return e.name; } })(), keptW.closed,"
-                            " w.contentWindow].join()"),
-                 std::string("\"TypeError,true,\""));
+                            " w.contentWindow, keptText.call(function () {}), keptOwn([1, 2])].join()"),
+                 std::string("\"TypeError,true,,function () {},2,3\""));
         // A listener given to the window of a frame before its document came is a listener of that document's window.
         eval(view, "window.early = []; window.e2 = document.createElement('iframe'); e2.src = '/inner'; document.body.append(e2);"
                    " e2.contentWindow.addEventListener('load', () => early.push('load')); 0");
@@ -3106,6 +3137,21 @@ int main()
         eval(view, "take = true; i.value = ''; 0");
         view.paste();
         CHECK_EQ(eval(view, "i.value"), std::string("\"\""));
+    }
+    {
+        // The members of the history work on their receiver: YouTube runs those of an about:blank frame on its own.
+        WebViewConfiguration cfg;
+        cfg.platform = &platform::headlessPlatform();
+        cfg.websiteDataStore = WebsiteDataStore::nonPersistentDataStore();
+        WebView view(cfg);
+        Delegate d;
+        view.navigationDelegate = &d;
+        view.setFrame(800, 600);
+        loadAndWait(view, d, [&] { view.loadHTMLString("<body><iframe id=f></iframe>", base + "/history"); });
+        CHECK_EQ(eval(view, "f.contentWindow.history.replaceState.bind(history)({ a: 1 }, '', '/other'); location.pathname + history.state.a"),
+                 std::string("\"/other1\""));
+        CHECK_EQ(eval(view, "try { f.contentWindow.history.pushState({}, '', 'https://other.test/') } catch (e) { e.name }"), std::string("\"SecurityError\""));
+        CHECK_EQ(eval(view, "const { pushState } = history; try { pushState({}, '') } catch (e) { e.name }"), std::string("\"TypeError\""));
     }
     {
         // A revoked blob: URL: its image stays while an element uses it, and goes when none does, also when only a

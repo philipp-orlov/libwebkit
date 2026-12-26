@@ -714,6 +714,9 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
         }
         std::function<void(ResourceResponse&&)> done = std::move(it->second);
         pending->erase(it);
+#if WEBKIT_WITH_SERVICE_WORKERS
+        declines_->erase(id);
+#endif
 #if WEBKIT_WITH_EVENT_STREAMS
         if (!r.streamed)
             streams->erase(id);
@@ -738,21 +741,26 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
     };
 #if WEBKIT_WITH_SERVICE_WORKERS
     if (request.url.isHttp() && !request.skipServiceWorker) {
+        const bool canDecline = bool(request.declined);
+        if (canDecline)
+            declines_->emplace(id, std::exchange(request.declined, nullptr));
         const auto kept = std::make_shared<ResourceRequest>(std::move(request));
 #if WEBKIT_WITH_EVENT_STREAMS
-        const auto network = [pending, streams, id, kept, fetch] {
+        const auto network = [pending, declines = declines_, streams, id, kept, fetch, canDecline] {
 #else
-        const auto network = [pending, id, kept, fetch] {
+        const auto network = [pending, declines = declines_, id, kept, fetch, canDecline] {
 #endif
             const auto it = pending->find(id);
             if (it == pending->end())
                 return;  // (canceled)
-            if (kept->declined) {
+            if (canDecline) {
+                const auto declined = std::move(declines->at(id));
+                declines->erase(id);
                 pending->erase(it);
 #if WEBKIT_WITH_EVENT_STREAMS
                 streams->erase(id);
 #endif
-                kept->declined();
+                declined();
             } else {
                 fetch(std::move(*kept));
             }
@@ -766,7 +774,7 @@ std::uint64_t Loader::load(ResourceRequest request, std::function<void(ResourceR
                     network();
             }))
             return id;
-        if (kept->declined)
+        if (canDecline)
             mainLoop.post([alive, network] {
                 if (*alive)
                     network();
@@ -1520,6 +1528,9 @@ void BodyStream::notify(bool now)
 
 void Loader::cancel(std::uint64_t id)
 {
+#if WEBKIT_WITH_SERVICE_WORKERS
+    declines_->erase(id);
+#endif
 #if WEBKIT_WITH_EVENT_STREAMS
     if (pending_->erase(id) + streams_->erase(id) != 0)
 #else

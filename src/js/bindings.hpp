@@ -350,8 +350,9 @@ public:
     /// stack (a frame of the same origin called it), so the bindings must not go before the script ends.
     bool inUseByOthers() const;
 
-    /// Run a classic script. Errors go to the console (and to window.onerror). Microtasks run after it.
-    void runScript(std::string_view source, std::string_view url, Element* currentScript = nullptr);
+    /// Run a classic script. Errors go to the console (and to window.onerror). Microtasks run after it. `parsed`: the
+    /// same source and URL, when script::parseScript had them before.
+    void runScript(std::string_view source, std::string_view url, Element* currentScript = nullptr, script::ParsedScript parsed = {});
     /// Run a module script: its imports load through the loader first. `done` runs after the module ran (or failed).
     void runModule(std::string source, const Url& url, std::function<void()> done);
     /// Add the text of a <script type="importmap"> (resolved against `base`). Entries of earlier maps stay. False

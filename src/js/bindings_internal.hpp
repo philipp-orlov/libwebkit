@@ -4,6 +4,7 @@
 // What the binding files share: the state of a context's bindings, and helpers to define methods and accessors.
 #pragma once
 
+#include <deque>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -62,7 +63,7 @@ struct CustomElementDefinition
     Value constructor;
     Value prototype;
     std::vector<Atom> observedAttributes;
-    bool hasConnected = false, hasDisconnected = false, hasAttributeChanged = false;
+    Value connected, disconnected, attributeChanged;  ///< the callbacks, as they were at define(); null: none
 };
 
 /// A MutationObserver: what it watches, and the records it has not delivered.
@@ -182,9 +183,11 @@ struct Bindings::Impl
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
     // Custom elements.
-    std::vector<CustomElementDefinition> definitions;
+    std::deque<CustomElementDefinition> definitions;  ///< (a definition keeps its place)
+    std::unordered_map<std::string_view, CustomElementDefinition*> definitionNames;
     std::unordered_map<std::string, std::vector<Value>> whenDefined;  ///< promises
-    Element* upgrading = nullptr;
+    Element* upgrading = nullptr;  ///< the element that waits for its HTMLElement()
+    CustomElementDefinition* upgradingAs = nullptr;
 
     Element* currentScript = nullptr;
     bool reopened = false;  ///< document.open() of the loaded document: the next write replaces its content
@@ -319,7 +322,14 @@ struct Bindings::Impl
     // Custom elements.
     CustomElementDefinition* definitionFor(const Element& element);
     void upgrade(Element& element);
+    /// Upgrades the custom elements of a tree that a wrapper holds.
+    void upgradeTree(Node& root);
     void connected(Node& subtree, bool isConnected);
+    /// Upgrades an element that waits for it, and runs its callbacks that wait. Each element has a queue: a child that the
+    /// connectedCallback of its parent removes gets its own connectedCallback before its disconnectedCallback.
+    void react(Element& element);
+    void connectedCallback(Element& element, bool isConnected);
+    std::unordered_map<Element*, std::vector<bool>> reactions;  ///< the callbacks that wait: true: connected
 
     // Mutation observers.
     std::vector<MutationObserverState*> observers;
@@ -355,6 +365,8 @@ struct Bindings::Impl
     std::unordered_map<std::uint64_t, std::uint64_t> followingLoads;  ///< the load of a preflight → the load after it
 #endif
 #if WEBKIT_WITH_SERVICE_WORKERS
+    std::unordered_map<std::uint64_t, Value> workerReplies;  ///< the functions that wait for register() and update()
+    std::uint64_t lastWorkerReply = 0;
     void nativesOfServiceWorkers();  ///< before the prelude, which gives them its tools
     void installServiceWorkers();
     Value serviceWorkerHook;  ///< of service_worker.js: the events

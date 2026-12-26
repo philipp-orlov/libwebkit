@@ -302,6 +302,7 @@ private:
         Ref<Element> element;
         Url url;
         std::string source;
+        script::ParsedScript parsed;  ///< of a large source: made on another thread
         bool module = false;
         bool ready = false;
         bool failed = false;
@@ -617,25 +618,22 @@ private:
     /// computes those elements and the ones below them again; the rest keep their styles.
     std::vector<std::shared_ptr<css::StyleSheet>> resolverSheets_;
     std::unique_ptr<StyleResolver> resolver_;
+    std::unordered_set<const Element*> hiddenStyled_;  ///< resolveHiddenStyle gave them a style since the last style pass
     std::size_t fullStyleBytes_ = 0;  ///< the style arena after the last full pass
-    /// The elements to compute again with the elements below them, after changes since the last style pass: with the
-    /// attribute when only the element's style attribute (or an SVG attribute) changed; and the count of those changes.
-    struct StyleChange
-    {
-        Ref<Element> element;
-        Atom attribute;
-        bool noHas;  ///< no :has() of an element above reads what changed
-    };
-    std::vector<StyleChange> styleChanged_;
+    /// The elements to compute again with the elements below them, after changes since the last style pass; and the count
+    /// of those changes.
+    std::vector<Ref<Element>> styleChanged_;
     std::uint64_t styleChanges_ = 0;
     /// Note a change below `root` (null: compute the document again).
     /// `styleOnly`: the change can change boxes only through the styles (a class, a style attribute, :hover).
     /// `more`: one more root of a change that is counted already.
-    void restyleBelow(Element* root, Atom attribute = Atom(), bool styleOnly = false, bool noHas = false, bool more = false);
+    void restyleBelow(Element* root, bool styleOnly = false, bool more = false);
+    /// ... and what a :has() above that change can change (StyleResolver::hasRootOfTree and others), if one can.
+    void restyleHas(const std::optional<Element*>& root, bool styleOnly = false);
     /// Note a change that changes no style (the text of a node): the boxes are made again.
     void relayoutOnly();
     /// Note that `parent` got its first child or lost its last one (:empty).
-    void emptyChanged(Element& parent, bool noHas);
+    void emptyChanged(Element& parent);
     bool styleOverflow_ = false;       ///< styleChanged_ is full: compute the document again
     bool verifyStylePending_ = false;  ///< verifyRestyle: the next paint compares
     /// All changes since the last style pass were `styleOnly`.

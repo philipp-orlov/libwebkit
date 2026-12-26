@@ -689,17 +689,14 @@ void Bindings::attributeChanged(Element& element, Atom name, const std::string* 
 {
     Impl& d = *impl_;
     Impl::Here here(d);
-    if (CustomElementDefinition* def = d.definitionFor(element); def && def->hasAttributeChanged && element.wrapper &&
+    if (CustomElementDefinition* def = d.definitionFor(element); def && !def->attributeChanged.isNull() && element.wrapper && element.customState() == CustomState::Custom &&
         std::find(def->observedAttributes.begin(), def->observedAttributes.end(), name) != def->observedAttributes.end()) {
         Value w = d.wrap(&element);
-        if (w.prototype().sameReference(def->prototype)) {
-            const Value cb = def->prototype.get("attributeChangedCallback");
-            Value old = oldValue ? d.str(*oldValue) : Value::null();
-            Value now = element.hasAttribute(name) ? d.str(element.attribute(name)) : Value::null();
-            d.enter();
-            d.guarded([&] { cb.callWithThis(w, {d.atomValue(name), old, now}); });
-            d.leave();
-        }
+        Value old = oldValue ? d.str(*oldValue) : Value::null();
+        Value now = element.hasAttribute(name) ? d.str(element.attribute(name)) : Value::null();
+        d.enter();
+        d.guarded([&] { def->attributeChanged.callWithThis(w, {d.atomValue(name), old, now}); });
+        d.leave();
     }
     d.attributeMutated(element, name, oldValue);
     if (name == names::slot && element.parent())
@@ -772,7 +769,8 @@ void Bindings::nodeRemoved(Node& node, Node& oldParent)
     Impl::Here here(*impl_);
     impl_->rehome(node);
     impl_->liveListsChanged(oldParent, nullptr, &node);
-    impl_->connected(node, false);
+    if (oldParent.isConnected())
+        impl_->connected(node, false);
     impl_->childListChanged(oldParent, nullptr, &node);
     impl_->slotsMayChange(oldParent, &node);
 }
@@ -837,57 +835,90 @@ CustomElementDefinition* Bindings::Impl::definitionFor(const Element& element)
 {
     if (definitions.empty() || element.localName().view().find('-') == std::string_view::npos)
         return nullptr;
-    for (CustomElementDefinition& d : definitions)
-        if (d.name == element.localName().view())
-            return &d;
-    return nullptr;
+    const auto it = definitionNames.find(element.localName().view());
+    return it != definitionNames.end() ? it->second : nullptr;
 }
 
 void Bindings::Impl::upgrade(Element& element)
 {
     CustomElementDefinition* def = definitionFor(element);
-    if (!def)
+    if (!def || (element.wrapper && element.customState() != CustomState::None))
         return;
     Value w = wrap(&element);
-    if (w.prototype().sameReference(def->prototype))
-        return;
     // The constructor runs on the element's wrapper: HTMLElement() hands it back (see installNodes).
-    Element* saved = upgrading;
-    upgrading = &element;
+    Element* savedElement = std::exchange(upgrading, &element);
+    CustomElementDefinition* savedDefinition = std::exchange(upgradingAs, def);
     w.setPrototype(def->prototype);
-    guarded([&] { def->constructor.construct({}); });
-    upgrading = saved;
-    if (def->hasAttributeChanged) {
+    const bool made = guarded([&] { def->constructor.construct({}); });
+    upgrading = savedElement;
+    upgradingAs = savedDefinition;
+    // (The state counts, not the prototype: a constructor can give the element another one, as the adapter of
+    // Polymer for ES5 classes does.)
+    element.setCustomState(made ? CustomState::Custom : CustomState::Failed);
+    if (made && !def->attributeChanged.isNull()) {
         for (Atom a : def->observedAttributes) {
             if (!element.hasAttribute(a))
                 continue;
-            const Value cb = def->prototype.get("attributeChangedCallback");
-            guarded([&] { cb.callWithThis(w, {atomValue(a), Value::null(), str(element.attribute(a))}); });
+            guarded([&] { def->attributeChanged.callWithThis(w, {atomValue(a), Value::null(), str(element.attribute(a))}); });
         }
     }
+}
+
+void Bindings::Impl::upgradeTree(Node& root)
+{
+    if (definitions.empty())
+        return;
+    std::vector<Ref<Element>> list;  // (a constructor can change the tree)
+    for (Node* n = &root; n; n = n->traverseNextShadowIncluding(&root))
+        if (Element* e = toElement(n); e && definitionFor(*e))
+            list.emplace_back(e);
+    for (const Ref<Element>& e : list)
+        upgrade(*e);
 }
 
 void Bindings::Impl::connected(Node& subtree, bool isConnected)
 {
     if (definitions.empty())
         return;
-    std::vector<Element*> list;
-    for (Node* n = &subtree; n; n = n->traverseNextShadowIncluding(&subtree))
-        if (Element* e = toElement(n); e && definitionFor(*e))
-            list.push_back(e);
-    for (Element* e : list) {
-        Ref<Node> keep(e);
-        if (isConnected)
-            upgrade(*e);
-        CustomElementDefinition* def = definitionFor(*e);
-        if (!def || !wrap(e).prototype().sameReference(def->prototype))
+    std::vector<Ref<Element>> list;  // (a callback can remove the others)
+    for (Node* n = &subtree; n; n = n->traverseNextShadowIncluding(&subtree)) {
+        Element* e = toElement(n);
+        if (!e || !definitionFor(*e))
             continue;
-        if (isConnected ? def->hasConnected : def->hasDisconnected) {
-            const Value cb = def->prototype.get(isConnected ? "connectedCallback" : "disconnectedCallback");
-            Value w = wrap(e);
-            guarded([&] { cb.callWithThis(w, {}); });
-        }
+        const bool custom = e->customState() == CustomState::Custom && (e->wrapper || !isConnected);
+        if (custom)
+            reactions[e].push_back(isConnected);
+        if (custom || isConnected)
+            list.emplace_back(e);
     }
+    for (const Ref<Element>& e : list)
+        react(*e);
+}
+
+void Bindings::Impl::react(Element& element)
+{
+    if (!element.wrapper || element.customState() == CustomState::None) {
+        const bool isConnected = element.isConnected();
+        upgrade(element);
+        if (isConnected)
+            connectedCallback(element, true);
+    }
+    for (auto it = reactions.find(&element); it != reactions.end(); it = reactions.find(&element)) {
+        const bool isConnected = it->second.front();
+        it->second.erase(it->second.begin());
+        if (it->second.empty())
+            reactions.erase(it);
+        connectedCallback(element, isConnected);
+    }
+}
+
+void Bindings::Impl::connectedCallback(Element& element, bool isConnected)
+{
+    const CustomElementDefinition* def = definitionFor(element);
+    if (!def || element.customState() != CustomState::Custom)
+        return;
+    if (const Value& cb = isConnected ? def->connected : def->disconnected; !cb.isNull())
+        guarded([&] { cb.callWithThis(wrap(&element), {}); });
 }
 
 // --------------------------------------------------------------------------------------------- scripts, modules ---
@@ -982,6 +1013,9 @@ Bindings::~Bindings()
 #if WEBKIT_WITH_GEOLOCATION || WEBKIT_WITH_NOTIFICATIONS
     d.serviceCalls.clear();
 #endif
+#if WEBKIT_WITH_SERVICE_WORKERS
+    d.workerReplies.clear();
+#endif
 #if WEBKIT_WITH_SHARED_WORKERS
     d.leaveSharedWorkers();
 #endif
@@ -995,6 +1029,7 @@ Bindings::~Bindings()
         d.host.platform().runLoop().cancelTimer(t.second.platformId);
     d.timers.clear();
     d.frameCallbacks.clear();
+    d.definitionNames.clear();
     d.definitions.clear();
     d.whenDefined.clear();
     d.modules.clear();
@@ -1010,15 +1045,16 @@ Bindings::~Bindings()
     d.global = Value();
     d.windowHolder = Value();
     // The context goes with the last document that has a realm in it: the finalizers let go of nodes, events and
-    // targets. Before that the realm goes: a script of another frame that kept a function of this document gets a
-    // TypeError when it calls it (the function's native code is of these bindings).
+    // targets. Before that the realm retires: a script of another frame that kept a function of this document can still
+    // call one of the language or of a script; one of the browser throws a TypeError (its native code is of these
+    // bindings).
     const std::shared_ptr<ScriptGroup> group = d.group;
     const script::Context::Realm realm = d.realm;
     if (group->first == &d)
         group->first = nullptr;
     impl_.reset();
     if (realm)
-        group->ctx.releaseRealm(realm);
+        group->ctx.retireRealm(realm);
     window->deref();
 }
 
@@ -1026,14 +1062,14 @@ script::Context& Bindings::context() { return impl_->ctx; }
 
 bool Bindings::inUseByOthers() const { return impl_->group.use_count() > 1 && impl_->scriptDepth > 0; }
 
-void Bindings::runScript(std::string_view source, std::string_view url, Element* currentScript)
+void Bindings::runScript(std::string_view source, std::string_view url, Element* currentScript, script::ParsedScript parsed)
 {
     Impl& d = *impl_;
     Impl::Here here(d);
     Element* saved = d.currentScript;
     d.currentScript = currentScript;
     d.enter();
-    d.guarded([&] { d.ctx.eval(source, url.empty() ? std::string_view("<script>") : url, script::Language::JavaScript); });
+    d.guarded([&] { d.ctx.eval(source, url.empty() ? std::string_view("<script>") : url, std::move(parsed)); });
     d.leave();
     // The microtasks run before currentScript goes back (HTML: "clean up after running script" comes first).
     if (d.scriptDepth == 0)

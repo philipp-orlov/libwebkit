@@ -129,7 +129,7 @@ How the engine finds the damage: `diffDisplayLists` in `src/paint/painter.cpp` g
 
 - A resize of the view computes all styles again when a media query has another result or a length has a viewport unit. Otherwise only the layout runs.
 - A layout makes all boxes again. No part of the box tree stays. (A layout of en.wikipedia.org/wiki/Cat, 14050 elements, takes 5 ms on macOS.)
-- A node that comes or goes computes the styles of a large part of the page when the argument of a `:has()` reads the place of an element (`:has(+ p)`, `:has(:nth-child(2))`), or when a compound with `:has()` has no tag, class or id (en.wikipedia.org, github.com: 20 ms to 25 ms).
+- A node that comes or goes computes the styles of a large part of the page when the argument of a `:has()` reads the place of an element (`:has(+ p)`, `:has(:nth-child(2))`), or when the change has what the argument reads and the compound with `:has()` has no tag, class or id (en.wikipedia.org, github.com: 20 ms to 25 ms).
 - The engine has no tiles and no layers of its own. A scroll paints the viewport again; the view draws only the damage.
 - Large gradients and blurred shadows are drawn again for each frame. On a page with many of them (amazon.com), they are half of the draw step (6 ms a frame on macOS).
 

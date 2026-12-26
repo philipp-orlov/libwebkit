@@ -239,11 +239,18 @@ void Bindings::Impl::nativesOfServiceWorkers()
         Page* page = self ? nullptr : static_cast<Page*>(&host);
         // The key of the storage of this origin.
         const auto key = [page, self] { return self ? self->registration.lock() ? self->registration.lock()->key : std::string() : ServiceWorkers::keyOf(*page, page->document().url); };
-        // reply(error, view): the function goes with these bindings.
-        const auto replyTo = [this](const Value& fn) {
-            return [this, alive = alive, fn](const std::string& error, const ServiceWorkerView* view) {
+        // reply(error, view): the function goes with these bindings, and the reply, which can outlive them, has its number.
+        const auto replyTo = [this](const Value& function) {
+            const std::uint64_t id = ++lastWorkerReply;
+            workerReplies[id] = function;
+            return [this, alive = alive, id](const std::string& error, const ServiceWorkerView* view) {
                 if (!*alive)
                     return;
+                const auto it = workerReplies.find(id);
+                if (it == workerReplies.end())
+                    return;
+                const Value fn = std::move(it->second);
+                workerReplies.erase(it);
                 enter();
                 guarded([&] { fn.call({error.empty() ? Value::null() : str(error), serviceWorkerView(view)}); });
                 leave();

@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -72,7 +73,8 @@ public:
                   const std::vector<std::shared_ptr<css::StyleSheet>>& sheets);
     ~StyleResolver();
 
-    /// Compute every element of the document (element->style, beforeStyle, afterStyle).
+    /// Compute every element of the document (element->style, beforeStyle, afterStyle). Again with the same resolver:
+    /// when no sheet and nothing of the environment changed since. The caller can reset the arena before.
     void resolveDocument();
     /// Compute one element given its parent's style (null for the root), with its ::before and ::after.
     const ComputedStyle* resolve(Element& element, const ComputedStyle* parent);
@@ -88,20 +90,15 @@ public:
     bool usesContainerQueries() const;
     /// True when a selector tests the attribute (any case): a change of it can then change other elements.
     bool testsAttribute(std::string_view name) const;
-    /// True when a selector has :has(): a change in an element can then change the elements above it.
-    bool usesHas() const;
-    /// The element to compute again (resolveSubtree) for a change in `element` and below it: `element`, or the parent
-    /// of the highest element at or above it (or of an earlier sibling of one) that a compound with :has() can match.
-    /// Null: compute the document again (a compound with :has() has no id, class or tag, or the root matches).
-    Element* hasRoot(Element& element) const;
-    /// Can the argument of a :has() read the classes of the lists (the class attribute before and after a change)? The
-    /// attribute?
-    bool hasReadsClass(std::string_view before, std::string_view now) const;
-    /// Can a :has() get another result when `node` and the nodes below it come into the tree or leave it? (The
-    /// arguments of the :has() selectors need a tag, a class, an id or an attribute that no such node has, and none
-    /// reads the place of an element among its siblings.) The states of the pointer and of the focus do not count: the
-    /// caller knows if a node has one.
-    bool hasReadsSubtree(const Node& node) const;
+    /// The element to compute again (resolveSubtree) because a :has() above a change can have another result: the parent
+    /// of the highest element that such a :has() can be for. Null: compute the document again. None: the change alters no
+    /// :has(). Call them when the tree has the change. (The change itself has its own element to compute again.)
+    /// `node` came into `parent` or left it. `states`: a form control in it, the pointer or the focus counts too.
+    std::optional<Element*> hasRootOfTree(const Node& node, Node& parent, bool states) const;
+    /// The attribute of the element changed; `before`: its old value (null: none).
+    std::optional<Element*> hasRootOfAttribute(const Element& element, Atom name, const std::string* before) const;
+    /// A state of the element changed that is not in the tree (:checked, :hover...).
+    std::optional<Element*> hasRootOfState(const Element& element) const;
     /// What the selectors of the sheets read of the tree around an element.
     enum Structure : std::uint8_t
     {
@@ -120,7 +117,6 @@ public:
     /// What the compounds read that have a + or a ~ after them in their selector (li:first-child + li, a + b + c): a
     /// new result for an element changes its later siblings then.
     std::uint8_t structureChains() const;
-    bool hasReadsAttribute(std::string_view name) const;
     /// Compute `element` and the elements below it in the flat tree again, after a change in them. The other styles
     /// stay; the old ones stay in the arena too. False when the element is the root: then compute the document again.
     bool resolveSubtree(Element& element);

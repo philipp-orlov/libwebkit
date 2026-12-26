@@ -954,6 +954,55 @@ int main()
                  "attr name null w|connected w|attr name w z|connected null|true");
     }
     {
+        // A constructor that gives the element another prototype (the adapter of Polymer for ES5 classes): the callbacks
+        // are those of define(), and they run.
+        Host h("<x-old name=w></x-old>");
+        CHECK_EQ(h.run("function Old() {} Old.prototype = Object.create(HTMLElement.prototype); Old.prototype.old = true;"
+                       "class Shim extends HTMLElement { static observedAttributes = ['name'];"
+                       "  constructor() { super(); Object.setPrototypeOf(this, Old.prototype) } }"
+                       "for (const n of ['connected', 'disconnected', 'attributeChanged'])"
+                       "  Shim.prototype[n + 'Callback'] = function () { console.log(n, this.old) };"
+                       "customElements.define('x-old', Shim); Shim.prototype.connectedCallback = null;"
+                       "const e = document.createElement('x-old'); document.body.append(e); e.setAttribute('name', 'z'); e.remove()"),
+                 "attributeChanged true|connected true|connected true|attributeChanged true|disconnected true");
+        // An element that a constructor makes is an element of its own; one whose constructor throws gets no callbacks.
+        CHECK_EQ(h.run("class In extends HTMLElement {} customElements.define('x-inner', In);"
+                       "customElements.define('x-outer', class extends HTMLElement { constructor() { const i = new In(); super(); this.i = i } });"
+                       "const o = document.createElement('x-outer'); console.log(o.localName, o.i.localName);"
+                       "let made = 0; customElements.define('x-bad', class extends HTMLElement { constructor() { super(); ++made; throw 1 }"
+                       " connectedCallback() { console.log('no') } }); const b = document.createElement('x-bad');"
+                       "document.body.append(b); b.remove(); document.body.append(b); console.log(made)"),
+                 "x-outer x-inner|E:Uncaught 1|1");
+        // The definition finds the elements of the shadow trees too.
+        CHECK_EQ(h.run("const s = document.createElement('div'); document.body.append(s); s.attachShadow({ mode: 'open' }).innerHTML = '<x-late></x-late>';"
+                       "customElements.define('x-late', class extends HTMLElement { connectedCallback() { console.log('late') } })"),
+                 "late");
+        // A clone and an import have their elements upgraded at once, in the order of the tree. The content of a template
+        // and its clones wait, as does what innerHTML makes in a tree that is not in the document.
+        CHECK_EQ(h.run("let ups = 0; customElements.define('x-up', class extends HTMLElement { constructor() { super(); this.up = ++ups } });"
+                       "const t = document.createElement('template'); t.innerHTML = '<p><x-up></x-up><x-up></x-up></p>';"
+                       "const is = (r) => { ups = 0; return [...r.querySelectorAll('x-up')].map(e => e.up ?? '-').join('') };"
+                       "const of = (f) => { ups = 0; const r = f(); return is(r) };"
+                       "const d = document.createElement('div'); d.innerHTML = '<x-up></x-up>'; const wait = is(d);"
+                       "const c = t.content.cloneNode(true); const e = document.createElement('div');"
+                       "const all = [of(() => document.importNode(t.content, true)), of(() => document.importNode(t.content.firstChild, true)),"
+                       " of(() => d.cloneNode(true)), wait, is(c), of(() => c.cloneNode(true)), of(() => t.content.firstChild.cloneNode(true)),"
+                       " of(() => t.cloneNode(true).content)]; e.append(c); all.push(is(e)); customElements.upgrade(e); all.push(is(e)); console.log(all.join())"),
+                 "12,12,1,-,--,--,--,--,--,12");
+        // A child that the connectedCallback of its parent removes: its own connectedCallback comes first. One that is
+        // not upgraded yet gets its constructor alone.
+        CHECK_EQ(h.run("const log = []; class Log extends HTMLElement { constructor() { super(); log.push('new ' + this.id) }"
+                       " connectedCallback() { log.push('in ' + this.id); if (this.id === 'p') this.textContent = '' }"
+                       " disconnectedCallback() { log.push('out ' + this.id) } } customElements.define('x-log', Log);"
+                       "const d = document.createElement('div'); d.innerHTML = '<x-log id=p><x-log id=c></x-log></x-log>'; const e = d.cloneNode(true);"
+                       "document.body.append(e); console.log(log.join()); log.length = 0; document.body.append(d); console.log(log.join());"
+                       // One that leaves a tree outside the document gets no callback.
+                       "const g = document.createElement('div'), x = document.createElement('x-log'); x.id = 'x'; g.append(x); log.length = 0;"
+                       "x.remove(); g.append(x); document.body.append(x); console.log(log.join())"),
+                 "new p,new c,in p,in c,out c|new p,in p,new c|in x");
+        CHECK_EQ(h.run("console.log(Math.abs(performance.timeOrigin + performance.now() - Date.now()) < 100)"), "true");
+    }
+    {
         // fetch and XMLHttpRequest on data: URLs (the network path is test_net's).
         Host h("<body>");
         h.run("fetch('data:text/plain,hi%20there').then(r => r.text()).then(t => console.log('fetch', t));"

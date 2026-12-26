@@ -303,10 +303,15 @@ void Bindings::Impl::installNodes()
             return c.arg(1);
         }, 2);
         method(p, "cloneNode", [this, nodeThis](CallInfo& c) {
-            Node* copy = nodeThis(c).clone(c.arg(0).toBool());
+            Node& node = nodeThis(c);
+            Node* copy = node.clone(c.arg(0).toBool());
             Value w = wrap(copy);
-            if (Element* e = toElement(copy))
-                upgrade(*e);
+            Node* root = node.root();
+            const bool ofTemplate = root->isFragment() && static_cast<DocumentFragment*>(root)->ofTemplate;
+            if (ofTemplate && copy->isFragment())
+                static_cast<DocumentFragment*>(copy)->ofTemplate = true;
+            if (!ofTemplate && &node.document() == &host.document())
+                upgradeTree(*copy);
             return w;
         }, 0);
         method(p, "contains", [this, nodeThis](CallInfo& c) {
@@ -768,8 +773,10 @@ void Bindings::Impl::installNodes()
                      Node* target = &e;
                      if (e.hasTag(names::template_)) {
                          Ref<DocumentFragment>& content = e.rare().templateContent;
-                         if (!content)
+                         if (!content) {
                              content = Ref<DocumentFragment>(new DocumentFragment(&e.document()));
+                             content->ofTemplate = true;
+                         }
                          target = content.get();
                      }
                      target->removeAllChildren();
@@ -1576,16 +1583,17 @@ void Bindings::Impl::installNodes()
 
     // ------------------------------------------------------------------------------------- HTMLElement ---
     makeClass("HTMLElement", htmlElementProto, elementProto, [this](CallInfo& c) -> Value {
-        // A custom element: on upgrade, the element that is being upgraded; on `new`, a new one of its name.
-        if (upgrading)
-            return wrap(upgrading);
+        // A custom element: on upgrade, the element that is being upgraded; on `new`, a new one of its name (also in the
+        // constructor of another element).
         Value proto = c.thisValue().isObject() ? c.thisValue().prototype() : Value();
-        for (CustomElementDefinition& d : definitions) {
-            if (!d.prototype.sameReference(proto))
-                continue;
-            Element* e = host.document().createElement(d.name);
+        const auto of = std::find_if(definitions.begin(), definitions.end(), [&](const auto& d) { return d.prototype.sameReference(proto); });
+        if (upgrading && (of == definitions.end() || &*of == upgradingAs))
+            return wrap(std::exchange(upgrading, nullptr));
+        if (of != definitions.end()) {
+            Element* e = host.document().createElement(of->name);
             Value w = wrap(e);
             w.setPrototype(proto);
+            e->setCustomState(CustomState::Custom);
             return w;
         }
         throwType("Illegal constructor");
@@ -2965,8 +2973,10 @@ void Bindings::Impl::installNodes()
             accessor(tpl, "content", [this, elementThis](CallInfo& c) {
                 Element& e = elementThis(c);
                 ElementRare& r = e.rare();
-                if (!r.templateContent)
+                if (!r.templateContent) {
                     r.templateContent = Ref<DocumentFragment>(new DocumentFragment(&e.document()));
+                    r.templateContent->ofTemplate = true;
+                }
                 return wrap(r.templateContent.get());
             });
         }
@@ -3521,7 +3531,10 @@ void Bindings::Impl::installNodes()
             Node* n = nodeOf(c.arg(0));
             if (!n || n->isDocument())
                 throwDom("NotSupportedError", "The node cannot be imported.");
-            return wrap(n->clone(c.arg(1).toBool(), &host.document()));
+            Node* copy = n->clone(c.arg(1).toBool(), &host.document());
+            Value w = wrap(copy);
+            upgradeTree(*copy);
+            return w;
         }, 1);
         method(p, "adoptNode", [this](CallInfo& c) {
             Node* n = nodeOf(c.arg(0));
@@ -3644,9 +3657,8 @@ void Bindings::Impl::installNodes()
                 throwType("customElements.define: the constructor is not a function");
             if (name.find('-') == std::string::npos || asciiLower(name) != name)
                 throwDom("SyntaxError", "'" + name + "' is not a valid custom element name.");
-            for (const CustomElementDefinition& d : definitions)
-                if (d.name == name)
-                    throwDom("NotSupportedError", "'" + name + "' has already been defined.");
+            if (definitionNames.contains(name))
+                throwDom("NotSupportedError", "'" + name + "' has already been defined.");
             CustomElementDefinition def;
             def.name = name;
             def.constructor = ctor;
@@ -3657,26 +3669,23 @@ void Bindings::Impl::installNodes()
                 for (std::uint32_t i = 0; i < n; ++i)
                     def.observedAttributes.push_back(host.document().atoms().intern(observed.get(i).toString()));
             }
-            def.hasConnected = def.prototype.get("connectedCallback").isFunction();
-            def.hasDisconnected = def.prototype.get("disconnectedCallback").isFunction();
-            def.hasAttributeChanged = def.prototype.get("attributeChangedCallback").isFunction();
+            const auto callback = [&](const char* member) {
+                const Value f = def.prototype.get(member);
+                return f.isFunction() ? f : Value::null();
+            };
+            def.connected = callback("connectedCallback");
+            def.disconnected = callback("disconnectedCallback");
+            def.attributeChanged = callback("attributeChangedCallback");
             definitions.push_back(std::move(def));
+            definitionNames.emplace(definitions.back().name, &definitions.back());
             // Elements of that name already in the document.
-            std::vector<Element*> list;
+            std::vector<Ref<Element>> list;
             Document& d = host.document();
-            for (Node* n = &d; n; n = n->traverseNext())
+            for (Node* n = &d; n; n = n->traverseNextShadowIncluding(nullptr))
                 if (Element* e = toElement(n); e && e->localName().view() == name)
-                    list.push_back(e);
-            for (Element* e : list) {
-                Ref<Node> keep(e);
-                upgrade(*e);
-                CustomElementDefinition* defn = definitionFor(*e);
-                if (defn && defn->hasConnected && e->isConnected()) {
-                    Value w = wrap(e);
-                    const Value cb = defn->prototype.get("connectedCallback");
-                    guarded([&] { cb.callWithThis(w, {}); });
-                }
-            }
+                    list.emplace_back(e);
+            for (const Ref<Element>& e : list)
+                react(*e);
             auto it = whenDefined.find(name);
             if (it != whenDefined.end()) {
                 for (Value& promise : it->second)
@@ -3687,9 +3696,8 @@ void Bindings::Impl::installNodes()
         }, 2);
         method(registry, "get", [this](CallInfo& c) {
             const std::string name = c.arg(0).toString();
-            for (const CustomElementDefinition& d : definitions)
-                if (d.name == name)
-                    return d.constructor;
+            if (const auto it = definitionNames.find(name); it != definitionNames.end())
+                return it->second->constructor;
             return Value::undefined();
         }, 1);
         method(registry, "getName", [this](CallInfo& c) {
@@ -3700,18 +3708,15 @@ void Bindings::Impl::installNodes()
         }, 1);
         method(registry, "whenDefined", [this](CallInfo& c) {
             const std::string name = c.arg(0).toString();
-            for (const CustomElementDefinition& d : definitions)
-                if (d.name == name)
-                    return ctx.resolvedPromise(d.constructor);
+            if (const auto it = definitionNames.find(name); it != definitionNames.end())
+                return ctx.resolvedPromise(it->second->constructor);
             Value promise = ctx.newPromise();
             whenDefined[name].push_back(promise);
             return promise;
         }, 1);
         method(registry, "upgrade", [this](CallInfo& c) {
-            Node* root = nodeOf(c.arg(0));
-            for (Node* n = root; n; n = n->traverseNext(root))
-                if (Element* e = toElement(n))
-                    upgrade(*e);
+            if (Node* root = nodeOf(c.arg(0)))
+                upgradeTree(*root);
             return Value::undefined();
         }, 1);
         global.defineProperty("customElements", registry, script::PropertyFlags::Hidden);
